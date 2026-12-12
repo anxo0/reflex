@@ -446,13 +446,14 @@ impl ReflexApp {
         }
         self.texture = None;
         self.touching = false;
-        if self.fullscreen {
-            self.fullscreen = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        let was_fullscreen = std::mem::take(&mut self.fullscreen);
+        if was_fullscreen {
+            crate::window::set_fullscreen(ctx, false);
         }
         if had {
-            // Recuerda dónde dejaste el móvil y devuelve la ventana principal a su sitio.
-            if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
+            // Recuerda dónde dejaste el móvil (a pantalla completa, la posición aún es la del
+            // monitor: se deja la que había) y devuelve la ventana principal a su sitio.
+            if let Some(r) = ctx.input(|i| i.viewport().outer_rect).filter(|_| !was_fullscreen) {
                 write_mirror_pref("pos_x", format!("{:.0}", r.min.x));
                 write_mirror_pref("pos_y", format!("{:.0}", r.min.y));
             }
@@ -572,11 +573,11 @@ impl ReflexApp {
 
     fn leave_view_window(&mut self, ctx: &egui::Context) {
         self.cast_texture = None;
-        if self.fullscreen {
-            self.fullscreen = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        let was_fullscreen = std::mem::take(&mut self.fullscreen);
+        if was_fullscreen {
+            crate::window::set_fullscreen(ctx, false);
         }
-        if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
+        if let Some(r) = ctx.input(|i| i.viewport().outer_rect).filter(|_| !was_fullscreen) {
             write_mirror_pref("pos_x", format!("{:.0}", r.min.x));
             write_mirror_pref("pos_y", format!("{:.0}", r.min.y));
         }
@@ -684,7 +685,7 @@ impl ReflexApp {
 
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
         self.fullscreen = !self.fullscreen;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        crate::window::set_fullscreen(ctx, self.fullscreen);
     }
 
     // ---------------------------------------------------------------- pantallas
@@ -1394,7 +1395,9 @@ impl ReflexApp {
             }
         }
         let area = ui.max_rect();
-        self.mirror_pos = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
+        if !self.fullscreen {
+            self.mirror_pos = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
+        }
         let (vw, vh) = self.cast_texture.as_ref().map(|t| (t.size()[0] as u32, t.size()[1] as u32)).unwrap_or((0, 0));
         let aspect = if vh > 0 { vw as f32 / vh as f32 } else { self.expected_aspect };
         self.mirror_aspect = aspect;
@@ -1976,7 +1979,9 @@ impl ReflexApp {
         }
 
         let area = ui.max_rect();
-        self.mirror_pos = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
+        if !self.fullscreen {
+            self.mirror_pos = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
+        }
         let status = session.status();
         let video_size = *session.shared.video_size.lock().unwrap();
         let (vw, vh) = match (video_size, &self.texture) {
