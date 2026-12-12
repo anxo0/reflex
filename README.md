@@ -61,6 +61,14 @@ On Xiaomi, Redmi and POCO also enable *USB debugging (Security settings)* or tou
 
 The iPhone's sound plays on the PC and follows its volume. It can only be watched and heard: Apple does not allow controlling an iPhone from outside. Screenshots, recordings (video only for now) and full screen work as on Android.
 
+If the sound stays on the iPhone, it chose another output: Bluetooth headphones, for example, or iOS 26's *Keep Audio with Headphones*. Apps with protected video (Netflix, Apple TV) show black: Apple does not send that video to any mirroring receiver.
+
+### Updates
+
+Reflex checks GitHub for a newer release when it opens and every 6 hours after that. When there is one, Home shows it. **Update** downloads the installer (or the portable zip), checks it against the SHA-256 that GitHub publishes for the file, installs it silently and opens Reflex again. On Linux and macOS it opens the release page instead. Set `REFLEX_NO_UPDATE=1` to turn the check off.
+
+Only one Reflex runs at a time: opening it again brings the open window to the front. Otherwise two AirPlay receivers would show up on the iPhone.
+
 ### Controls
 
 | On the PC | On the phone |
@@ -108,6 +116,7 @@ Tests: `cargo test` (some use `ffmpeg`, if installed, to generate real H.264 vid
 - `src/recorder.rs`: MP4 recording.
 - `src/iphone/`: AirPlay receiver (mDNS, RTSP, pairing, FairPlay, encrypted video and AAC-ELD audio with its own decoder).
 - `src/app.rs`: user interface. `src/i18n.rs`: languages. `src/window.rs`: borderless window on Windows.
+- `src/update.rs`: update check and install. `src/instance.rs`: single instance.
 
 On the phone Reflex uses the [scrcpy](https://github.com/Genymobile/scrcpy) v5.0.1 server, downloaded from its official release and checked against its SHA-256. Everything on the PC side (interface, decoding, control, audio, recording) is Reflex's own code.
 

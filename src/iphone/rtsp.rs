@@ -112,6 +112,8 @@ struct Conn {
     /// Puertos del flujo de audio y aviso para parar su hilo.
     audio: Vec<UdpSocket>,
     audio_cancel: Option<Arc<AtomicBool>>,
+    /// El iPhone pidió el canal de audio durante el duplicado en curso.
+    audio_seen: Arc<AtomicBool>,
     owns_mirror: Option<u64>,
 }
 
@@ -155,6 +157,7 @@ fn handle(stream: TcpStream, peer: SocketAddr, ctx: Arc<Context>) -> Result<()> 
         timing_stop: Arc::new(AtomicBool::new(false)),
         audio: Vec::new(),
         audio_cancel: None,
+        audio_seen: Arc::new(AtomicBool::new(false)),
         owns_mirror: None,
     };
     log(format!("AirPlay: conexión de {peer}"));
@@ -515,6 +518,8 @@ impl Conn {
 
         let cancel = Arc::new(AtomicBool::new(false));
         *ctx.mirror.lock().unwrap() = Some(cancel.clone());
+        self.audio_seen = Arc::new(AtomicBool::new(false));
+        let audio_seen = self.audio_seen.clone();
 
         let listener = TcpListener::bind((self.local, 0)).context("no se pudo abrir el puerto de vídeo")?;
         let port = listener.local_addr()?.port();
@@ -544,9 +549,19 @@ impl Conn {
             ctx.set_state(State::Mirroring(name));
             log("AirPlay: recibiendo vídeo");
 
+            let started = Instant::now();
             let r = mirror::run(stream, mirror::stream_cipher(&key, stream_id), &ctx.shared, &ctx.egui, &cancel);
             if ctx.generation.load(Ordering::SeqCst) != generation {
                 return; // ya hay otro flujo en marcha
+            }
+            // El iPhone solo abre el audio cuando quiere mandar sonido al receptor. Si
+            // sonaba algo y no llegó, lo decidió el iPhone (auriculares Bluetooth o
+            // «Mantener audio en auriculares» en iOS 26, por ejemplo), no Reflex.
+            if !audio_seen.load(Ordering::Relaxed) && started.elapsed() > Duration::from_secs(10) {
+                log(
+                    "AirPlay: en este duplicado el iPhone no pidió el canal de audio; si sonaba algo, el iPhone lo \
+                     mandó a otra salida (¿auriculares Bluetooth?)",
+                );
             }
             match r {
                 Ok(()) => log("AirPlay: el iPhone dejó de duplicar"),
@@ -565,6 +580,7 @@ impl Conn {
     }
 
     fn start_audio(&mut self, data: &UdpSocket, ct: Option<u64>) {
+        self.audio_seen.store(true, Ordering::Relaxed);
         self.stop_audio();
         if let Err(e) = audio::check_codec(ct) {
             log(format!("AirPlay: sin audio: {e:#}"));

@@ -91,6 +91,11 @@ Se comprueba contra fdk-aac, que se usa solo como oráculo en las pruebas (no fo
 REFLEX_AAC_VECTORS=<carpeta con eld_<kbps>.bin y .pcm> cargo test --release matches_fdk_reference -- --ignored
 ```
 
+## Si no se oye o se ve negro
+
+- **No se oye en el PC.** El iPhone solo abre el canal de audio cuando decide mandar el sonido al receptor, y eso queda en el registro (`Audio: salida...`, `AirPlay: recibiendo audio`). Si en todo el duplicado no lo pidió, el registro lo dice al terminar (`el iPhone no pidió el canal de audio`). Entonces el sonido se fue a otra salida del iPhone, como unos auriculares Bluetooth o «Mantener audio en auriculares» de iOS 26 (Ajustes, General, AirPlay y Continuidad). Reflex no puede pedirlo por su cuenta. En un iPhone 17 Pro Max con iOS 26 pasó justo eso, y en otro iPhone el audio llegaba sin problema.
+- **Se ve negro con Netflix, Apple TV y similares.** El vídeo protegido no se manda a ningún receptor de duplicado, tampoco a los de Apple. Es lo esperado.
+
 ## Requisitos de red
 
 - PC e iPhone en la misma red Wi-Fi, sin aislamiento de clientes (algunas redes de invitados lo activan).

@@ -26,6 +26,50 @@ pub fn init() {
     log(format!("Reflex {} en {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS));
 }
 
+/// Deja en el registro los fallos que cierran Reflex: los `panic` de Rust (con hilo,
+/// lugar y traza) y, en Windows, las excepciones nativas (por ejemplo en un driver).
+/// Sin esto, en release no queda rastro: no hay consola.
+pub fn install_crash_log() {
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("sin nombre");
+        write_line(&format!("FALLO en el hilo «{name}»: {info}"));
+        write_line(&format!("{}", std::backtrace::Backtrace::force_capture()));
+    }));
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(on_native_crash));
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_native_crash(info: *const windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+    unsafe {
+        let base = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) as usize;
+        if let Some(rec) = info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) {
+            let addr = rec.ExceptionAddress as usize;
+            write_line(&format!(
+                "CIERRE INESPERADO: excepción 0x{:08x} en 0x{addr:x} (ejecutable +0x{:x})",
+                rec.ExceptionCode as u32,
+                addr.wrapping_sub(base)
+            ));
+        }
+    }
+    0 // EXCEPTION_CONTINUE_SEARCH: que Windows siga con lo suyo
+}
+
+/// Escribe sin esperar al cerrojo: quien falla podría tenerlo.
+fn write_line(msg: &str) {
+    let line = format!("[{}] {msg}", chrono::Local::now().format("%H:%M:%S"));
+    eprintln!("{line}");
+    if let Ok(mut f) = FILE.try_lock()
+        && let Some(f) = f.as_mut()
+    {
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
+    }
+}
+
 pub fn log(msg: impl AsRef<str>) {
     let line = format!("[{}] {}", chrono::Local::now().format("%H:%M:%S"), msg.as_ref());
     eprintln!("{line}");
