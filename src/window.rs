@@ -7,12 +7,13 @@
 #[cfg(windows)]
 mod imp {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     use windows_sys::Win32::UI::Controls::MARGINS;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+        GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOP, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
         WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WM_SETICON, WM_SETTEXT, WS_VISIBLE,
     };
 
@@ -33,6 +34,9 @@ mod imp {
     static ASPECT_LOCK: std::sync::Mutex<Option<super::AspectLock>> = std::sync::Mutex::new(None);
 
     static HWND_VALUE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+    /// Dónde estaba la ventana antes de la pantalla completa (píxeles físicos).
+    static BEFORE_FULLSCREEN: std::sync::Mutex<Option<RECT>> = std::sync::Mutex::new(None);
 
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
         match msg {
@@ -114,6 +118,39 @@ mod imp {
         }
     }
 
+    /// Pantalla completa sin pasar por winit: la suya cambia el estilo de la ventana y,
+    /// al salir, le devuelve un tamaño calculado con el marco que hemos quitado (quedaba
+    /// un recuadro negro y la ventana dejaba de responder bien). Aquí solo se cubre el
+    /// monitor con la misma ventana y luego se vuelve exactamente a donde estaba.
+    pub fn set_fullscreen(ctx: &eframe::egui::Context, on: bool) {
+        let hwnd = HWND_VALUE.load(std::sync::atomic::Ordering::Relaxed);
+        if hwnd == 0 {
+            ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Fullscreen(on));
+            return;
+        }
+        let hwnd = hwnd as HWND;
+        set_aspect_lock(None);
+        let mut saved = BEFORE_FULLSCREEN.lock().unwrap();
+        // SAFETY: la ventana sigue viva mientras la app se ejecuta; las estructuras son locales.
+        unsafe {
+            if on {
+                let mut r: RECT = std::mem::zeroed();
+                if saved.is_none() && GetWindowRect(hwnd, &mut r) != 0 {
+                    *saved = Some(r);
+                }
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+                    let m = mi.rcMonitor;
+                    SetWindowPos(hwnd, HWND_TOP, m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOCOPYBITS);
+                }
+            } else if let Some(r) = saved.take() {
+                SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+            }
+        }
+        ctx.request_repaint();
+    }
+
     /// Activa o quita la forma fija para el redimensionado con el ratón.
     pub fn set_aspect_lock(lock: Option<super::AspectLock>) {
         *ASPECT_LOCK.lock().unwrap() = lock;
@@ -139,7 +176,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{init, move_to, resize, set_aspect_lock};
+pub use imp::{init, move_to, resize, set_aspect_lock, set_fullscreen};
 
 /// Cómo calcular el tamaño de la ventana de duplicado a partir de lo que pide el ratón.
 /// Todo en píxeles físicos.
@@ -187,6 +224,11 @@ pub fn set_aspect_lock(_lock: Option<AspectLock>) {}
 
 #[cfg(not(windows))]
 pub fn init(_cc: &eframe::CreationContext<'_>) {}
+
+#[cfg(not(windows))]
+pub fn set_fullscreen(ctx: &eframe::egui::Context, on: bool) {
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Fullscreen(on));
+}
 
 #[cfg(not(windows))]
 pub fn move_to(ctx: &eframe::egui::Context, pos: eframe::egui::Pos2) {
