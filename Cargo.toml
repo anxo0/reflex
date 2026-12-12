@@ -1,6 +1,6 @@
 [package]
 name = "reflex"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 authors = ["anxo0"]
 rust-version = "1.88"
@@ -49,6 +49,8 @@ windows = { version = "0.62", features = [
   "ApplicationModel_Core", "Devices_Radios", "Foundation", "Foundation_Collections", "Media_Core", "Media_Miracast", "Media_Playback",
   "Graphics_DirectX_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_Com", "Win32_System_SystemInformation",
+  # Decodificador H.264 de Windows (Media Foundation) para el vídeo.
+  "Win32_Media_MediaFoundation", "Win32_System_Variant",
 ] }
 windows-future = "0.3"
 

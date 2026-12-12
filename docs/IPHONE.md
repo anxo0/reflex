@@ -22,7 +22,7 @@ Si algo falla, *Ajustes → Registro* abre la carpeta con el registro (`%LOCALAP
 | 2 | Servidor RTSP: `GET /info`, `/pair-setup`, `/pair-verify`, `/fp-setup`, `SETUP`, `RECORD`, `GET_PARAMETER`, `SET_PARAMETER`, `TEARDOWN`, `/feedback` | ✅ | `src/iphone/rtsp.rs` |
 | 3 | Emparejado legacy: Ed25519 + X25519, firma cifrada con AES-128-CTR | ✅ | `src/iphone/pairing.rs` |
 | 4 | FairPlay SAP v3 (`fp-setup` y descifrado de `ekey`) | ✅ port a Rust de *playfair* | `src/iphone/fairplay/` |
-| 5 | Vídeo H.264: cabecera de 128 bytes, AVCC, AES-128-CTR, decodificación con OpenH264 | ✅ | `src/iphone/mirror.rs` |
+| 5 | Vídeo H.264: cabecera de 128 bytes, AVCC, AES-128-CTR, decodificación con Media Foundation (OpenH264 de respaldo) | ✅ | `src/iphone/mirror.rs`, `src/mf_h264.rs` |
 | 6 | Audio: RTP/UDP, AES-128-CBC, AAC-ELD, volumen del iPhone | ✅ decodificador AAC-ELD propio en Rust | `src/iphone/audio.rs`, `src/iphone/aac/` |
 | 7 | Reloj NTP (el receptor pide la hora al iPhone) | ✅ básico, sin alinear audio y vídeo | `src/iphone/ntp.rs` |
 | 8 | Interfaz: tarjeta en Inicio, pantalla del receptor, espejo, captura, grabación, pantalla completa | ✅ | `src/app.rs` |
@@ -40,6 +40,34 @@ A esa resolución cada fotograma pesa 8,6 MB en RGBA. La conversión de color de
 El SPS del iPhone se pasa al decodificador tal cual. Una versión anterior subía `max_num_ref_frames` de 4 a 16 para dar más memoria de imágenes a OpenH264, y estropeaba la imagen: el codificador del iPhone usa referencias a largo plazo, que van detrás de las de corto plazo en la lista de referencias, y con más imágenes de corto plazo guardadas un mismo índice apuntaba a otra imagen (lo estático salía bien y lo que se movía, desplazado). Si OpenH264 se queda sin memoria de imágenes, el decodificador se reinicia.
 
 El crate `openh264` crea el decodificador con la ocultación de errores desactivada: tras perder una sola referencia no vuelve a dar imagen hasta el siguiente fotograma clave, y el iPhone casi nunca los manda (la pantalla se quedaba congelada mientras el audio seguía). `src/h264.rs` crea el decodificador directamente con `openh264-sys2` y la ocultación activada. Además, la configuración (SPS/PPS) solo se vuelve a dar al decodificador si cambia o con un fotograma clave: el iPhone la reenvía tras cada pausa y OpenH264 trata un SPS repetido como una secuencia nueva, descartando las referencias.
+
+### Decodificador
+
+Con OpenH264 la imagen del iPhone se estropeaba al moverse (estelas, la pantalla repetida y desplazada) sin que el decodificador avisara de ningún error. Con el Mac no pasaba. OpenH264 está pensado para videoconferencia y no cubre bien todo lo que usa el codificador del iPhone en perfil High, como las referencias a largo plazo. Ahora se usa el decodificador H.264 de Windows (Media Foundation, `src/mf_h264.rs`), que es conforme al estándar completo:
+
+1. Primero en la tarjeta gráfica (Direct3D 11).
+2. Si no puede, por procesador.
+3. Si Media Foundation no está (Windows N sin el paquete multimedia), OpenH264.
+
+El registro dice cuál se usa (`Vídeo: decodificador ...`), y `REFLEX_DECODER=openh264` fuerza OpenH264 para comparar. Se pide en modo de baja latencia, así que no retiene fotogramas.
+
+Las pruebas comparan sus imágenes con las de OpenH264 al bit en un flujo conforme, en los dos modos y con un ancho que no es múltiplo de 16. Coste por fotograma en una RTX 3070 (`cargo test --release bench_mf -- --ignored --nocapture`, con `BENCH_SIZE=4k` para 4K):
+
+| | iPhone 998x2160 | Mac 3840x2160 |
+|---|---|---|
+| Media Foundation, tarjeta gráfica | 8,3 ms | 13,4 ms |
+| Media Foundation, procesador | 6,0 ms | 20,7 ms |
+| OpenH264 | 7,6 ms | 29,1 ms |
+
+A 60 fps hay 16,7 ms por fotograma, así que a 4K solo la tarjeta gráfica llega. Por eso el Mac iba con retraso: la cola crecía. Además, mientras hay fotogramas esperando en la cola solo se decodifican, sin convertirlos a imagen (salvo uno cada 100 ms), hasta alcanzar el directo.
+
+Para reproducir un fallo de imagen sin el iPhone, se puede guardar el vídeo tal como entra al decodificador. Se abre Reflex desde PowerShell con:
+
+```powershell
+$env:REFLEX_VIDEO_DUMP=1; & "$env:ProgramFiles\Reflex\ReflexMirror.exe"
+```
+
+El vídeo queda en `%LOCALAPPDATA%\Reflex\logs\airplay-video.h264`, con un máximo de 500 MB, y se puede abrir con VLC o ffplay. En modo portable la carpeta es otra (la ruta exacta sale en el registro).
 
 ### FairPlay
 

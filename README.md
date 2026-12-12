@@ -102,7 +102,8 @@ Tests: `cargo test` (some use `ffmpeg`, if installed, to generate real H.264 vid
 
 - `src/adb.rs`: device list, Wi-Fi, pairing, network discovery and tunnel.
 - `src/android/`: server startup and binary protocol (video, audio and control).
-- `src/video.rs`: H.264 decoding with OpenH264.
+- `src/video.rs`: H.264 decoding (Windows Media Foundation, GPU first; OpenH264 as fallback).
+- `src/mf_h264.rs`: the Media Foundation decoder (Direct3D 11 when the GPU can, low latency).
 - `src/audio.rs`: audio playback with cpal.
 - `src/recorder.rs`: MP4 recording.
 - `src/iphone/`: AirPlay receiver (mDNS, RTSP, pairing, FairPlay, encrypted video and AAC-ELD audio with its own decoder).
