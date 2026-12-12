@@ -64,8 +64,10 @@ pub struct MfDecoder {
     /// Muestra de salida reutilizada cuando la memoria la pone quien llama.
     out_sample: Option<IMFSample>,
     time: i64,
-    /// Última imagen en I420 compacto, a la que apunta el `Frame` devuelto.
+    /// Última imagen en I420 compacto, a la que apunta el `Frame` devuelto, y su
+    /// tamaño (puede no ser el de `crop` si el formato cambió después de copiarla).
     planes: Vec<u8>,
+    planes_size: (usize, usize),
     errors: u32,
 }
 
@@ -114,6 +116,7 @@ impl MfDecoder {
                 out_sample: None,
                 time: 0,
                 planes: Vec::new(),
+                planes_size: (0, 0),
                 errors: 0,
             };
             dec.select_output()?;
@@ -279,6 +282,7 @@ impl MfDecoder {
             bail!("imagen de {} bytes, se esperaban {needed} ({:?} {}x{fh}, paso {stride})", data.len(), self.layout, self.frame_size.0);
         }
         self.planes.resize(w * h + 2 * cw * ch, 0);
+        self.planes_size = (w, h);
         let (yp, rest) = self.planes.split_at_mut(w * h);
         let (up, vp) = rest.split_at_mut(cw * ch);
         for r in 0..h {
@@ -311,7 +315,7 @@ impl MfDecoder {
     }
 
     fn frame(&self) -> Frame<'_> {
-        let (_, _, w, h) = self.crop;
+        let (w, h) = self.planes_size;
         let cw = w.div_ceil(2);
         let (y, rest) = self.planes.split_at(w * h);
         let (u, v) = rest.split_at(cw * h.div_ceil(2));
@@ -432,6 +436,29 @@ mod tests {
             return;
         }
         compare(true);
+    }
+
+    /// El iPhone cambia de tamaño al girar o al poner un vídeo a pantalla completa:
+    /// llega una configuración nueva y las imágenes tienen que salir con el tamaño nuevo.
+    #[test]
+    fn follows_a_size_change() {
+        for hardware in [false, true] {
+            let Ok(mut mf) = MfDecoder::new(hardware) else { continue };
+            for (w, h) in [(498, 1080), (1080, 498), (498, 1080)] {
+                let mut encoder = openh264::encoder::Encoder::new().unwrap();
+                let mut last = None;
+                for i in 0..6usize {
+                    let rgb: Vec<u8> = (0..w * h).flat_map(|p| [(p % w + i * 8) as u8, (p / w) as u8, 90]).collect();
+                    let yuv = openh264::formats::YUVBuffer::from_rgb8_source(openh264::formats::RgbSliceU8::new(&rgb, (w, h)));
+                    let bits = encoder.encode(&yuv).unwrap().to_vec();
+                    if let (_, Some(f)) = mf.decode(&bits) {
+                        last = Some((f.width, f.height));
+                        assert_eq!(f.y.len(), f.width * f.height);
+                    }
+                }
+                assert_eq!(last, Some((w, h)), "{}: tras cambiar a {w}x{h}", mf.name());
+            }
+        }
     }
 
     fn compare(hardware: bool) {

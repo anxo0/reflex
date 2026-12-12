@@ -8,6 +8,7 @@ mod audio;
 mod companion;
 mod h264;
 mod i18n;
+mod instance;
 mod iphone;
 mod logs;
 #[cfg(windows)]
@@ -16,12 +17,17 @@ mod miracast;
 mod paths;
 mod recorder;
 mod setup;
+mod update;
 mod video;
 mod window;
 
 fn main() -> eframe::Result<()> {
+    if !instance::acquire() {
+        return Ok(()); // ya hay un Reflex abierto: se le ha pedido que se muestre
+    }
     paths::migrate_legacy_data();
     logs::init();
+    logs::install_crash_log();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Reflex")

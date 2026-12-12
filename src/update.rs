@@ -1,0 +1,449 @@
+//! Actualizaciones: al abrir (y luego cada pocas horas) mira en GitHub si hay una
+//! versión publicada más nueva. Si la hay, la interfaz lo avisa y, al aceptar:
+//!
+//! - Instalado en Windows: descarga el instalador, comprueba su SHA-256 con el que
+//!   publica GitHub, lo ejecuta en silencio (pide permiso de administrador) y Reflex
+//!   se cierra; el instalador lo vuelve a abrir al terminar.
+//! - Portable: descarga el zip, comprueba su SHA-256 y cambia el ejecutable por el
+//!   nuevo (Windows deja renombrar un ejecutable en uso), y se reabre.
+//! - Linux y macOS: abre la página de la versión para descargarla.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use eframe::egui;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::logs::log;
+
+const LATEST: &str = "https://api.github.com/repos/anxo0/reflex/releases/latest";
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    pub version: String,
+    pub page: String,
+    /// Lo que se descarga para actualizar sin salir de Reflex (según cómo esté
+    /// instalado). `None`: solo se puede abrir la página.
+    asset: Option<Asset>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Asset {
+    name: String,
+    url: String,
+    size: u64,
+    sha256: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stage {
+    /// Sin novedades (o aún mirando).
+    Idle,
+    Available(Release),
+    Downloading { version: String, progress: f32 },
+    /// El instalador o el ejecutable nuevo ya está en marcha: hay que cerrar Reflex.
+    Restarting,
+    Failed { release: Release, error: String },
+}
+
+impl Stage {
+    pub fn release(&self) -> Option<&Release> {
+        match self {
+            Stage::Available(r) | Stage::Failed { release: r, .. } => Some(r),
+            _ => None,
+        }
+    }
+}
+
+impl Release {
+    /// Se puede actualizar desde la app (si no, solo abrir la página).
+    pub fn can_install(&self) -> bool {
+        self.asset.is_some()
+    }
+}
+
+#[derive(Clone)]
+pub struct Updater {
+    stage: Arc<Mutex<Stage>>,
+}
+
+impl Updater {
+    /// Empieza a mirar en segundo plano. `REFLEX_NO_UPDATE=1` lo desactiva.
+    pub fn start(ctx: egui::Context) -> Self {
+        cleanup_old_exe();
+        let stage = Arc::new(Mutex::new(Stage::Idle));
+        if std::env::var_os("REFLEX_NO_UPDATE").is_some_and(|v| !v.is_empty() && v != "0") {
+            return Self { stage };
+        }
+        let st = stage.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            loop {
+                // No se pisa una descarga en curso ni un error que el usuario aún ve.
+                if matches!(*st.lock().unwrap(), Stage::Idle | Stage::Available(_)) {
+                    match check() {
+                        Ok(Some(r)) => {
+                            let mut s = st.lock().unwrap();
+                            if *s != Stage::Available(r.clone()) {
+                                log(format!("Actualización disponible: Reflex {}", r.version));
+                                *s = Stage::Available(r);
+                                ctx.request_repaint();
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => log(format!("No se pudo buscar actualizaciones: {e:#}")),
+                    }
+                }
+                std::thread::sleep(CHECK_EVERY);
+            }
+        });
+        Self { stage }
+    }
+
+    pub fn stage(&self) -> Stage {
+        self.stage.lock().unwrap().clone()
+    }
+
+    /// Descarta el aviso hasta la próxima comprobación.
+    pub fn dismiss(&self) {
+        *self.stage.lock().unwrap() = Stage::Idle;
+    }
+
+    /// Descarga e instala la versión avisada.
+    pub fn install(&self, ctx: &egui::Context) {
+        let Some(release) = self.stage().release().cloned() else { return };
+        let Some(asset) = release.asset.clone() else { return };
+        *self.stage.lock().unwrap() = Stage::Downloading { version: release.version.clone(), progress: 0.0 };
+        let st = self.stage.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let progress = |p: f32| {
+                if let Stage::Downloading { progress, .. } = &mut *st.lock().unwrap() {
+                    *progress = p;
+                }
+                ctx.request_repaint();
+            };
+            let r = download(&asset, progress).and_then(|file| apply(&asset, &file));
+            *st.lock().unwrap() = match r {
+                Ok(()) => {
+                    log(format!("Actualizando a Reflex {}", release.version));
+                    Stage::Restarting
+                }
+                Err(e) => {
+                    log(format!("No se pudo actualizar a Reflex {}: {e:#}", release.version));
+                    Stage::Failed { release, error: format!("{e:#}") }
+                }
+            };
+            ctx.request_repaint();
+        });
+    }
+}
+
+#[derive(Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+    /// `sha256:<hex>`, calculado por GitHub al subir el archivo.
+    digest: Option<String>,
+}
+
+/// La última versión publicada, si es más nueva que esta.
+fn check() -> Result<Option<Release>> {
+    let body = ureq::get(LATEST)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", concat!("Reflex/", env!("CARGO_PKG_VERSION")))
+        .call()
+        .context("GitHub no respondió")?
+        .body_mut()
+        .read_to_string()?;
+    let gh: GhRelease = serde_json::from_str(&body).context("respuesta de GitHub no válida")?;
+    Ok(newer_release(gh, env!("CARGO_PKG_VERSION"), Install::current()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Install {
+    WindowsSetup,
+    WindowsPortable,
+    Other,
+}
+
+impl Install {
+    fn current() -> Self {
+        if !cfg!(windows) {
+            Install::Other
+        } else if crate::paths::is_portable() {
+            Install::WindowsPortable
+        } else {
+            Install::WindowsSetup
+        }
+    }
+}
+
+fn newer_release(gh: GhRelease, current: &str, install: Install) -> Option<Release> {
+    if gh.draft || gh.prerelease {
+        return None;
+    }
+    let version = gh.tag_name.trim_start_matches('v').to_string();
+    if parse_version(&version)? <= parse_version(current)? {
+        return None;
+    }
+    let wanted = match install {
+        Install::WindowsSetup => Some(format!("Reflex-{version}-setup.exe")),
+        Install::WindowsPortable => Some(format!("Reflex-{version}-portable-win-x64.zip")),
+        Install::Other => None,
+    };
+    let asset = wanted.and_then(|name| {
+        let a = gh.assets.into_iter().find(|a| a.name == name)?;
+        // Solo de GitHub y con su SHA-256: sin él no hay cómo comprobar la descarga.
+        if !a.browser_download_url.starts_with("https://github.com/") {
+            return None;
+        }
+        let sha256 = parse_digest(a.digest.as_deref()?)?;
+        Some(Asset { name: a.name, url: a.browser_download_url, size: a.size, sha256 })
+    });
+    Some(Release { version, page: gh.html_url, asset })
+}
+
+fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v.split('.').map(|p| p.parse::<u32>().ok());
+    let r = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(r)
+}
+
+fn parse_digest(d: &str) -> Option<[u8; 32]> {
+    let hex = d.strip_prefix("sha256:")?;
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+fn updates_dir() -> PathBuf {
+    crate::paths::data_dir().join("updates")
+}
+
+/// Descarga el archivo, comprueba tamaño y SHA-256 y lo deja en `updates\`.
+fn download(asset: &Asset, mut progress: impl FnMut(f32)) -> Result<PathBuf> {
+    log(format!("Descargando {}", asset.url));
+    let mut resp = ureq::get(&asset.url)
+        .header("User-Agent", concat!("Reflex/", env!("CARGO_PKG_VERSION")))
+        .call()
+        .context("no se pudo descargar la actualización")?;
+    let mut reader = resp.body_mut().with_config().limit(asset.size + 1).reader();
+    let mut data = Vec::with_capacity(asset.size as usize);
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        progress(data.len() as f32 / asset.size.max(1) as f32);
+    }
+    verify(&data, asset)?;
+    let dir = updates_dir();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(&asset.name);
+    std::fs::write(&path, &data)?;
+    Ok(path)
+}
+
+fn verify(data: &[u8], asset: &Asset) -> Result<()> {
+    if data.len() as u64 != asset.size {
+        bail!("descarga incompleta ({} de {} bytes)", data.len(), asset.size);
+    }
+    if Sha256::digest(data).as_slice() != asset.sha256 {
+        bail!("la descarga no coincide con la publicada (SHA-256 distinto)");
+    }
+    Ok(())
+}
+
+/// Pone en marcha la versión nueva. Después hay que cerrar Reflex.
+fn apply(asset: &Asset, file: &Path) -> Result<()> {
+    if asset.name.ends_with(".exe") {
+        run_installer(file)
+    } else {
+        replace_portable(file)
+    }
+}
+
+/// Instalador de Inno Setup en silencio. `/actualizar=1` hace que vuelva a abrir
+/// Reflex al terminar y que no cree el acceso directo del escritorio si se quitó.
+#[cfg(windows)]
+fn run_installer(file: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let verb = wide("open".as_ref());
+    let path = wide(file.as_os_str());
+    let args = wide("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /actualizar=1".as_ref());
+    // ShellExecute (no CreateProcess) para que Windows pida permiso de administrador.
+    let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), path.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
+    if r as usize <= 32 {
+        bail!("no se pudo abrir el instalador (código {})", r as usize);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn run_installer(_file: &Path) -> Result<()> {
+    bail!("solo en Windows")
+}
+
+/// Cambia el ejecutable portable por el del zip y abre el nuevo.
+fn replace_portable(zip_path: &Path) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().context("carpeta del ejecutable")?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
+    let name = exe.file_name().context("nombre del ejecutable")?.to_string_lossy().to_string();
+    let mut entry = zip.by_name(&name).with_context(|| format!("el zip no trae {name}"))?;
+    let new = dir.join(format!("{name}.nuevo"));
+    std::io::copy(&mut entry, &mut std::fs::File::create(&new)?)?;
+    drop(entry);
+    // Los demás archivos (licencia, README...) se actualizan si se puede.
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i)?;
+        let Some(rel) = f.enclosed_name() else { continue };
+        if f.is_dir() || rel.as_os_str() == name.as_str() || rel.as_os_str() == "portable.txt" {
+            continue;
+        }
+        if let Ok(mut out) = std::fs::File::create(dir.join(&rel)) {
+            let _ = std::io::copy(&mut f, &mut out);
+        }
+    }
+    let old = dir.join(format!("{name}.anterior"));
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&exe, &old).context("no se pudo apartar el ejecutable actual")?;
+    if let Err(e) = std::fs::rename(&new, &exe) {
+        let _ = std::fs::rename(&old, &exe);
+        return Err(e).context("no se pudo poner el ejecutable nuevo");
+    }
+    std::process::Command::new(&exe).arg(crate::instance::AFTER_UPDATE).current_dir(dir).spawn().context("no se pudo abrir la versión nueva")?;
+    Ok(())
+}
+
+/// Borra lo que dejó la actualización anterior (el ejecutable apartado y el instalador).
+fn cleanup_old_exe() {
+    if let Ok(exe) = std::env::current_exe()
+        && let (Some(dir), Some(name)) = (exe.parent(), exe.file_name())
+    {
+        let _ = std::fs::remove_file(dir.join(format!("{}.anterior", name.to_string_lossy())));
+    }
+    let _ = std::fs::remove_dir_all(updates_dir());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gh(tag: &str, digest: Option<&str>) -> GhRelease {
+        let asset = |name: &str| GhAsset {
+            name: name.into(),
+            browser_download_url: format!("https://github.com/anxo0/reflex/releases/download/{tag}/{name}"),
+            size: 10,
+            digest: digest.map(Into::into),
+        };
+        let v = tag.trim_start_matches('v');
+        GhRelease {
+            tag_name: tag.into(),
+            html_url: format!("https://github.com/anxo0/reflex/releases/tag/{tag}"),
+            draft: false,
+            prerelease: false,
+            assets: vec![asset(&format!("Reflex-{v}-setup.exe")), asset(&format!("Reflex-{v}-portable-win-x64.zip"))],
+        }
+    }
+
+    const D: &str = "sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("0.1.10"), Some((0, 1, 10)));
+        assert_eq!(parse_version("1.2"), None);
+        assert_eq!(parse_version("1.2.3.4"), None);
+        assert_eq!(parse_version("1.2.x"), None);
+        assert!(parse_version("0.1.10") > parse_version("0.1.9"));
+    }
+
+    #[test]
+    fn picks_the_right_file() {
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup).unwrap();
+        assert_eq!(r.version, "0.2.0");
+        assert_eq!(r.asset.as_ref().unwrap().name, "Reflex-0.2.0-setup.exe");
+        assert_eq!(r.asset.unwrap().sha256[1], 0x11);
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable).unwrap();
+        assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-portable-win-x64.zip");
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::Other).unwrap();
+        assert!(!r.can_install());
+    }
+
+    #[test]
+    fn ignores_same_older_and_unverifiable() {
+        assert!(newer_release(gh("v0.1.1", Some(D)), "0.1.1", Install::WindowsSetup).is_none());
+        assert!(newer_release(gh("v0.1.0", Some(D)), "0.1.1", Install::WindowsSetup).is_none());
+        let mut pre = gh("v0.3.0", Some(D));
+        pre.prerelease = true;
+        assert!(newer_release(pre, "0.1.1", Install::WindowsSetup).is_none());
+        // Sin SHA-256 publicado se avisa, pero solo para abrir la página.
+        let r = newer_release(gh("v0.2.0", None), "0.1.1", Install::WindowsSetup).unwrap();
+        assert!(!r.can_install());
+        let mut other_host = gh("v0.2.0", Some(D));
+        other_host.assets[0].browser_download_url = "https://example.com/Reflex-0.2.0-setup.exe".into();
+        assert!(!newer_release(other_host, "0.1.1", Install::WindowsSetup).unwrap().can_install());
+    }
+
+    #[test]
+    fn checks_size_and_hash() {
+        let data = b"reflex!!!!";
+        let asset = Asset { name: "x.exe".into(), url: String::new(), size: 10, sha256: Sha256::digest(data).into() };
+        assert!(verify(data, &asset).is_ok());
+        assert!(verify(b"reflex!!!?", &asset).is_err());
+        assert!(verify(b"reflex", &asset).is_err());
+    }
+
+    /// La respuesta real de GitHub para la versión publicada trae lo que hace falta.
+    /// `cargo test real_release -- --ignored` (necesita internet).
+    #[test]
+    #[ignore]
+    fn real_release() {
+        let body = ureq::get(LATEST).header("User-Agent", "Reflex-test").call().unwrap().body_mut().read_to_string().unwrap();
+        let gh: GhRelease = serde_json::from_str(&body).unwrap();
+        let r = newer_release(gh, "0.0.1", Install::WindowsSetup).unwrap();
+        assert!(r.can_install(), "{r:?}");
+        // Descarga de verdad el instalador y comprueba tamaño y SHA-256.
+        let asset = r.asset.unwrap();
+        let mut last = 0.0;
+        let path = download(&asset, |p| last = p).unwrap();
+        assert!((last - 1.0).abs() < 1e-3);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), asset.size);
+        // Con un SHA-256 distinto se rechaza.
+        let mut bad = asset.clone();
+        bad.sha256[0] ^= 1;
+        assert!(verify(&std::fs::read(&path).unwrap(), &bad).is_err());
+        let _ = std::fs::remove_dir_all(updates_dir());
+    }
+}

@@ -167,6 +167,7 @@ pub struct ReflexApp {
     task_busy: Arc<AtomicBool>,
     task_msg: Arc<Mutex<Option<(bool, String)>>>,
     notice: Option<(String, Instant)>,
+    updater: crate::update::Updater,
     mirror_focus: bool,
     touching: bool,
     fullscreen: bool,
@@ -179,6 +180,7 @@ impl ReflexApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::window::init(cc);
+        crate::instance::set_context(&cc.egui_ctx);
         let mut app = Self {
             screen: Screen::Home,
             lang: i18n::init(),
@@ -227,6 +229,7 @@ impl ReflexApp {
             task_busy: Arc::new(AtomicBool::new(false)),
             task_msg: Arc::new(Mutex::new(None)),
             notice: None,
+            updater: crate::update::Updater::start(cc.egui_ctx.clone()),
             mirror_focus: false,
             touching: false,
             fullscreen: false,
@@ -758,6 +761,7 @@ impl ReflexApp {
     fn home_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.header(ui, None);
         ui.add_space(16.0);
+        self.update_banner(ui, ctx);
 
         let devices = self.devices.lock().unwrap().clone();
         let mut start = None;
@@ -1582,6 +1586,9 @@ impl ReflexApp {
                         ui.add_space(8.0);
                         ui.label(RichText::new("Reflex").size(22.0).strong().color(ink()));
                         ui.label(RichText::new(format!("{} {} · {} anxo0", t("Versión", "Version"), env!("CARGO_PKG_VERSION"), t("por", "by"))).size(12.0).color(muted()));
+                        if let Some(r) = self.updater.stage().release() {
+                            ui.label(RichText::new(format!("{} {} {}", t("Hay una versión nueva:", "A new version is out:"), r.version, t("(mira en Inicio)", "(see Home)"))).size(12.0).color(accent()));
+                        }
                         ui.add_space(12.0);
                         ui.label(RichText::new(t("Libre, open source y sin límite de tiempo. Licencia GPL-3.0: puedes usarlo, estudiarlo, cambiarlo y compartirlo.", "Free, open source, no time limits. GPL-3.0 license: you can use, study, change and share it.")).size(13.0).color(muted()));
                         ui.add_space(8.0);
@@ -1590,6 +1597,74 @@ impl ReflexApp {
                 }
             }
         });
+    }
+
+    /// Aviso de versión nueva en Inicio: actualizar, ver novedades o dejarlo para luego.
+    fn update_banner(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::update::Stage;
+        let stage = self.updater.stage();
+        if stage == Stage::Idle {
+            return;
+        }
+        card(raised(), Some(line())).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                icon_tile(ui, icon!("bell"), accent(), ice_soft());
+                ui.vertical(|ui| {
+                    let (title, sub) = match &stage {
+                        Stage::Available(r) => (
+                            format!("{} {}", t("Nueva versión:", "New version:"), r.version),
+                            format!("{} {}", t("Tienes la", "You have"), env!("CARGO_PKG_VERSION")),
+                        ),
+                        Stage::Downloading { version, progress } => {
+                            (format!("{} {version}", t("Descargando", "Downloading")), format!("{:.0} %", progress * 100.0))
+                        }
+                        Stage::Restarting => (
+                            t("Instalando la actualización", "Installing the update").to_string(),
+                            t("Reflex se volverá a abrir solo", "Reflex will open again by itself").to_string(),
+                        ),
+                        Stage::Failed { error, .. } => (t("No se pudo actualizar", "Could not update").to_string(), error.clone()),
+                        Stage::Idle => unreachable!(),
+                    };
+                    ui.label(RichText::new(title).strong().color(ink()));
+                    ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(muted())).wrap());
+                });
+            });
+            if let Stage::Downloading { progress, .. } = &stage {
+                ui.add_space(10.0);
+                ui.add(egui::ProgressBar::new(*progress).desired_height(6.0).fill(brand()));
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            if let Some(r) = stage.release() {
+                ui.add_space(12.0);
+                let label = if !r.can_install() {
+                    t("Descargar", "Download")
+                } else if matches!(stage, Stage::Failed { .. }) {
+                    t("Reintentar", "Try again")
+                } else {
+                    t("Actualizar", "Update")
+                };
+                if primary_button(ui, label, None).clicked() {
+                    if r.can_install() {
+                        self.updater.install(ctx);
+                    } else {
+                        ctx.open_url(egui::OpenUrl::new_tab(&r.page));
+                    }
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new(RichText::new(t("Ver novedades", "What's new")).size(12.0).color(accent())).frame(false)).clicked() {
+                        ctx.open_url(egui::OpenUrl::new_tab(&r.page));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new(RichText::new(t("Ahora no", "Not now")).size(12.0).color(muted())).frame(false)).clicked() {
+                            self.updater.dismiss();
+                        }
+                    });
+                });
+            }
+        });
+        ui.add_space(10.0);
     }
 
     fn settings_root(&mut self, ui: &mut egui::Ui) {
@@ -2637,6 +2712,18 @@ impl eframe::App for ReflexApp {
         }
         if !self.ios_live && self.screen != Screen::Iphone && let Some(r) = self.airplay.take() {
             r.stop();
+        }
+
+        // Se intentó abrir otro Reflex: en vez de eso, se muestra este.
+        if crate::instance::take_show_request() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
+        // El instalador o la versión nueva ya están en marcha: se cierra para dejarles paso.
+        if self.updater.stage() == crate::update::Stage::Restarting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         let title = match self.active_shared() {

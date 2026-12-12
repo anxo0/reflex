@@ -36,6 +36,8 @@ openh264 = "0.9"
 openh264-sys2 = "0.9"
 plist = "1"
 qrcode = { version = "0.14", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.10"
 ureq = "3"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
@@ -43,7 +45,11 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell",
+  # Una sola instancia (mutex y evento con nombre) y registro de cierres inesperados.
+  "Win32_Security", "Win32_System_Threading", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader",
+] }
 # Receptor de «Enviar pantalla» (Miracast) y su vídeo por Direct3D.
 windows = { version = "0.62", features = [
   "ApplicationModel_Core", "Devices_Radios", "Foundation", "Foundation_Collections", "Media_Core", "Media_Miracast", "Media_Playback",

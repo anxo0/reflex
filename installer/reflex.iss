@@ -99,6 +99,8 @@ Name: "{autodesktop}\Reflex"; Filename: "{app}\ReflexMirror.exe"; Check: QuiereE
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Reflex"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Reflex"" dir=in action=allow program=""{app}\ReflexMirror.exe"" profile=private,public"; StatusMsg: "{cm:Firewall}"; Flags: runhidden
 Filename: "{app}\ReflexMirror.exe"; Description: "{cm:Abrir}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; After an update from the app, open Reflex again (the silent setup shows no finish page).
+Filename: "{app}\ReflexMirror.exe"; Parameters: "--actualizado"; Flags: nowait runasoriginaluser; Check: EsActualizacion
 
 [UninstallRun]
 ; The rule goes; the user's data in %LOCALAPPDATA%\Reflex stays.
@@ -187,6 +189,12 @@ begin
   end;
   // A Windows in another language: an adapter lists its driver in many lines; none prints one or two.
   Result := Lineas > 10;
+end;
+
+{ Reflex runs the new setup with /VERYSILENT /actualizar=1 (src/update.rs). }
+function EsActualizacion: Boolean;
+begin
+  Result := ExpandConstant('{param:actualizar|0}') = '1';
 end;
 
 function QuiereEscritorio: Boolean;
@@ -437,7 +445,8 @@ procedure InitializeWizard;
 var
   Redondo: Integer;
 begin
-  Escritorio := True;
+  // An update from the app keeps the desktop shortcut only if it is still there.
+  Escritorio := (not EsActualizacion) or FileExists(ExpandConstant('{autodesktop}\Reflex.lnk'));
   Inalambrica := False;
   SaltarPreparando := True;
   HayWifi := DetectarWifi;
