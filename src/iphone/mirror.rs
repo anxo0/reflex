@@ -98,6 +98,46 @@ fn read_packets(
     }
 }
 
+/// Copia opcional del vídeo tal como entra al decodificador (Annex B), para poder
+/// reproducir un fallo de imagen sin el iPhone. Se activa con `REFLEX_VIDEO_DUMP=1` y
+/// se guarda junto al registro como `airplay-video.h264` (se reproduce con ffplay o VLC).
+struct Dump {
+    file: Option<std::io::BufWriter<std::fs::File>>,
+    written: usize,
+}
+
+impl Dump {
+    const MAX: usize = 500 << 20;
+
+    fn open() -> Self {
+        let file = std::env::var_os("REFLEX_VIDEO_DUMP").filter(|v| !v.is_empty() && v != "0").and_then(|_| {
+            let path = crate::logs::path().with_file_name("airplay-video.h264");
+            match std::fs::File::create(&path) {
+                Ok(f) => {
+                    log(format!("AirPlay: guardando el vídeo recibido en {}", path.display()));
+                    Some(std::io::BufWriter::new(f))
+                }
+                Err(e) => {
+                    log(format!("AirPlay: no se pudo crear {}: {e}", path.display()));
+                    None
+                }
+            }
+        });
+        Self { file, written: 0 }
+    }
+
+    fn write(&mut self, frame: &[u8]) {
+        use std::io::Write as _;
+        let Some(f) = self.file.as_mut() else { return };
+        if self.written + frame.len() > Self::MAX || f.write_all(frame).is_err() {
+            log("AirPlay: copia del vídeo terminada");
+            self.file = None;
+            return;
+        }
+        self.written += frame.len();
+    }
+}
+
 fn process(
     rx: &std::sync::mpsc::Receiver<([u8; 128], Vec<u8>)>,
     cipher: &mut Aes128Ctr,
@@ -121,6 +161,7 @@ fn process(
     let mut seen_kinds = [false; 256];
     let mut reports = 0u32;
     let mut stats = Stats::new(shared);
+    let mut dump = Dump::open();
 
     loop {
         let (header, mut payload) = match rx.recv_timeout(Duration::from_millis(250)) {
@@ -135,6 +176,7 @@ fn process(
         let size = payload.len();
         stats.packet(header[4], size, pending);
         decoder.count_bytes(size + 128);
+        decoder.set_backlog(pending);
         let ts = u64::from_le_bytes(header[8..16].try_into().unwrap());
 
         match header[4] {
@@ -171,6 +213,7 @@ fn process(
                     applied_config = Some(c.clone());
                     frame.splice(0..0, c.iter().copied());
                 }
+                dump.write(&frame);
                 let result = decoder.decode(&frame, shared, ctx);
                 stats.decoded(key_frame, result);
                 match result {
@@ -611,6 +654,9 @@ pub(crate) mod tests {
         assert_eq!(*shared.video_size.lock().unwrap(), (w as u32, h as u32));
         let f = shared.frame.lock().unwrap();
         assert_eq!((f.width, f.height), (w, h));
-        assert!(f.seq >= n - 1, "fotogramas decodificados: {} de {n}", f.seq);
+        // Con cola solo se convierten algunos a imagen, pero el último siempre.
+        assert!(f.seq >= 1);
+        let decoded = shared.decoded.load(Ordering::Relaxed);
+        assert!(decoded >= n - 1, "fotogramas decodificados: {decoded} de {n}");
     }
 }

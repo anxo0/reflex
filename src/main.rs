@@ -10,6 +10,8 @@ mod h264;
 mod i18n;
 mod iphone;
 mod logs;
+#[cfg(windows)]
+mod mf_h264;
 mod miracast;
 mod paths;
 mod recorder;

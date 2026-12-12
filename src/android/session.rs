@@ -70,6 +70,8 @@ pub struct Shared {
     /// Último fotograma que la interfaz ya ha subido a la GPU (`u64::MAX`: no hay
     /// interfaz pintando, así que no se salta ninguno).
     pub shown_seq: std::sync::atomic::AtomicU64,
+    /// Fotogramas decodificados, se hayan convertido a imagen o no.
+    pub decoded: std::sync::atomic::AtomicU64,
     pub stop: AtomicBool,
     sockets: Mutex<Vec<TcpStream>>,
 }
@@ -108,6 +110,7 @@ impl Shared {
             fps: Mutex::new(0.0),
             screen_dark: AtomicBool::new(false),
             shown_seq: std::sync::atomic::AtomicU64::new(u64::MAX),
+            decoded: std::sync::atomic::AtomicU64::new(0),
             stop: AtomicBool::new(false),
             sockets: Mutex::new(Vec::new()),
         }

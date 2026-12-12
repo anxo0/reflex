@@ -1,5 +1,5 @@
-//! Recibe el flujo H.264, lo decodifica con OpenH264 y deja el último fotograma
-//! en RGBA para que la interfaz lo pinte.
+//! Recibe el flujo H.264, lo decodifica (Media Foundation u OpenH264) y deja el
+//! último fotograma en RGBA para que la interfaz lo pinte.
 
 use std::io::Read;
 use std::net::TcpStream;
@@ -11,7 +11,7 @@ use eframe::egui;
 
 use crate::android::protocol::{CODEC_H264, StreamHeader, parse_header};
 use crate::android::session::{Shared, read_u32};
-use crate::h264::H264Decoder;
+use crate::h264::{VideoDecoder, best_decoder};
 use crate::logs::log;
 
 pub fn run(mut s: TcpStream, shared: &Arc<Shared>, ctx: &egui::Context) -> Result<()> {
@@ -86,32 +86,47 @@ pub fn run(mut s: TcpStream, shared: &Arc<Shared>, ctx: &egui::Context) -> Resul
 /// Decodifica H.264 (Annex B), publica cada fotograma en `shared.frame` y lleva la
 /// cuenta de fps y bitrate. Lo usan el duplicado de Android y el de iPhone.
 pub struct FrameDecoder {
-    decoder: H264Decoder,
+    decoder: Box<dyn VideoDecoder>,
     frames: u32,
     fps_since: Instant,
     errors: u32,
     concealed: u32,
     bytes: usize,
     log_at: Instant,
+    /// Hay fotogramas esperando detrás de este: no se convierten a imagen (solo se
+    /// decodifican) para alcanzar el directo antes, salvo uno cada `CATCH_UP_SHOW`.
+    behind: bool,
+    shown_at: Instant,
 }
+
+const CATCH_UP_SHOW: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl FrameDecoder {
     pub fn new() -> Result<Self> {
+        let decoder = best_decoder()?;
+        log(format!("Vídeo: decodificador {}", decoder.name()));
         Ok(Self {
-            decoder: H264Decoder::new()?,
+            decoder,
             frames: 0,
             fps_since: Instant::now(),
             errors: 0,
             concealed: 0,
             bytes: 0,
             log_at: Instant::now(),
+            behind: false,
+            shown_at: Instant::now(),
         })
     }
 
     /// Descarta el estado del decodificador (imágenes de referencia incluidas).
     pub fn reset(&mut self) -> Result<()> {
-        self.decoder = H264Decoder::new()?;
+        self.decoder = best_decoder()?;
         Ok(())
+    }
+
+    /// Fotogramas que esperan en la cola de entrada detrás del siguiente.
+    pub fn set_backlog(&mut self, pending: usize) {
+        self.behind = pending > 2;
     }
 
     /// Suma bytes recibidos para el bitrate del registro.
@@ -122,22 +137,31 @@ impl FrameDecoder {
     /// Decodifica y publica el fotograma. Devuelve el estado de OpenH264 si no hubo
     /// imagen por un error; con errores ocultados (hay imagen) devuelve `Ok`.
     pub fn decode(&mut self, packet: &[u8], shared: &Shared, ctx: &egui::Context) -> Result<(), i64> {
+        let name = self.decoder.name();
         let (state, frame) = self.decoder.decode(packet);
         if frame.is_some() && state != 0 {
             self.concealed += 1;
             if self.concealed <= 3 || self.concealed.is_multiple_of(100) {
-                log(format!("Vídeo: OpenH264 ocultó errores en un fotograma (estado 0x{state:x})"));
+                log(format!("Vídeo: {} ocultó errores en un fotograma (estado 0x{state:x})", name));
             }
+        }
+        if frame.is_some() {
+            shared.decoded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let result = match frame {
             // La interfaz aún no ha pintado el anterior: convertir este sería trabajo
             // perdido, y a 2160 de alto la conversión cuesta casi lo que decodificar.
-            Some(_) if shared.frame.lock().unwrap().seq > shared.shown_seq.load(std::sync::atomic::Ordering::Relaxed) => {
+            // Si hay cola, tampoco: el tiempo se dedica a decodificar hasta el directo.
+            Some(_)
+                if (self.behind && self.shown_at.elapsed() < CATCH_UP_SHOW)
+                    || shared.frame.lock().unwrap().seq > shared.shown_seq.load(std::sync::atomic::Ordering::Relaxed) =>
+            {
                 self.frames += 1;
                 self.errors = 0;
                 Ok(())
             }
             Some(yuv) => {
+                self.shown_at = Instant::now();
                 let (w, h) = (yuv.width, yuv.height);
                 let mut pixels = vec![egui::Color32::TRANSPARENT; w * h];
                 // SAFETY: Color32 es #[repr(C)] con 4 u8 (RGBA), así que el búfer mide w*h*4 bytes.
@@ -161,7 +185,7 @@ impl FrameDecoder {
             None => {
                 self.errors += 1;
                 if self.errors <= 3 || self.errors.is_multiple_of(100) {
-                    log(format!("Error decodificando fotograma: estado 0x{state:x} de OpenH264"));
+                    log(format!("Error decodificando fotograma: estado 0x{state:x} de {}", name));
                 }
                 Err(state)
             }

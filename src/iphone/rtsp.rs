@@ -853,8 +853,8 @@ mod tests {
         send_stream(&mut data, mirror::stream_cipher(&session_key, stream_id as u64), avcc, frames, w, h);
 
         let deadline = Instant::now() + Duration::from_secs(10);
-        while ctx.shared.frame.lock().unwrap().seq < n - 1 {
-            assert!(Instant::now() < deadline, "no llegaron los fotogramas: {}", ctx.shared.frame.lock().unwrap().seq);
+        while ctx.shared.decoded.load(Ordering::Relaxed) < n - 1 {
+            assert!(Instant::now() < deadline, "no llegaron los fotogramas: {}", ctx.shared.decoded.load(Ordering::Relaxed));
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(*ctx.state.lock().unwrap(), State::Mirroring("iPhone de prueba".into()));

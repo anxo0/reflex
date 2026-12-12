@@ -37,6 +37,40 @@ pub struct Frame<'a> {
     pub strides: (usize, usize, usize),
 }
 
+/// Un decodificador H.264 que recibe Annex B y entrega YUV 4:2:0.
+pub trait VideoDecoder: Send {
+    /// Devuelve el estado (0 = sin incidencias) y la imagen si la hay.
+    fn decode(&mut self, data: &[u8]) -> (i64, Option<Frame<'_>>);
+    fn name(&self) -> &'static str;
+}
+
+/// El mejor decodificador disponible: el de Windows (Media Foundation) en la tarjeta
+/// gráfica, el mismo por procesador, y OpenH264 si no hay ninguno. `REFLEX_DECODER=openh264` fuerza OpenH264.
+pub fn best_decoder() -> Result<Box<dyn VideoDecoder>> {
+    #[cfg(windows)]
+    if std::env::var("REFLEX_DECODER").map_or(true, |v| !v.eq_ignore_ascii_case("openh264")) {
+        match crate::mf_h264::MfDecoder::new(true) {
+            Ok(d) => return Ok(Box::new(d)),
+            Err(e) => crate::logs::log(format!("Vídeo: la tarjeta gráfica no decodifica ({e:#}), se prueba por procesador")),
+        }
+        match crate::mf_h264::MfDecoder::new(false) {
+            Ok(d) => return Ok(Box::new(d)),
+            Err(e) => crate::logs::log(format!("Vídeo: sin decodificador de Windows ({e:#}), se usa OpenH264")),
+        }
+    }
+    Ok(Box::new(H264Decoder::new()?))
+}
+
+impl VideoDecoder for H264Decoder {
+    fn decode(&mut self, data: &[u8]) -> (i64, Option<Frame<'_>>) {
+        H264Decoder::decode(self, data)
+    }
+
+    fn name(&self) -> &'static str {
+        "OpenH264"
+    }
+}
+
 impl H264Decoder {
     pub fn new() -> Result<Self> {
         let api = DynamicAPI::from_source();
