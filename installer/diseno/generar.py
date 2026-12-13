@@ -40,6 +40,22 @@ TEXTOS = {
         'listo_sub': 'Lo tienes en el menú Inicio. Conecta el móvil por USB o por Wi-Fi y empieza a duplicar.',
         'abrir': 'Abrir Reflex',
         'terminar': 'Terminar',
+        'existente_h1': 'Reflex ya está instalado.',
+        'existente_sub': 'Actualízalo encima o empieza de cero. Tus ajustes se conservan salvo que pidas borrarlos.',
+        'actualizar_t': 'Actualizar',
+        'actualizar_d': 'Instala la versión nueva encima, sin tocar nada más',
+        'limpia_t': 'Instalación limpia',
+        'limpia_d': 'Quita la versión anterior y la instala de nuevo',
+        'borrar': 'Borrar también mis ajustes y móviles guardados',
+        'previa': 'Tienes la 0.1.2',
+        'actualizar': 'Actualizar',
+        'desinstalar_h1': '¿Desinstalar Reflex?',
+        'desinstalar_sub': 'Se quitará de este PC con sus accesos directos y su regla del Firewall. Tus ajustes y grabaciones se quedan.',
+        'desinstalar': 'Desinstalar',
+        'desinstalando_h1': 'Desinstalando Reflex',
+        'desinstalando_sub': 'Solo tarda unos segundos.',
+        'desinstalado_h1': 'Reflex se ha desinstalado.',
+        'desinstalado_sub': 'Gracias por probarlo. Tus ajustes siguen en este PC por si vuelves.',
     },
     'en': {
         'bienvenida_h1': 'Your phone, on your PC.',
@@ -59,6 +75,22 @@ TEXTOS = {
         'listo_sub': 'You will find it in the Start menu. Connect your phone by USB or Wi-Fi and start mirroring.',
         'abrir': 'Open Reflex',
         'terminar': 'Finish',
+        'existente_h1': 'Reflex is already installed.',
+        'existente_sub': 'Update it in place or start from scratch. Your settings stay unless you ask to delete them.',
+        'actualizar_t': 'Update',
+        'actualizar_d': 'Installs the new version on top and leaves the rest as it is',
+        'limpia_t': 'Clean install',
+        'limpia_d': 'Removes the previous version and installs it again',
+        'borrar': 'Also delete my settings and saved phones',
+        'previa': 'You have 0.1.2',
+        'actualizar': 'Update',
+        'desinstalar_h1': 'Uninstall Reflex?',
+        'desinstalar_sub': 'It will be removed from this PC with its shortcuts and its Firewall rule. Your settings and recordings stay.',
+        'desinstalar': 'Uninstall',
+        'desinstalando_h1': 'Uninstalling Reflex',
+        'desinstalando_sub': 'It only takes a few seconds.',
+        'desinstalado_h1': 'Reflex has been uninstalled.',
+        'desinstalado_sub': 'Thanks for trying it. Your settings stay on this PC in case you come back.',
     },
 }
 
@@ -72,10 +104,10 @@ def unico(svg, sufijo):
     return svg
 
 
-def movil(lleno):
+def movil(lleno, apagado=False):
     """The brand mark at panel scale: the phone rises from the bottom edge, its reflection behind."""
     return f'''
-<svg class="movil{' lleno' if lleno else ''}" viewBox="0 0 304 460" aria-hidden="true">
+<svg class="movil{' lleno' if lleno else ''}{' apagado' if apagado else ''}" viewBox="0 0 304 460" aria-hidden="true">
   <defs><linearGradient id="reflejo" x1="0" y1="0" x2="1" y2="0">
     <stop offset="0" stop-color="#A9BFFF"/><stop offset="1" stop-color="#A9BFFF" stop-opacity="0.18"/>
   </linearGradient></defs>
@@ -85,7 +117,7 @@ def movil(lleno):
 </svg>'''
 
 
-def ventana(pantalla, lang, izquierda, lleno=False):
+def ventana(pantalla, lang, izquierda, lleno=False, apagado=False):
     return f'''
 <section class="ventana" id="{pantalla}-{lang}" data-pantalla="{pantalla}" data-lang="{lang}">
   <div class="izquierda">
@@ -93,7 +125,7 @@ def ventana(pantalla, lang, izquierda, lleno=False):
     {izquierda}
   </div>
   <div class="derecha">
-    {unico(movil(lleno), pantalla + lang)}
+    {unico(movil(lleno, apagado), pantalla + lang)}
     <span class="cerrar" data-pieza="cerrar" data-comun data-variantes="hover"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></span>
   </div>
 </section>'''
@@ -143,7 +175,55 @@ def pantallas(lang):
       </div>
       <span class="boton principal" data-pieza="terminar" data-variantes="hover">{t['terminar']}</span>
     </footer>''', lleno=True)
-    return bienvenida + instalando + listo
+    existente = ventana('existente', lang, f'''
+    <h1>{t['existente_h1']}</h1>
+    <p class="sub">{t['existente_sub']}</p>
+    <div class="opciones">
+      <div class="opcion" data-pieza="op-actualizar" data-variantes="no">
+        <span class="radio"></span><span class="textos"><span class="titulo">{t['actualizar_t']}</span><span class="detalle">{t['actualizar_d']}</span></span>
+      </div>
+      <div class="opcion" data-pieza="op-limpia" data-variantes="no">
+        <span class="radio"></span><span class="textos"><span class="titulo">{t['limpia_t']}</span><span class="detalle">{t['limpia_d']}</span></span>
+      </div>
+    </div>
+    <div class="casilla borrar" data-pieza="borrar" data-variantes="no">
+      <span class="fila">{CAJA}<span class="rotulo">{t['borrar']}</span></span>
+    </div>
+    <footer>
+      <span class="version" data-texto="previa">{t['previa']}</span>
+      <span class="boton secundario" data-pieza="cancelar" data-variantes="hover">{t['cancelar']}</span>
+      <span class="boton principal" data-pieza="actualizar" data-variantes="hover">{t['actualizar']}</span>
+    </footer>''')
+    return bienvenida + existente + instalando + listo
+
+
+def desinstalador(lang):
+    """The uninstaller's three screens: same frame, same pieces where they repeat."""
+    t = TEXTOS[lang]
+    desinstalar = ventana('desinstalar', lang, f'''
+    <h1>{t['desinstalar_h1']}</h1>
+    <p class="sub">{t['desinstalar_sub']}</p>
+    <footer>
+      <span class="version">{t['version']}</span>
+      <span class="boton secundario" data-pieza="cancelar" data-variantes="hover">{t['cancelar']}</span>
+      <span class="boton principal" data-pieza="desinstalar" data-variantes="hover">{t['desinstalar']}</span>
+    </footer>''')
+
+    desinstalando = ventana('desinstalando', lang, f'''
+    <h1>{t['desinstalando_h1']}</h1>
+    <p class="sub">{t['desinstalando_sub']}</p>
+    <div class="progreso">
+      <div class="linea"><span class="estado" data-texto="d-estado">Quitando archivos</span><span class="cifra" data-texto="d-cifra">62 %</span></div>
+      <div class="pista"><div class="relleno" data-pieza="d-relleno" data-imagen="relleno" data-comun></div></div>
+    </div>''')
+
+    desinstalado = ventana('desinstalado', lang, f'''
+    <h1>{t['desinstalado_h1']}</h1>
+    <p class="sub">{t['desinstalado_sub']}</p>
+    <footer>
+      <span class="boton principal solo" data-pieza="terminar" data-variantes="hover">{t['terminar']}</span>
+    </footer>''', apagado=True)
+    return desinstalar + desinstalando + desinstalado
 
 
 html = f'''<!doctype html>
@@ -190,8 +270,9 @@ h1 {{ margin-top: 84px; font-family: Sora, sans-serif; font-weight: 600; font-si
 .casilla.off .nota {{ visibility: visible; }}
 .casilla.off .detalle {{ visibility: hidden; }}
 footer {{ position: absolute; left: 40px; right: 40px; bottom: 28px; height: 40px; display: flex; align-items: center; gap: 8px; }}
+.version[data-texto] {{ width: 128px; }}
 .version {{ margin-right: auto; font-size: 12px; color: var(--quiet); font-variant-numeric: tabular-nums; }}
-.boton {{ display: grid; place-items: center; height: 40px; border-radius: 10px; font-size: 14px; font-weight: 600; }}
+.boton {{ flex: none; display: grid; place-items: center; height: 40px; border-radius: 10px; font-size: 14px; font-weight: 600; }}
 .principal {{ width: 128px; background: var(--blue-bright); color: #FFFFFF; }}
 .principal.hover {{ background: var(--blue-hover); }}
 .secundario {{ width: 104px; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }}
@@ -209,6 +290,18 @@ footer {{ position: absolute; left: 40px; right: 40px; bottom: 28px; height: 40p
 .movil {{ position: absolute; inset: 0; width: 304px; height: 460px; }}
 .movil .reflejo {{ opacity: .42; }}
 .movil.lleno .reflejo {{ opacity: 1; }}
+.movil.apagado .reflejo {{ opacity: .14; }}
+.opciones {{ margin-top: 22px; display: grid; gap: 8px; width: 376px; }}
+.opcion {{ height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 14px; border-radius: 8px;
+  background: #121838; box-shadow: inset 0 0 0 1.5px var(--blue-bright); }}
+.opcion.no {{ background: transparent; box-shadow: inset 0 0 0 1px var(--line); }}
+.radio {{ flex: none; width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 5px var(--blue-bright); background: #FFFFFF; }}
+.opcion.no .radio {{ background: transparent; box-shadow: inset 0 0 0 1.5px #3B4468; }}
+.textos {{ display: grid; gap: 2px; }}
+.titulo {{ font-size: 13.5px; line-height: 18px; font-weight: 600; }}
+.opcion .detalle {{ grid-area: auto; font-size: 12px; line-height: 16px; color: var(--muted); }}
+.opcion.no .titulo {{ color: var(--muted); }}
+.casilla.borrar {{ margin-top: 14px; }}
 .cerrar {{ position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; }}
 .cerrar svg {{ width: 11px; height: 11px; fill: none; stroke: var(--ice); stroke-width: 1.5; stroke-linecap: round; }}
 .cerrar.hover {{ background: rgba(255,255,255,.12); }}
@@ -221,6 +314,8 @@ footer {{ position: absolute; left: 40px; right: 40px; bottom: 28px; height: 40p
 </style></head><body>
 {pantallas('es')}
 {pantallas('en')}
+{desinstalador('es')}
+{desinstalador('en')}
 </body></html>'''
 (salida / 'index.html').write_text(html, encoding='utf-8')
 print('OK')

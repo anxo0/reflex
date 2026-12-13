@@ -86,11 +86,11 @@ for (const escala of [100, 125, 150, 200]) {
       hechas.add(e.imagen + sufijo)
       const selector = `#${ventana} [data-pieza="${e.pieza}"]`
       let caja = e
-      if (e.pieza === 'relleno') {
+      if (e.imagen === 'relleno') {
         // The fill is drawn full width; the installer reveals as much of it as it needs.
         caja = await evaluar(`(() => { const el = document.querySelector('${selector}'); el.style.width = '100%'
           const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height } })()`)
-        posiciones.relleno.w = Math.round(caja.w)
+        posiciones[e.pieza].w = Math.round(caja.w)
       }
       await captura(e.imagen + sufijo, caja)
       for (const v of e.variantes) {
