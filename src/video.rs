@@ -11,7 +11,7 @@ use eframe::egui;
 
 use crate::android::protocol::{CODEC_H264, StreamHeader, parse_header};
 use crate::android::session::{Shared, read_u32};
-use crate::h264::{VideoDecoder, best_decoder};
+use crate::h264::{H264Decoder, VideoDecoder, best_decoder};
 use crate::logs::log;
 
 pub fn run(mut s: TcpStream, shared: &Arc<Shared>, ctx: &egui::Context) -> Result<()> {
@@ -23,7 +23,7 @@ pub fn run(mut s: TcpStream, shared: &Arc<Shared>, ctx: &egui::Context) -> Resul
         other => bail!("códec de vídeo no soportado: {other:08x}"),
     }
 
-    let mut decoder = FrameDecoder::new()?;
+    let mut decoder = FrameDecoder::for_android()?;
     let mut packet = Vec::new();
     let mut config: Option<Vec<u8>> = None;
     let mut pending_config = false;
@@ -87,6 +87,8 @@ pub fn run(mut s: TcpStream, shared: &Arc<Shared>, ctx: &egui::Context) -> Resul
 /// cuenta de fps y bitrate. Lo usan el duplicado de Android y el de iPhone.
 pub struct FrameDecoder {
     decoder: Box<dyn VideoDecoder>,
+    /// Usa el mejor decodificador del sistema (iPhone y Mac) o siempre OpenH264 (Android).
+    system: bool,
     frames: u32,
     fps_since: Instant,
     errors: u32,
@@ -102,11 +104,24 @@ pub struct FrameDecoder {
 const CATCH_UP_SHOW: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl FrameDecoder {
+    /// Con el decodificador del sistema (Media Foundation si lo hay): para el iPhone y el Mac.
     pub fn new() -> Result<Self> {
-        let decoder = best_decoder()?;
+        Self::build(true)
+    }
+
+    /// Con OpenH264: para Android. Media Foundation retiene o no da imagen con el H.264
+    /// de algunos móviles (se quedaba en «Esperando la imagen»), y OpenH264 los decodifica
+    /// bien porque MediaCodec manda perfiles sin fotogramas B.
+    pub fn for_android() -> Result<Self> {
+        Self::build(false)
+    }
+
+    fn build(system: bool) -> Result<Self> {
+        let decoder = Self::make(system)?;
         log(format!("Vídeo: decodificador {}", decoder.name()));
         Ok(Self {
             decoder,
+            system,
             frames: 0,
             fps_since: Instant::now(),
             errors: 0,
@@ -120,8 +135,12 @@ impl FrameDecoder {
 
     /// Descarta el estado del decodificador (imágenes de referencia incluidas).
     pub fn reset(&mut self) -> Result<()> {
-        self.decoder = best_decoder()?;
+        self.decoder = Self::make(self.system)?;
         Ok(())
+    }
+
+    fn make(system: bool) -> Result<Box<dyn VideoDecoder>> {
+        if system { best_decoder() } else { Ok(Box::new(H264Decoder::new()?)) }
     }
 
     /// Fotogramas que esperan en la cola de entrada detrás del siguiente.

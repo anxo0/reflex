@@ -291,7 +291,7 @@ impl Worker {
         self.set(State::Connected(phone));
 
         s.set_read_timeout(Some(Duration::from_secs(15)))?;
-        let mut decoder = FrameDecoder::new()?;
+        let mut decoder = FrameDecoder::for_android()?;
         let mut config: Option<Vec<u8>> = None;
         let mut pending_config = false;
         let mut player: Option<crate::audio::Player> = None;
