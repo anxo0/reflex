@@ -8,7 +8,10 @@
 mod imp {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows_sys::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR,
+        SetWindowRgn,
+    };
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     use windows_sys::Win32::UI::Controls::MARGINS;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -151,6 +154,58 @@ mod imp {
         ctx.request_repaint();
     }
 
+    /// Última forma aplicada, para no rehacer la región en cada fotograma.
+    static SHAPE: std::sync::Mutex<Option<Vec<[i32; 5]>>> = std::sync::Mutex::new(None);
+
+    /// Recorta la ventana a unos rectángulos redondeados (en puntos de egui); `None` la deja entera.
+    ///
+    /// La ventana es transparente, pero con algunas tarjetas gráficas y drivers Windows no
+    /// respeta la transparencia de OpenGL y lo que debería verse a través sale negro (y a
+    /// veces asoma el borde clásico). Con la región, fuera de la forma no hay ventana.
+    pub fn set_shape(ctx: &eframe::egui::Context, shapes: Option<&[(eframe::egui::Rect, f32)]>) {
+        let hwnd = HWND_VALUE.load(std::sync::atomic::Ordering::Relaxed);
+        if hwnd == 0 {
+            return;
+        }
+        let ppp = ctx.pixels_per_point();
+        // Un píxel de margen para no cortar el borde suavizado que pinta egui.
+        let px = shapes.map(|v| {
+            v.iter()
+                .map(|(r, radius)| {
+                    [
+                        (r.min.x * ppp).floor() as i32 - 1,
+                        (r.min.y * ppp).floor() as i32 - 1,
+                        (r.max.x * ppp).ceil() as i32 + 2,
+                        (r.max.y * ppp).ceil() as i32 + 2,
+                        (radius * 2.0 * ppp).round() as i32,
+                    ]
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut last = SHAPE.lock().unwrap();
+        if *last == px {
+            return;
+        }
+        // SAFETY: la ventana sigue viva; la región pasa a ser de Windows al aplicarla y las
+        // temporales se borran aquí.
+        unsafe {
+            let rgn = match &px {
+                None => std::ptr::null_mut(),
+                Some(v) => {
+                    let total = CreateRectRgn(0, 0, 0, 0);
+                    for &[l, t, r, b, d] in v {
+                        let part = CreateRoundRectRgn(l, t, r, b, d, d);
+                        CombineRgn(total, total, part, RGN_OR);
+                        DeleteObject(part);
+                    }
+                    total
+                }
+            };
+            SetWindowRgn(hwnd as HWND, rgn, 1);
+        }
+        *last = px;
+    }
+
     /// Activa o quita la forma fija para el redimensionado con el ratón.
     pub fn set_aspect_lock(lock: Option<super::AspectLock>) {
         *ASPECT_LOCK.lock().unwrap() = lock;
@@ -176,7 +231,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{init, move_to, resize, set_aspect_lock, set_fullscreen};
+pub use imp::{init, move_to, resize, set_aspect_lock, set_fullscreen, set_shape};
 
 /// Cómo calcular el tamaño de la ventana de duplicado a partir de lo que pide el ratón.
 /// Todo en píxeles físicos.
@@ -221,6 +276,9 @@ impl AspectLock {
 
 #[cfg(not(windows))]
 pub fn set_aspect_lock(_lock: Option<AspectLock>) {}
+
+#[cfg(not(windows))]
+pub fn set_shape(_ctx: &eframe::egui::Context, _shapes: Option<&[(eframe::egui::Rect, f32)]>) {}
 
 #[cfg(not(windows))]
 pub fn init(_cc: &eframe::CreationContext<'_>) {}

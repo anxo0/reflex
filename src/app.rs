@@ -156,6 +156,8 @@ pub struct ReflexApp {
     mirror_height: f32,
     /// Redimensionado nativo en curso: último tamaño visto y desde cuándo no cambia.
     native_resize: Option<(Vec2, Instant)>,
+    /// Lo que se ve de la ventana al duplicar (móvil, columna, pistas): fuera, se recorta.
+    shape: Vec<(egui::Rect, f32)>,
     /// Dónde estaba la ventana principal antes de duplicar, para volver ahí.
     home_pos: Option<egui::Pos2>,
     mirror_pos: Option<egui::Pos2>,
@@ -219,6 +221,7 @@ impl ReflexApp {
             expected_aspect: 9.0 / 20.0,
             mirror_height: load_mirror_height(),
             native_resize: None,
+            shape: Vec::new(),
             home_pos: None,
             mirror_pos: None,
             opts: Options::default(),
@@ -1425,6 +1428,7 @@ impl ReflexApp {
         let phone = screen.expand(BEZEL);
         let corner = egui::Rect::from_min_max(phone.max - vec2(30.0, 30.0), phone.max);
         let radius = (phone.width().min(phone.height()) * 0.09).clamp(14.0, 40.0);
+        self.shape.push((phone, radius));
         ui.painter().rect_filled(phone, CornerRadius::same(radius as u8), DARK_RAISED);
         ui.painter().rect_stroke(phone, CornerRadius::same(radius as u8), Stroke::new(1.0, DARK_LINE), egui::StrokeKind::Inside);
         // Se puede arrastrar por toda la ventana: no hay nada que tocar en la pantalla.
@@ -1784,6 +1788,7 @@ impl ReflexApp {
             let tab = egui::Rect::from_min_size(pos2(rect.min.x, rect.center().y - 28.0), vec2(28.0, 56.0));
             let resp = ui.interact(tab, ui.scope_id().with("mostrar_controles"), Sense::click());
             let fill = if resp.hovered() { DARK_LINE } else { DARK_RAISED };
+            self.shape.push((tab, 14.0));
             ui.painter().rect_filled(tab, CornerRadius::same(14), fill);
             ui.painter().rect_stroke(tab, CornerRadius::same(14), Stroke::new(1.0, DARK_LINE), egui::StrokeKind::Inside);
             egui::Image::new(icon!("chevron-left")).tint(DARK_TEXT).paint_at(ui, egui::Rect::from_center_size(tab.center(), vec2(16.0, 16.0)));
@@ -1795,7 +1800,7 @@ impl ReflexApp {
             }
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
-            egui::Frame::new()
+            let column = egui::Frame::new()
                 .fill(DARK_RAISED)
                 .stroke(Stroke::new(1.0, DARK_LINE))
                 .corner_radius(CornerRadius::same(16))
@@ -1926,6 +1931,7 @@ impl ReflexApp {
                         });
                     });
                 });
+            self.shape.push((column.response.rect, 16.0));
         }
 
         // La pista sale a la izquierda: a la derecha no cabe dentro de la ventana.
@@ -1933,6 +1939,7 @@ impl ReflexApp {
             let galley = fg.layout_no_wrap(tip.to_string(), egui::FontId::proportional(12.5), DARK_TEXT);
             let size = galley.size() + vec2(20.0, 12.0);
             let bg = egui::Rect::from_min_size(pos2(rect.min.x - 8.0 - size.x, r.center().y - size.y / 2.0), size);
+            self.shape.push((bg, 8.0));
             fg.rect_filled(bg, CornerRadius::same(8), TOOLTIP);
             fg.rect_stroke(bg, CornerRadius::same(8), Stroke::new(1.0, DARK_LINE), egui::StrokeKind::Inside);
             fg.galley(bg.min + vec2(10.0, 6.0), galley, DARK_TEXT);
@@ -2022,6 +2029,7 @@ impl ReflexApp {
         let corner = egui::Rect::from_min_max(phone.max - vec2(30.0, 30.0), phone.max);
 
         let radius = (phone.width().min(phone.height()) * 0.09).clamp(14.0, 40.0);
+        self.shape.push((phone, radius));
         ui.painter().rect_filled(phone, CornerRadius::same(radius as u8), DARK_RAISED);
         ui.painter().rect_stroke(phone, CornerRadius::same(radius as u8), Stroke::new(1.0, DARK_LINE), egui::StrokeKind::Inside);
         // El marco del móvil también sirve para arrastrar la ventana.
@@ -2640,6 +2648,7 @@ fn map_key(key: egui::Key, m: egui::Modifiers) -> Option<(u32, u32)> {
 impl eframe::App for ReflexApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.shape.clear();
 
         let dark = match self.theme {
             ThemePref::System => ctx.system_theme() == Some(egui::Theme::Dark),
@@ -2787,6 +2796,15 @@ impl eframe::App for ReflexApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::viewport::ResizeDirection::SouthEast));
                 }
             });
+        }
+
+        // Al duplicar, fuera del móvil y la columna no hay ventana: así no sale negro donde
+        // Windows no respeta la transparencia. A pantalla completa y en los menús, entera.
+        let mirroring = self.session.is_some() || self.cast_live || self.ios_live || self.app_live;
+        if mirroring && !self.fullscreen && !self.shape.is_empty() {
+            crate::window::set_shape(&ctx, Some(&self.shape));
+        } else {
+            crate::window::set_shape(&ctx, None);
         }
 
         if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(7))
