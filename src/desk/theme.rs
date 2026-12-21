@@ -1,128 +1,262 @@
-//! Colores y letras de Reflex Desk, sacados de `docs/marca/tokens.json` y del diseño
-//! de Satinbird. Claro por defecto y oscuro en Ajustes.
+//! Colores y letras de Reflex Desk, tal cual la especificación del diseño
+//! (`docs/superpowers/specs/2026-12-21-reflex-desk-ui-spec.md`, sección 1). Claro por
+//! defecto; cambiar de tema es cambiar la tabla, las medidas no cambian.
 //!
-//! Las letras del diseño (Sora, Inter y JetBrains Mono) aún no van incluidas: se usan
-//! sus alternativas del propio sistema (Segoe UI y Consolas), que trae todo Windows.
+//! Las letras del diseño (Sora e Inter) aún no van incluidas: se usa su respaldo, Segoe
+//! UI, que trae todo Windows (normal, seminegrita y negrita son archivos aparte).
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId};
 
-/// Paleta de un tema.
+/// Colores de un tema, con los nombres de la especificación.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
-    pub blue: Color32,
-    pub blue_bright: Color32,
-    pub ice: Color32,
-    pub on_blue: Color32,
+    pub bg: Color32,
+    pub band: Color32,
+    pub hover: Color32,
+    pub screen: Color32,
+    pub well: Color32,
     pub ink: Color32,
-    pub muted: Color32,
-    pub surface: Color32,
-    pub raised: Color32,
-    pub line: Color32,
+    pub sub: Color32,
+    pub bezel: Color32,
+    pub focus: Color32,
+    pub brand: Color32,
+    pub brand_screen: Color32,
+    pub on_brand: Color32,
+    pub on_brand_soft: Color32,
+    pub on_brand_ghost: Color32,
+    pub ice: Color32,
+    pub switch_on: Color32,
+    pub switch_off: Color32,
+    pub calling: Color32,
+    pub live: Color32,
+    pub off: Color32,
     pub danger: Color32,
-    pub ok: Color32,
+    pub on_danger: Color32,
+    pub danger_on_brand: Color32,
+    pub warn: Color32,
+    pub warn_on_brand: Color32,
+    pub track_off: Color32,
+    pub knob_on: Color32,
+    pub knob_off: Color32,
+    pub screen_off: Color32,
+    pub on_screen_off: Color32,
+    pub on_screen_off_strong: Color32,
+    pub scrim: Color32,
+    pub toast_bg: Color32,
+    pub toast_ink: Color32,
+    pub toast_action: Color32,
+    pub toast_ok: Color32,
+    pub toast_error: Color32,
+    pub toast_warn: Color32,
+    pub shadow: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
+const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied_const(r, g, b, (a * 255.0) as u8)
+}
+
 pub const LIGHT: Palette = Palette {
     dark: false,
-    blue: hex(0x001489),
-    blue_bright: hex(0x2447E0),
-    ice: hex(0xA9BFFF),
-    on_blue: hex(0xFFFFFF),
+    bg: hex(0xF6F8FC),
+    band: hex(0xFFFFFF),
+    hover: hex(0xF1F4FA),
+    screen: hex(0xFFFFFF),
+    well: hex(0xEEF1F8),
     ink: hex(0x0B0E1A),
-    muted: hex(0x4A5170),
-    surface: hex(0xF6F8FC),
-    raised: hex(0xFFFFFF),
-    line: hex(0xDCE2F0),
-    danger: hex(0xD92D20),
-    ok: hex(0x12805C),
+    sub: hex(0x4A5170),
+    bezel: hex(0x0B0E1A),
+    focus: hex(0x7088FF),
+    brand: hex(0x001489),
+    brand_screen: hex(0x001489),
+    on_brand: hex(0xFFFFFF),
+    on_brand_soft: hex(0xDCE4FF),
+    on_brand_ghost: rgba(255, 255, 255, 0.14),
+    ice: hex(0xA9BFFF),
+    switch_on: hex(0x6EE7A0),
+    switch_off: rgba(255, 255, 255, 0.22),
+    calling: hex(0x4FA673),
+    live: hex(0x1D7A46),
+    off: hex(0x8A92AC),
+    danger: hex(0xB3261E),
+    on_danger: hex(0xFFFFFF),
+    danger_on_brand: hex(0xFFB4AE),
+    warn: hex(0x8A5A00),
+    warn_on_brand: hex(0xFFD58A),
+    track_off: hex(0xC9CFDF),
+    knob_on: hex(0xFFFFFF),
+    knob_off: hex(0xFFFFFF),
+    screen_off: hex(0x1B2033),
+    on_screen_off: hex(0x8A92AC),
+    on_screen_off_strong: hex(0xD5DAE8),
+    scrim: rgba(11, 14, 26, 0.55),
+    toast_bg: hex(0x0B0E1A),
+    toast_ink: hex(0xF6F8FC),
+    toast_action: hex(0xA9BFFF),
+    toast_ok: hex(0x6EE7A0),
+    toast_error: hex(0xFF8F86),
+    toast_warn: hex(0xF4C76B),
+    shadow: rgba(11, 14, 26, 0.16),
 };
 
 pub const DARK: Palette = Palette {
     dark: true,
-    blue: hex(0x7088FF),
-    blue_bright: hex(0x2447E0),
-    ice: hex(0xA9BFFF),
-    on_blue: hex(0xFFFFFF),
+    bg: hex(0x0B0E1A),
+    band: hex(0x11152A),
+    hover: hex(0x1A2038),
+    screen: hex(0x151A2E),
+    well: hex(0x1C2240),
     ink: hex(0xEEF2FF),
-    muted: hex(0xA3ABC8),
-    surface: hex(0x0B0E1A),
-    raised: hex(0x151A2E),
-    line: hex(0x262D47),
-    danger: hex(0xFF5A4F),
-    ok: hex(0x3DD68C),
+    sub: hex(0xA3ABC8),
+    bezel: hex(0x262D47),
+    focus: hex(0x7088FF),
+    brand: hex(0x8FA3FF),
+    brand_screen: hex(0x0F1F9E),
+    on_brand: hex(0xFFFFFF),
+    on_brand_soft: hex(0xDCE4FF),
+    on_brand_ghost: rgba(255, 255, 255, 0.14),
+    ice: hex(0xA9BFFF),
+    switch_on: hex(0x6EE7A0),
+    switch_off: rgba(255, 255, 255, 0.22),
+    calling: hex(0x4FA673),
+    live: hex(0x6EE7A0),
+    off: hex(0x5A6386),
+    danger: hex(0xFF8F86),
+    on_danger: hex(0x2A0605),
+    danger_on_brand: hex(0xFFB4AE),
+    warn: hex(0xF4C76B),
+    warn_on_brand: hex(0xFFD58A),
+    track_off: hex(0x353C5C),
+    knob_on: hex(0x0B0E1A),
+    knob_off: hex(0xA3ABC8),
+    screen_off: hex(0x05060C),
+    on_screen_off: hex(0x7F89AB),
+    on_screen_off_strong: hex(0xA3ABC8),
+    scrim: rgba(0, 0, 0, 0.62),
+    toast_bg: hex(0xEEF2FF),
+    toast_ink: hex(0x0B0E1A),
+    toast_action: hex(0x001489),
+    toast_ok: hex(0x1D7A46),
+    toast_error: hex(0xB3261E),
+    toast_warn: hex(0x8A5A00),
+    shadow: rgba(0, 0, 0, 0.5),
 };
 
-/// Familia de la seminegrita (títulos y botones).
-pub fn strong() -> FontFamily {
-    FontFamily::Name("fuerte".into())
+/// Colores de persona (iguales en los dos temas).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Person {
+    /// Fondo (miniatura, escritorio, marco).
+    pub fill: Color32,
+    /// Barra de tareas y texto oscuro sobre el fondo.
+    pub bar: Color32,
+    pub soft: Color32,
+    pub mid: Color32,
+    /// Texto sobre el fondo.
+    pub ink: Color32,
 }
 
-pub fn display(size: f32) -> FontId {
-    FontId::new(size, strong())
+pub fn person(s: crate::store::Swatch) -> Person {
+    use crate::store::Swatch::*;
+    match s {
+        Naranja => Person { fill: hex(0xF2A67A), bar: hex(0x7A3410), soft: hex(0xFDEEE4), mid: hex(0xF8CDB0), ink: hex(0x7A3410) },
+        Verde => Person { fill: hex(0x4FA673), bar: hex(0x17482A), soft: hex(0xEAF7EF), mid: hex(0xB9E2C8), ink: hex(0x0F3520) },
+        Amarillo => Person { fill: hex(0xE7C24A), bar: hex(0x5E4A06), soft: hex(0xFBF3D6), mid: hex(0xF3DE95), ink: hex(0x5E4A06) },
+        Gris => Person { fill: hex(0x8A93AE), bar: hex(0x2E344B), soft: hex(0xEDEFF5), mid: hex(0xC5CADA), ink: hex(0x2E344B) },
+        Azul => Person { fill: hex(0x8FA6F5), bar: hex(0x0B1660), soft: hex(0xF2F5FF), mid: hex(0xD3DCFB), ink: hex(0x0B1660) },
+        Rosa => Person { fill: hex(0xE58FB4), bar: hex(0x6B1640), soft: hex(0xFCEAF2), mid: hex(0xF4C3D8), ink: hex(0x6B1640) },
+    }
 }
 
-pub fn body(size: f32) -> FontId {
-    FontId::proportional(size)
+/// Quien no está en tus equipos.
+pub fn stranger() -> Person {
+    person(crate::store::Swatch::Gris)
 }
 
-pub fn mono(size: f32) -> FontId {
-    FontId::monospace(size)
+/// Peso de la letra. egui no sintetiza pesos: cada uno es una familia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    Regular,
+    Medium,
+    Semibold,
+    Bold,
 }
 
-/// Carga las letras del sistema. Si falta alguna, se queda la de egui.
+fn family(w: Weight) -> FontFamily {
+    match w {
+        Weight::Regular => FontFamily::Proportional,
+        Weight::Medium => FontFamily::Name("medium".into()),
+        Weight::Semibold => FontFamily::Name("semibold".into()),
+        Weight::Bold => FontFamily::Name("bold".into()),
+    }
+}
+
+pub fn font(size: f32, w: Weight) -> FontId {
+    FontId::new(size, family(w))
+}
+
+/// Carga las letras del sistema. Si falta alguna, cae en la siguiente.
 pub fn install_fonts(ctx: &egui::Context) {
     let dir = std::env::var("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")).unwrap_or_default();
-    let load = |name: &str| std::fs::read(dir.join(name)).ok();
     let mut fonts = FontDefinitions::default();
-    let mut add = |key: &str, file: &str, family: FontFamily| {
-        if let Some(bytes) = load(file) {
-            fonts.font_data.insert(key.into(), FontData::from_owned(bytes).into());
-            fonts.families.entry(family).or_default().insert(0, key.into());
-            true
-        } else {
-            false
+    let mut load = |key: &str, files: &[&str]| -> Option<String> {
+        for f in files {
+            if let Ok(bytes) = std::fs::read(dir.join(f)) {
+                fonts.font_data.insert(key.into(), FontData::from_owned(bytes).into());
+                return Some(key.to_string());
+            }
         }
+        None
     };
-    add("segoe", "segoeui.ttf", FontFamily::Proportional);
-    add("consolas", "consola.ttf", FontFamily::Monospace);
-    if !add("segoe-sb", "seguisb.ttf", strong()) {
-        add("segoe-b", "segoeuib.ttf", strong());
+    let regular = load("segoe", &["segoeui.ttf"]);
+    // Segoe UI no trae «medium»: el 500 del diseño va en seminegrita.
+    let semibold = load("segoe-sb", &["seguisb.ttf", "segoeuib.ttf"]);
+    let bold = load("segoe-b", &["segoeuib.ttf", "seguisb.ttf"]);
+    let mono = load("consolas", &["consola.ttf"]);
+    let base = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let mut set = |fam: FontFamily, first: Option<String>| {
+        let mut list: Vec<String> = first.into_iter().collect();
+        list.extend(regular.clone());
+        list.extend(base.clone());
+        fonts.families.insert(fam, list);
+    };
+    set(FontFamily::Proportional, None);
+    set(family(Weight::Medium), semibold.clone());
+    set(family(Weight::Semibold), semibold);
+    set(family(Weight::Bold), bold);
+    if let Some(m) = mono {
+        fonts.families.entry(FontFamily::Monospace).or_default().insert(0, m);
     }
-    // La familia fuerte cae en la normal para los caracteres que no tenga.
-    let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    fonts.families.entry(strong()).or_default().extend(fallback);
     ctx.set_fonts(fonts);
 }
 
-/// Ajusta los estilos de egui a la paleta.
+/// Ajusta los estilos de egui a la paleta (lo que pintan los widgets estándar).
 pub fn apply(ctx: &egui::Context, p: &Palette) {
     ctx.set_theme(if p.dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.global_style_mut(|s| {
         let v = &mut s.visuals;
-        v.panel_fill = p.surface;
-        v.window_fill = p.raised;
-        v.extreme_bg_color = if p.dark { hex(0x10142A) } else { hex(0xEEF2FA) };
+        v.panel_fill = p.bg;
+        v.window_fill = p.band;
+        v.extreme_bg_color = p.well;
         v.override_text_color = Some(p.ink);
-        v.selection.bg_fill = p.blue.gamma_multiply(0.35);
-        v.selection.stroke.color = p.blue;
-        v.hyperlink_color = p.blue;
-        v.widgets.noninteractive.bg_stroke.color = p.line;
-        v.widgets.inactive.bg_fill = p.raised;
-        v.widgets.inactive.weak_bg_fill = p.raised;
-        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.line);
-        v.widgets.hovered.weak_bg_fill = p.surface;
-        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, p.blue.gamma_multiply(0.6));
-        v.widgets.active.weak_bg_fill = p.surface;
-        let r = egui::CornerRadius::same(10);
-        v.widgets.inactive.corner_radius = r;
-        v.widgets.hovered.corner_radius = r;
-        v.widgets.active.corner_radius = r;
-        s.spacing.button_padding = egui::vec2(16.0, 9.0);
+        v.selection.bg_fill = p.focus.gamma_multiply(0.45);
+        v.selection.stroke.color = p.ink;
+        v.hyperlink_color = p.brand;
+        v.text_cursor.stroke.color = p.ink;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
+        v.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        v.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+        v.widgets.active.bg_stroke = egui::Stroke::NONE;
+        v.widgets.inactive.weak_bg_fill = p.well;
+        v.widgets.inactive.bg_fill = p.well;
+        v.widgets.hovered.weak_bg_fill = p.hover;
+        v.widgets.hovered.bg_fill = p.hover;
+        v.widgets.active.weak_bg_fill = p.hover;
+        v.widgets.active.bg_fill = p.hover;
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        s.interaction.selectable_labels = false;
     });
 }

@@ -89,6 +89,9 @@ pub struct SessionIo {
     reasm: Reassembler,
     /// Permisos que se anunciaron por última vez (ayudado).
     announced: Option<Permissions>,
+    /// Cuándo se anunciaron por última vez: se repiten cada 2 s porque el primer
+    /// aviso puede salir antes de que el canal de datos esté abierto y perderse.
+    announced_at: Instant,
     last_injector_tick: Instant,
 }
 
@@ -119,7 +122,7 @@ impl SessionIo {
             i.set_enabled(shared.control.load(Ordering::Relaxed));
             i
         });
-        Self { role, shared, injector, monitor, clip, reasm: Reassembler::default(), announced: None, last_injector_tick: Instant::now() }
+        Self { role, shared, injector, monitor, clip, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() }
     }
 
     fn perms(&self) -> Permissions {
@@ -187,6 +190,10 @@ impl DataHook for SessionIo {
             if let Some(c) = &self.clip {
                 c.set_enabled(p.clipboard);
             }
+            self.announced_at = Instant::now();
+            reply.push((Channel::Ctl, encode_perms(p)));
+        } else if self.announced_at.elapsed() >= Duration::from_secs(2) {
+            self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
         }
         if self.last_injector_tick.elapsed() >= Duration::from_secs(1) {
@@ -213,7 +220,7 @@ mod tests {
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
         let shared = Shared::new(Permissions { control: false, clipboard: false });
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, monitor: None, clip: None, reasm: Reassembler::default(), announced: None, last_injector_tick: Instant::now() };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, monitor: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true }), &mut reply));
         assert_eq!(io.perms(), Permissions { control: false, clipboard: false });
@@ -226,7 +233,7 @@ mod tests {
     #[test]
     fn el_que_ayuda_apunta_los_permisos() {
         let shared = Shared::new(Permissions { control: true, clipboard: true });
-        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, monitor: None, clip: None, reasm: Reassembler::default(), announced: None, last_injector_tick: Instant::now() };
+        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, monitor: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true }), &mut reply));
         assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true }));

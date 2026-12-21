@@ -69,6 +69,8 @@ mod session_io;
 mod stream;
 #[cfg(windows)]
 mod theme;
+#[cfg(windows)]
+mod ui;
 
 #[cfg(windows)]
 fn main() -> eframe::Result<()> {
@@ -81,8 +83,9 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Reflex Desk")
-            .with_inner_size([1280.0, 860.0])
-            .with_min_inner_size([900.0, 600.0])
+            .with_inner_size([1320.0, 920.0])
+            .with_min_inner_size([480.0, 600.0])
+            .with_decorations(false)
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-256.png")).expect("icono válido")),
         renderer: eframe::Renderer::Glow,
         centered: true,
