@@ -1,0 +1,451 @@
+//! Inyección de ratón y teclado en el PC ayudado, con `SendInput`.
+//!
+//! - Ratón en coordenadas absolutas sobre el escritorio virtual
+//!   (`MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`), teniendo en cuenta el monitor
+//!   que se está viendo.
+//! - Teclado por código de escaneo (`KEYEVENTF_SCANCODE`, más `KEYEVENTF_EXTENDEDKEY`
+//!   para las teclas con prefijo E0): manda la distribución de teclado de este PC.
+//! - Registro de lo pulsado: se suelta todo al cortar, al quitar el permiso de control
+//!   y cuando una tecla lleva más de 30 s pulsada sin noticias (sin repeticiones).
+//! - Ventanas de administrador: `SendInput` no llega a ellas (UIPI) y falla en silencio,
+//!   así que se avisa al que ayuda.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE};
+use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
+};
+
+use super::capture::Monitor;
+use super::input::{seq_is_newer, InputEvent, InputNotice, MouseButton};
+
+/// Una tecla pulsada sin noticias durante este tiempo se suelta sola.
+pub const STALE_KEY: Duration = Duration::from_secs(30);
+
+/// Marca en `dwExtraInfo` de lo que inyectamos, por si hay que reconocerlo.
+const EXTRA_INFO: usize = 0x5245_464C; // «REFL»
+
+/// Rectángulo del escritorio virtual (todos los monitores), en píxeles físicos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirtualDesk {
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl VirtualDesk {
+    /// El escritorio virtual ahora mismo (`SM_XVIRTUALSCREEN` y compañía).
+    pub fn current() -> Self {
+        unsafe {
+            Self {
+                left: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                top: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                width: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                height: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            }
+        }
+    }
+}
+
+/// Píxel del escritorio virtual para una posición normalizada (0 a 1) sobre el monitor.
+pub fn norm_to_pixel(x: f32, y: f32, m: &Monitor) -> (i32, i32) {
+    let axis = |v: f32, start: i32, len: u32| -> i32 {
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        start + (v * (len.max(1) - 1) as f32).round() as i32
+    };
+    (axis(x, m.left, m.width), axis(y, m.top, m.height))
+}
+
+/// Coordenadas absolutas de `SendInput` (0 a 65535) para un píxel del escritorio virtual.
+/// Windows hace `píxel = abs * ancho / 65536` redondeando hacia abajo; aquí se calcula
+/// el menor `abs` que cae en el píxel pedido, para que no se desplace uno a la izquierda.
+pub fn pixel_to_absolute(px: i32, py: i32, vd: &VirtualDesk) -> (i32, i32) {
+    let axis = |p: i32, start: i32, len: i32| -> i32 {
+        let len = len.max(1) as i64;
+        let off = ((p - start) as i64).clamp(0, len - 1);
+        ((off * 65536 + len - 1) / len).min(65535) as i32
+    };
+    (axis(px, vd.left, vd.width), axis(py, vd.top, vd.height))
+}
+
+/// Teclas y botones que hemos dejado pulsados en este PC.
+#[derive(Default)]
+pub struct PressedRegistry {
+    keys: HashMap<(u16, bool), Instant>,
+    buttons: HashSet<MouseButton>,
+}
+
+impl PressedRegistry {
+    /// Apunta una pulsación (o una repetición, que renueva la hora).
+    pub fn key_down(&mut self, sc: u16, extended: bool, now: Instant) {
+        self.keys.insert((sc, extended), now);
+    }
+
+    /// Quita una tecla. `true` si estaba pulsada.
+    pub fn key_up(&mut self, sc: u16, extended: bool) -> bool {
+        self.keys.remove(&(sc, extended)).is_some()
+    }
+
+    /// Saca las teclas que llevan más de `max` sin noticias.
+    pub fn take_stale(&mut self, now: Instant, max: Duration) -> Vec<(u16, bool)> {
+        let stale: Vec<(u16, bool)> = self.keys.iter().filter(|(_, t)| now.saturating_duration_since(**t) > max).map(|(k, _)| *k).collect();
+        for k in &stale {
+            self.keys.remove(k);
+        }
+        stale
+    }
+
+    pub fn button_down(&mut self, b: MouseButton) {
+        self.buttons.insert(b);
+    }
+
+    pub fn button_up(&mut self, b: MouseButton) -> bool {
+        self.buttons.remove(&b)
+    }
+
+    /// Saca todo lo pulsado: teclas y botones.
+    pub fn take_all(&mut self) -> (Vec<(u16, bool)>, Vec<MouseButton>) {
+        let mut keys: Vec<(u16, bool)> = self.keys.drain().map(|(k, _)| k).collect();
+        keys.sort();
+        let mut buttons: Vec<MouseButton> = self.buttons.drain().collect();
+        buttons.sort_by_key(|b| *b as u8);
+        (keys, buttons)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.buttons.is_empty()
+    }
+}
+
+/// Aplica en este PC los eventos que manda el que ayuda.
+pub struct Injector {
+    enabled: bool,
+    pressed: PressedRegistry,
+    last_seq: Option<u32>,
+    /// Última ventana en primer plano que se comprobó, y si se avisó por ella.
+    checked_window: isize,
+    self_elevated: bool,
+}
+
+impl Default for Injector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Injector {
+    /// Empieza con el control permitido.
+    pub fn new() -> Self {
+        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false) }
+    }
+
+    /// Permiso de control. Al quitarlo se suelta todo y se ignora lo que llegue.
+    pub fn set_enabled(&mut self, on: bool) {
+        if !on {
+            self.release_all();
+        }
+        self.enabled = on;
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Aplica un evento sobre `monitor` (el que se está mandando en vídeo). Devuelve un
+    /// aviso para el que ayuda si algo no se pudo hacer.
+    pub fn apply(&mut self, ev: &InputEvent, monitor: &Monitor) -> Option<InputNotice> {
+        self.tick();
+        if !self.enabled {
+            return None;
+        }
+        match *ev {
+            InputEvent::Move { x, y, seq } => {
+                if let Some(last) = self.last_seq {
+                    if !seq_is_newer(seq, last) {
+                        return None; // llegó tarde por el canal sin orden
+                    }
+                }
+                self.last_seq = Some(seq);
+                let (px, py) = norm_to_pixel(x, y, monitor);
+                let (ax, ay) = pixel_to_absolute(px, py, &VirtualDesk::current());
+                send(&[mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)]);
+                None
+            }
+            InputEvent::Button { button, down } => {
+                if down {
+                    self.pressed.button_down(button);
+                } else if !self.pressed.button_up(button) {
+                    return None; // soltar algo que no pulsamos: no lo tocamos
+                }
+                send(&[button_input(button, down)]);
+                if down { self.check_foreground() } else { None }
+            }
+            InputEvent::Wheel { dx, dy } => {
+                let mut v = Vec::new();
+                if dy != 0 {
+                    v.push(mouse(0, 0, dy as u32, MOUSEEVENTF_WHEEL));
+                }
+                if dx != 0 {
+                    v.push(mouse(0, 0, dx as u32, MOUSEEVENTF_HWHEEL));
+                }
+                send(&v);
+                self.check_foreground()
+            }
+            InputEvent::Key { sc, extended, down } => {
+                if down {
+                    self.pressed.key_down(sc, extended, Instant::now());
+                } else if !self.pressed.key_up(sc, extended) {
+                    return None;
+                }
+                send(&[key_input(sc, extended, down)]);
+                if down { self.check_foreground() } else { None }
+            }
+            InputEvent::ReleaseAll => {
+                self.release_all();
+                None
+            }
+            // Sin un servicio de Windows no se puede abrir la pantalla segura.
+            InputEvent::CtrlAltDel => Some(InputNotice::CtrlAltDelUnavailable),
+        }
+    }
+
+    /// Suelta todo lo que tengamos pulsado en este PC.
+    pub fn release_all(&mut self) {
+        let (keys, buttons) = self.pressed.take_all();
+        let mut v: Vec<INPUT> = keys.into_iter().map(|(sc, e)| key_input(sc, e, false)).collect();
+        v.extend(buttons.into_iter().map(|b| button_input(b, false)));
+        send(&v);
+    }
+
+    /// Suelta las teclas que llevan más de 30 s sin noticias. `apply` ya lo llama; la
+    /// sesión debería llamarlo también de vez en cuando (por ejemplo cada segundo) por
+    /// si el otro PC deja de mandar.
+    pub fn tick(&mut self) {
+        let stale = self.pressed.take_stale(Instant::now(), STALE_KEY);
+        if !stale.is_empty() {
+            crate::logs::log(format!("Reflex Desk: se sueltan {} teclas pulsadas sin noticias", stale.len()));
+            let v: Vec<INPUT> = stale.into_iter().map(|(sc, e)| key_input(sc, e, false)).collect();
+            send(&v);
+        }
+    }
+
+    /// Avisa (una vez por ventana) si la ventana en primer plano es de administrador y
+    /// nosotros no: Windows no deja que le lleguen nuestras teclas ni clics.
+    fn check_foreground(&mut self) -> Option<InputNotice> {
+        if self.self_elevated {
+            return None;
+        }
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() || hwnd as isize == self.checked_window {
+            return None;
+        }
+        self.checked_window = hwnd as isize;
+        window_is_elevated(hwnd).then_some(InputNotice::ElevatedWindow)
+    }
+}
+
+impl Drop for Injector {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
+
+fn mouse(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data, dwFlags: flags, time: 0, dwExtraInfo: EXTRA_INFO } },
+    }
+}
+
+fn button_input(b: MouseButton, down: bool) -> INPUT {
+    let (flags, data) = match (b, down) {
+        (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+        (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
+        (MouseButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+        (MouseButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
+        (MouseButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+        (MouseButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+        (MouseButton::X1, true) => (MOUSEEVENTF_XDOWN, XBUTTON1 as u32),
+        (MouseButton::X1, false) => (MOUSEEVENTF_XUP, XBUTTON1 as u32),
+        (MouseButton::X2, true) => (MOUSEEVENTF_XDOWN, XBUTTON2 as u32),
+        (MouseButton::X2, false) => (MOUSEEVENTF_XUP, XBUTTON2 as u32),
+    };
+    mouse(0, 0, data, flags)
+}
+
+/// Flags de `KEYBDINPUT` para una tecla física.
+pub fn key_flags(extended: bool, down: bool) -> u32 {
+    let mut f = KEYEVENTF_SCANCODE;
+    if extended {
+        f |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if !down {
+        f |= KEYEVENTF_KEYUP;
+    }
+    f
+}
+
+fn key_input(sc: u16, extended: bool, down: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: 0, wScan: sc, dwFlags: key_flags(extended, down), time: 0, dwExtraInfo: EXTRA_INFO } },
+    }
+}
+
+fn send(inputs: &[INPUT]) {
+    if inputs.is_empty() {
+        return;
+    }
+    let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    if (sent as usize) < inputs.len() {
+        crate::logs::log(format!("Reflex Desk: SendInput solo aplicó {sent} de {} eventos: {}", inputs.len(), std::io::Error::last_os_error()));
+    }
+}
+
+/// ¿La ventana es de un proceso elevado (administrador)?
+fn window_is_elevated(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let r = process_is_elevated(process);
+        CloseHandle(process);
+        // Si ni siquiera nos deja leer su token, casi seguro que es de administrador.
+        r.unwrap_or(true)
+    }
+}
+
+/// `Some(true)` si el proceso está elevado; `None` si no se pudo leer su token porque
+/// no nos deja (acceso denegado). Otros errores cuentan como no elevado.
+fn process_is_elevated(process: HANDLE) -> Option<bool> {
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return if GetLastError() == ERROR_ACCESS_DENIED { None } else { Some(false) };
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            &mut elevation as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        Some(ok != 0 && elevation.TokenIsElevated != 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(left: i32, top: i32, width: u32, height: u32) -> Monitor {
+        Monitor { name: "prueba".into(), left, top, width, height, primary: false }
+    }
+
+    /// Lo que hace Windows con las coordenadas absolutas.
+    fn windows_pixel(abs: i32, start: i32, len: i32) -> i32 {
+        start + ((abs as i64 * len as i64) >> 16) as i32
+    }
+
+    #[test]
+    fn normalizado_a_pixel() {
+        let m = monitor(1920, -200, 2560, 1440);
+        assert_eq!(norm_to_pixel(0.0, 0.0, &m), (1920, -200));
+        assert_eq!(norm_to_pixel(1.0, 1.0, &m), (1920 + 2559, -200 + 1439));
+        assert_eq!(norm_to_pixel(0.5, 0.5, &m), (1920 + 1280, -200 + 720));
+        // Fuera de rango o NaN: se recorta.
+        assert_eq!(norm_to_pixel(-3.0, 7.0, &m), (1920, -200 + 1439));
+        assert_eq!(norm_to_pixel(f32::NAN, 0.0, &m), (1920, -200));
+    }
+
+    #[test]
+    fn pixel_a_absoluto_cae_en_el_mismo_pixel() {
+        // Dos monitores: uno a la izquierda del principal y más alto.
+        let vd = VirtualDesk { left: -1920, top: -360, width: 1920 + 2560, height: 1440 + 360 };
+        for px in [-1920, -1919, -1, 0, 1, 1280, 2558, 2559] {
+            for py in [-360, -1, 0, 719, 1439] {
+                let (ax, ay) = pixel_to_absolute(px, py, &vd);
+                assert!((0..=65535).contains(&ax) && (0..=65535).contains(&ay));
+                assert_eq!(windows_pixel(ax, vd.left, vd.width), px, "x {px}");
+                assert_eq!(windows_pixel(ay, vd.top, vd.height), py, "y {py}");
+            }
+        }
+        // Las esquinas.
+        assert_eq!(pixel_to_absolute(-1920, -360, &vd), (0, 0));
+        // Fuera del escritorio: se recorta al borde.
+        let (ax, _) = pixel_to_absolute(99999, 0, &vd);
+        assert_eq!(windows_pixel(ax, vd.left, vd.width), 2559);
+    }
+
+    #[test]
+    fn monitor_secundario_entero() {
+        let vd = VirtualDesk { left: 0, top: 0, width: 3840, height: 1080 };
+        let m = monitor(1920, 0, 1920, 1080);
+        for (x, y) in [(0.0, 0.0), (0.25, 0.75), (1.0, 1.0)] {
+            let (px, py) = norm_to_pixel(x, y, &m);
+            let (ax, ay) = pixel_to_absolute(px, py, &vd);
+            assert_eq!((windows_pixel(ax, 0, 3840), windows_pixel(ay, 0, 1080)), (px, py));
+        }
+    }
+
+    #[test]
+    fn flags_de_teclado() {
+        assert_eq!(key_flags(false, true), KEYEVENTF_SCANCODE);
+        assert_eq!(key_flags(true, true), KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY);
+        assert_eq!(key_flags(true, false), KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+    }
+
+    #[test]
+    fn registro_de_pulsadas() {
+        let t0 = Instant::now();
+        let mut r = PressedRegistry::default();
+        assert!(r.is_empty());
+        r.key_down(0x1D, false, t0); // Ctrl izquierdo
+        r.key_down(0x38, true, t0); // AltGr
+        r.button_down(MouseButton::Left);
+        assert!(!r.is_empty());
+        assert!(r.key_up(0x38, true));
+        assert!(!r.key_up(0x38, true));
+        assert!(!r.key_up(0x38, false)); // Alt izquierdo es otra tecla
+        let (keys, buttons) = r.take_all();
+        assert_eq!(keys, vec![(0x1D, false)]);
+        assert_eq!(buttons, vec![MouseButton::Left]);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn teclas_olvidadas_se_sueltan_a_los_30_s() {
+        let t0 = Instant::now();
+        let mut r = PressedRegistry::default();
+        r.key_down(0x2A, false, t0); // Mayúsculas
+        r.key_down(0x1E, false, t0); // A
+        // A sigue repitiéndose: renueva su hora.
+        r.key_down(0x1E, false, t0 + Duration::from_secs(25));
+        assert!(r.take_stale(t0 + Duration::from_secs(29), STALE_KEY).is_empty());
+        assert_eq!(r.take_stale(t0 + Duration::from_secs(31), STALE_KEY), vec![(0x2A, false)]);
+        assert!(r.take_stale(t0 + Duration::from_secs(31), STALE_KEY).is_empty());
+        assert_eq!(r.take_stale(t0 + Duration::from_secs(56), STALE_KEY), vec![(0x1E, false)]);
+        assert!(r.is_empty());
+    }
+}

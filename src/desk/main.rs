@@ -50,6 +50,12 @@ mod dpapi;
 #[cfg(windows)]
 mod identity;
 #[cfg(windows)]
+mod input;
+#[cfg(windows)]
+mod input_capture;
+#[cfg(windows)]
+mod input_inject;
+#[cfg(windows)]
 mod protocol;
 #[cfg(windows)]
 mod rtc;

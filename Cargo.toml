@@ -58,6 +58,8 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_Cryptography",
   # Reflex Desk: portapapeles compartido.
   "Win32_System_DataExchange", "Win32_System_Memory",
+  # Reflex Desk: ratón y teclado (gancho de teclado y SendInput).
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }
 # Receptor de «Enviar pantalla» (Miracast) y su vídeo por Direct3D.
 windows = { version = "0.62", features = [
