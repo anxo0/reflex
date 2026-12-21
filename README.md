@@ -4,11 +4,12 @@
 </picture>
 
 <p align="center">
-  <b>Download:</b>
-  <a href="https://github.com/anxo0/reflex/releases/latest">Windows installer</a> ·
-  <a href="https://github.com/anxo0/reflex/releases/latest">Windows portable</a> ·
-  <a href="https://github.com/anxo0/reflex/releases/latest">Android app (APK)</a>
+  <a href="https://github.com/anxo0/reflex/releases/latest"><img src="assets/download-reflex.svg" alt="Download Reflex" height="64"></a>
+  &nbsp;
+  <a href="https://github.com/anxo0/reflex/releases?q=desk-v&expanded=true"><img src="assets/download-reflex-desk.svg" alt="Download Reflex Desk" height="64"></a>
 </p>
+
+<p align="center"><b>Reflex</b> mirrors and controls your phone on your PC. <b>Reflex Desk</b> is a remote desktop for Windows: one <code>ReflexDesk.exe</code>, nothing to install, and it updates itself.</p>
 
 Mirror and control your phone's screen on your PC. **Free, open source, no time limits**: no accounts, no ads, no watermarks.
 
