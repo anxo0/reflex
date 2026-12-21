@@ -16,7 +16,7 @@ use crate::identity::{Identity, format_code, parse_code};
 use crate::signal::{Command, Event, SignalClient};
 use crate::store::{Direction, HistoryEntry, Store};
 use crate::theme::{self, Palette, Person, Weight, font};
-use crate::ui::{self, Button, Icon, LineKind, Run, Screen, ToastKind, Variant};
+use crate::ui::{self, Button, Icon, LineKind, Run, ToastKind, Variant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Link {
@@ -74,6 +74,13 @@ pub struct DeskApp {
     fullscreen: bool,
     /// Último aviso de ventana de administrador sin cerrar (sesión).
     session_warning: Option<String>,
+    /// Altos medidos en el fotograma anterior de la columna azul y de la tarjeta
+    /// «Conectar a otro PC», para centrarlas en el bloque azul.
+    left_h: f32,
+    card_h: f32,
+    /// Tamaño máximo del código y del campo de código según el ancho.
+    code_max: f32,
+    field_max: f32,
 }
 
 /// Captura de ratón y teclado del PC que ve a otro.
@@ -133,6 +140,10 @@ impl DeskApp {
             sent_monitor: None,
             fullscreen: false,
             session_warning: None,
+            left_h: 0.0,
+            card_h: 0.0,
+            code_max: 104.0,
+            field_max: 46.0,
         }
     }
 
@@ -159,15 +170,6 @@ impl DeskApp {
     /// Color de un código según «Tus equipos».
     fn person_of(&self, code: &str) -> Person {
         self.store.device(code).map(|d| theme::person(d.swatch)).unwrap_or_else(theme::stranger)
-    }
-
-    /// Etiqueta bajo el monitor del otro PC: su nombre y su código, o «Otro PC» si no
-    /// tiene nombre (para no repetir el código).
-    fn monitor_label_of(&self, ui: &mut Ui, p: &Palette, m: &ui::MonitorRects, code: &str, fallback: &str) {
-        let name = self.name_of(code, fallback);
-        let shown = format_code(code);
-        let title = if name == shown { "Otro PC".to_string() } else { name };
-        ui::monitor_label(ui, p, m, &title, &shown);
     }
 
     fn name_of(&self, code: &str, fallback: &str) -> String {
@@ -418,7 +420,7 @@ impl DeskApp {
 
 /// Contenido centrado en vertical dentro de `rect`: se mide en un fotograma y se
 /// centra en el siguiente.
-fn centered(ui: &mut Ui, rect: Rect, key: &str, add: impl FnOnce(&mut Ui)) {
+fn centered(ui: &mut Ui, rect: Rect, key: &str, add: impl FnOnce(&mut Ui)) -> f32 {
     let id = ui.scope_id().with(("centrado", key));
     let last: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
     let top = rect.top() + ((rect.height() - last) / 2.0).max(0.0);
@@ -431,6 +433,7 @@ fn centered(ui: &mut Ui, rect: Rect, key: &str, add: impl FnOnce(&mut Ui)) {
         ui.ctx().data_mut(|d| d.insert_temp(id, h));
         ui.ctx().request_repaint();
     }
+    h
 }
 
 fn text(ui: &mut Ui, s: &str, size: f32, w: Weight, color: Color32) {
@@ -445,7 +448,7 @@ fn gap(ui: &mut Ui, h: f32) {
 /// Tamaño de letra para que `s` quepa en `width`, como mucho `max`.
 fn fit_size(ui: &Ui, s: &str, w: Weight, max: f32, width: f32) -> f32 {
     let at = ui::text_size(ui, s, &font(max, w)).x;
-    if at <= width { max } else { (max * width / at).floor().max(24.0) }
+    if at <= width { max } else { (max * width / at).floor().max(max.min(24.0) * 0.5) }
 }
 
 /// Fila de estado (icono o spinner + texto).
@@ -459,6 +462,42 @@ fn status(ui: &mut Ui, ic: Option<Icon>, s: &str, color: Color32) {
         }
         ui.label(ui::job(&[Run(s, font(14.0, Weight::Medium), color)], f32::INFINITY));
     });
+}
+
+/// «Monitor pequeño» (2.25): pantalla 16:10 con borde de 6, cuello y pie. `None` es
+/// el equipo apagado. `screen` es el rectángulo de la pantalla con su borde.
+fn small_monitor(ui: &Ui, p: &Palette, screen: Rect, person: Option<Person>, hover: bool) {
+    let painter = ui.painter();
+    let w = screen.width();
+    painter.rect_filled(screen, CornerRadius::same(10), if hover { p.brand } else { p.bezel });
+    let inner = screen.shrink(6.0);
+    match person {
+        Some(person) => {
+            painter.rect_filled(inner, CornerRadius::same(5), person.fill);
+            let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - inner.height() * 0.13), inner.max);
+            painter.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 }, person.bar);
+        }
+        None => {
+            painter.rect_filled(inner, CornerRadius::same(5), p.screen_off);
+        }
+    }
+    let neck = Rect::from_min_size(pos2(screen.center().x - w * 0.11, screen.bottom()), vec2(w * 0.22, 12.0));
+    painter.rect_filled(neck, 0.0, p.bezel);
+    let foot = Rect::from_min_size(pos2(screen.center().x - w * 0.23, neck.bottom()), vec2(w * 0.46, 6.0));
+    painter.rect_filled(foot, CornerRadius { nw: 4, ne: 4, sw: 2, se: 2 }, p.bezel);
+}
+
+/// Tarjeta de la derecha mientras alguien quiere entrar: su monitor pequeño, su
+/// nombre y su código. Devuelve el alto del contenido.
+fn caller_card(ui: &mut Ui, p: &Palette, card: Rect, person: Person, name: &str, code: &str) -> f32 {
+    let mw = 150.0f32.min(card.width());
+    let screen = Rect::from_min_size(pos2(card.center().x - mw / 2.0, card.top()), vec2(mw, mw * 10.0 / 16.0));
+    small_monitor(ui, p, screen, Some(person), false);
+    ui.painter().text(screen.center() - vec2(0.0, 4.0), Align2::CENTER_CENTER, initial_of(name).to_string(), font(28.0, Weight::Bold), person.ink);
+    let y = screen.bottom() + 18.0 + 14.0;
+    ui.painter().text(pos2(card.center().x, y + 12.0), Align2::CENTER_CENTER, name, font(18.0, Weight::Semibold), p.ink);
+    ui.painter().text(pos2(card.center().x, y + 36.0), Align2::CENTER_CENTER, format!("Código {}", format_code(code)), font(14.0, Weight::Regular), p.sub);
+    y + 48.0 - card.top()
 }
 
 fn initial_of(name: &str) -> char {
@@ -492,6 +531,9 @@ impl DeskApp {
         }
     }
 
+    /// Inicio A: el bloque azul a todo lo ancho (tu código a la izquierda, la tarjeta
+    /// «Conectar a otro PC» a la derecha) y debajo la banda con tus equipos y las
+    /// últimas conexiones.
     fn home_view(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
             let full = ui.max_rect();
@@ -501,35 +543,48 @@ impl DeskApp {
                 self.title_bar(ui, p, origin);
                 let wide = width >= 1000.0;
                 let margin = if width < 640.0 { 20.0 } else if wide { 56.0 } else { 40.0 };
-                let grid_w = (width - margin * 2.0).min(1280.0);
-                let top = origin + 44.0 + 36.0;
-                let (mw, lx, rx, ly, ry) = if wide {
-                    let mw = ((grid_w - 120.0) / 2.0).min(580.0);
-                    let x0 = (width - (mw * 2.0 + 120.0)) / 2.0;
-                    (mw, x0, x0 + mw + 120.0, top, top)
+                // Por debajo de 1200 px el código baja de 104 a 72 (propuesta de la
+                // especificación para que no se corte).
+                (self.code_max, self.field_max) = if width >= 1200.0 { (104.0, 46.0) } else { (72.0, 36.0) };
+                let inner_w = width - margin * 2.0;
+                let block_top = origin + 44.0;
+                let (pad_top, pad_bottom) = (48.0, 56.0);
+                let bg = ui.painter().add(egui::Shape::Noop);
+                let card_bg = ui.painter().add(egui::Shape::Noop);
+                let off = self.call.is_idle() && matches!(self.call.outcome, Some(Outcome::Offline));
+                let (left, card, block_bottom) = if wide {
+                    // Columnas 1,3 : 1 con hueco 64, centradas en vertical.
+                    let lw = (inner_w - 64.0) * 1.3 / 2.3;
+                    let cw = inner_w - 64.0 - lw;
+                    let h = self.left_h.max(self.card_h + 52.0).max(220.0);
+                    let top = block_top + pad_top;
+                    let left = Rect::from_min_size(pos2(margin, top), vec2(lw, h));
+                    let card_h = self.card_h.max(120.0);
+                    let card_top = top + ((h - card_h - 52.0) / 2.0).max(0.0);
+                    let card = Rect::from_min_size(pos2(margin + lw + 64.0, card_top), vec2(cw, card_h + 52.0));
+                    (left, card, top + h + pad_bottom)
                 } else {
-                    let mw = grid_w.min(640.0);
-                    let x0 = (width - mw) / 2.0;
-                    let h = ui::monitor_rects(pos2(0.0, 0.0), mw).bottom;
-                    (mw, x0, x0, top, top + h + 32.0)
+                    let top = block_top + 36.0;
+                    let lh = self.left_h.max(180.0);
+                    let left = Rect::from_min_size(pos2(margin, top), vec2(inner_w, lh));
+                    let card = Rect::from_min_size(pos2(margin, top + lh + 32.0), vec2(inner_w, self.card_h.max(120.0) + 52.0));
+                    (left, card, card.bottom() + 40.0)
                 };
-                let lm = ui::monitor_rects(pos2(lx, ly), mw);
-                let rm = ui::monitor_rects(pos2(rx, ry), mw);
-                let (line, label) = self.monitors(ui, p, &lm, &rm, acts);
-                if wide {
-                    let col = Rect::from_min_size(pos2(lx + mw, lm.screen.center().y - 20.0), vec2(120.0, 40.0));
-                    ui::link_line(ui, p, col, line, label);
-                }
-                let band_top = rm.bottom.max(lm.bottom) + 28.0;
-                self.band(ui, p, band_top, width, margin, wide, acts);
+                ui.painter().set(bg, egui::Shape::rect_filled(Rect::from_min_max(pos2(0.0, block_top), pos2(width, block_bottom)), 0.0, p.brand_screen));
+                ui.painter().set(card_bg, egui::Shape::rect_filled(card, CornerRadius::same(18), if off { p.screen_off } else { p.screen }));
+                let card_inner = Rect::from_min_max(card.min + vec2(28.0, 28.0), card.max - vec2(28.0, 24.0));
+                self.monitors(ui, p, left, card_inner, acts);
+                ui.allocate_rect(Rect::from_min_max(pos2(0.0, block_top), pos2(width, block_bottom)), Sense::hover());
+                self.band(ui, p, block_bottom, width, margin, wide, acts);
             });
         });
     }
 
-    /// Los dos monitores con el estado que toque. Devuelve la línea central.
-    fn monitors(&mut self, ui: &mut Ui, p: &Palette, lm: &ui::MonitorRects, rm: &ui::MonitorRects, acts: &mut Vec<Act>) -> (LineKind, &'static str) {
+    /// Contenido del bloque azul (columna `left`) y de la tarjeta (`card`) según el
+    /// estado. Devuelve el texto de estado de la conexión (de la antigua línea central).
+    fn monitors(&mut self, ui: &mut Ui, p: &Palette, left: Rect, card: Rect, acts: &mut Vec<Act>) -> (LineKind, &'static str) {
         let my_code = self.identity.lock().unwrap().code.clone();
-        let my_name = self.store.settings.display_name();
+        let code_max = self.code_max;
         let offline = matches!(self.link, Link::Offline { .. });
         let mut line = (LineKind::Normal, "Directo y cifrado");
 
@@ -538,12 +593,10 @@ impl DeskApp {
             State::Incoming { remote, trust, .. } => {
                 let remote = remote.clone();
                 let trust = *trust;
-                ui::paint_monitor(ui, p, lm, Screen::Mine);
-                ui::monitor_label(ui, p, lm, "Este PC", &my_name);
                 let secs = self.call.seconds_left().unwrap_or(0);
                 let name = self.name_of(&remote.code, &remote.name);
                 let mut perms = self.perms;
-                centered(ui, lm.content, "peticion", |ui| {
+                self.left_h = centered(ui, left, "peticion", |ui| {
                     let w = ui.available_width();
                     ui.label(ui::job(&[Run("Se rechaza sola en ", font(15.0, Weight::Regular), p.ice), Run(&format!("{secs} s"), font(15.0, Weight::Semibold), p.on_brand)], w));
                     gap(ui, 6.0);
@@ -591,15 +644,12 @@ impl DeskApp {
                 self.perms = perms;
                 // Pantalla derecha: el escritorio de quien llama.
                 let person = if trust == Trust::Unknown { theme::stranger() } else { self.person_of(&remote.code) };
-                ui::paint_monitor(ui, p, rm, Screen::Desk(person, initial_of(&name)));
-                self.monitor_label_of(ui, p, rm, &remote.code, &remote.name);
+                self.card_h = caller_card(ui, p, card, person, &name, &remote.code);
                 return (LineKind::Calling, "Llamando");
             }
             State::Connecting { remote, role: Role::Helped, .. } => {
                 let name = self.name_of(&remote.code, &remote.name);
-                ui::paint_monitor(ui, p, lm, Screen::Mine);
-                ui::monitor_label(ui, p, lm, "Este PC", &my_name);
-                centered(ui, lm.content, "conectando-ayudado", |ui| {
+                self.left_h = centered(ui, left, "conectando-ayudado", |ui| {
                     status(ui, None, "Conectando los dos PC", p.ice);
                     gap(ui, 6.0);
                     text(ui, &format!("{name} va a entrar"), 36.0, Weight::Bold, p.on_brand);
@@ -611,27 +661,24 @@ impl DeskApp {
                     }
                 });
                 let person = self.person_of(&remote.code);
-                ui::paint_monitor(ui, p, rm, Screen::Desk(person, initial_of(&name)));
-                self.monitor_label_of(ui, p, rm, &remote.code, &remote.name);
+                self.card_h = caller_card(ui, p, card, person, &name, &remote.code);
                 return (LineKind::Calling, "Conectando");
             }
             _ => {}
         }
 
         // --- Pantalla izquierda: este PC.
-        ui::paint_monitor(ui, p, lm, Screen::Mine);
-        ui::monitor_label(ui, p, lm, "Este PC", &my_name);
         if offline {
             line = (LineKind::Broken, "Sin conexión");
             let retry = match self.link {
                 Link::Offline { retry_at } => retry_at.saturating_duration_since(Instant::now()).as_secs(),
                 _ => 0,
             };
-            centered(ui, lm.content, "sin-servidor", |ui| {
+            self.left_h = centered(ui, left, "sin-servidor", |ui| {
                 let w = ui.available_width();
                 status(ui, Some(Icon::WifiOff), "Sin conexión con el servidor", p.danger_on_brand);
                 gap(ui, 6.0);
-                let size = fit_size(ui, "000 000 000", Weight::Bold, 68.0, w);
+                let size = fit_size(ui, "000 000 000", Weight::Bold, code_max, w);
                 text(ui, &format_code(&my_code), size, Weight::Bold, p.on_brand.gamma_multiply(0.3));
                 gap(ui, 12.0);
                 text(ui, "Tu código no funciona hasta que vuelva la conexión. Comprueba el wifi o el cable: lo intentamos de nuevo solos.", 15.0, Weight::Regular, p.on_brand_soft);
@@ -641,7 +688,7 @@ impl DeskApp {
                 }
             });
         } else if self.confirm_new_code {
-            centered(ui, lm.content, "codigo-nuevo", |ui| {
+            self.left_h = centered(ui, left, "codigo-nuevo", |ui| {
                 text(ui, "Cambiar tu código", 16.0, Weight::Regular, p.ice);
                 gap(ui, 6.0);
                 text(ui, "¿Quieres un código nuevo?", 36.0, Weight::Bold, p.on_brand);
@@ -662,14 +709,14 @@ impl DeskApp {
             let connecting = self.link == Link::Connecting;
             let never = self.store.settings.accept == crate::store::AcceptMode::Never;
             let mut copied = false;
-            centered(ui, lm.content, "tu-codigo", |ui| {
+            self.left_h = centered(ui, left, "tu-codigo", |ui| {
                 let w = ui.available_width();
                 text(ui, "Tu código", 16.0, Weight::Regular, p.ice);
                 gap(ui, 6.0);
-                let size = fit_size(ui, "000 000 000", Weight::Bold, 68.0, w);
+                let size = fit_size(ui, "000 000 000", Weight::Bold, code_max, w);
                 text(ui, &format_code(&my_code), size, Weight::Bold, if connecting { p.on_brand.gamma_multiply(0.5) } else { p.on_brand });
                 gap(ui, 12.0);
-                let note = if never { "Ahora no aceptas conexiones. Puedes cambiarlo en Ajustes." } else { "Díctaselo a quien vaya a conectarse. Nadie entra sin que lo aceptes." };
+                let note = if never { "Ahora no aceptas conexiones. Puedes cambiarlo en Ajustes." } else { "Díctaselo a quien vaya a conectarse a tu PC. Nadie entra sin que lo aceptes." };
                 text(ui, note, 15.0, Weight::Regular, p.on_brand_soft);
                 gap(ui, 22.0);
                 ui.horizontal(|ui| {
@@ -697,13 +744,11 @@ impl DeskApp {
                 let to = to.clone();
                 let name = self.name_of(&to, "");
                 line = (LineKind::Calling, "Llamando");
-                ui::paint_monitor(ui, p, rm, Screen::Other);
-                self.monitor_label_of(ui, p, rm, &to, "");
                 let secs = self.call.seconds_left().unwrap_or(0);
-                centered(ui, rm.content, "llamando", |ui| {
+                self.card_h = centered(ui, card, "llamando", |ui| {
                     status(ui, None, &format!("Esperando respuesta, quedan {secs} s"), p.ink);
                     gap(ui, 6.0);
-                    text(ui, &format!("Llamando a {name}"), 36.0, Weight::Bold, p.ink);
+                    { let t = format!("Llamando a {name}"); let w = ui.available_width(); let size = fit_size(ui, &t, Weight::Bold, 36.0, w).max(26.0); text(ui, &t, size, Weight::Bold, p.ink); }
                     gap(ui, 12.0);
                     text(ui, "Le aparece tu petición en su Reflex Desk. Si no contesta en 30 segundos, se cancela sola.", 15.0, Weight::Regular, p.sub);
                     gap(ui, 22.0);
@@ -715,12 +760,10 @@ impl DeskApp {
             State::Connecting { remote, role: Role::Helper, .. } => {
                 let name = self.name_of(&remote.code, &remote.name);
                 line = (LineKind::Calling, "Conectando");
-                ui::paint_monitor(ui, p, rm, Screen::Other);
-                self.monitor_label_of(ui, p, rm, &remote.code, &remote.name);
-                centered(ui, rm.content, "conectando", |ui| {
+                self.card_h = centered(ui, card, "conectando", |ui| {
                     status(ui, None, "Ha aceptado", p.live);
                     gap(ui, 6.0);
-                    text(ui, &format!("Conectando con {name}"), 36.0, Weight::Bold, p.ink);
+                    { let t = format!("Conectando con {name}"); let w = ui.available_width(); let size = fit_size(ui, &t, Weight::Bold, 36.0, w).max(26.0); text(ui, &t, size, Weight::Bold, p.ink); }
                     gap(ui, 12.0);
                     text(ui, "Buscando el camino directo entre los dos PC. Tarda unos segundos.", 15.0, Weight::Regular, p.sub);
                     gap(ui, 22.0);
@@ -731,25 +774,24 @@ impl DeskApp {
             }
             _ => {
                 if let Some(o) = self.call.outcome.clone() {
-                    line = self.outcome_screen(ui, p, rm, &o, acts);
+                    line = self.outcome_screen(ui, p, card, &o, acts);
                 } else {
-                    self.connect_screen(ui, p, rm, offline, acts);
+                    self.connect_screen(ui, p, card, offline, acts);
                 }
             }
         }
         line
     }
 
-    fn connect_screen(&mut self, ui: &mut Ui, p: &Palette, rm: &ui::MonitorRects, offline: bool, acts: &mut Vec<Act>) {
-        ui::paint_monitor(ui, p, rm, Screen::Other);
-        ui::monitor_label(ui, p, rm, "Otro PC", "el que quieres ver");
+    fn connect_screen(&mut self, ui: &mut Ui, p: &Palette, card: Rect, offline: bool, acts: &mut Vec<Act>) {
         let mut input = std::mem::take(&mut self.code_input);
+        let field_max = self.field_max;
         let ready = self.link == Link::Ready;
-        centered(ui, rm.content, "conectar", |ui| {
+        self.card_h = centered(ui, card, "conectar", |ui| {
             let w = ui.available_width();
-            text(ui, "Escribe su código", 16.0, Weight::Regular, p.sub);
+            text(ui, "Conectar a otro PC", 16.0, Weight::Regular, p.sub);
             gap(ui, 10.0);
-            let size = fit_size(ui, "000 000 000", Weight::Bold, 46.0, w - 40.0);
+            let size = fit_size(ui, "000 000 000", Weight::Bold, field_max, w - 40.0);
             let resp = ui::field(ui, p, &mut input, vec2(w, 80.0), font(size, Weight::Bold), "000 000 000", !offline, false, 14.0);
             if resp.changed() {
                 // Solo cifras, agrupadas de tres en tres, como mucho nueve.
@@ -774,12 +816,10 @@ impl DeskApp {
         self.code_input = input;
     }
 
-    fn outcome_screen(&mut self, ui: &mut Ui, p: &Palette, rm: &ui::MonitorRects, o: &Outcome, acts: &mut Vec<Act>) -> (LineKind, &'static str) {
+    fn outcome_screen(&mut self, ui: &mut Ui, p: &Palette, card: Rect, o: &Outcome, acts: &mut Vec<Act>) -> (LineKind, &'static str) {
         let code = self.last_called.clone().unwrap_or_default();
         let name = self.name_of(&code, "");
         let off = matches!(o, Outcome::Offline);
-        ui::paint_monitor(ui, p, rm, if off { Screen::Off } else { Screen::Other });
-        self.monitor_label_of(ui, p, rm, &code, "");
         let (line, label, ic, state_color, state, title, note): (LineKind, &'static str, Icon, Color32, String, String, String) = match o {
             Outcome::Rejected => (LineKind::Failed, "Rechazada", Icon::CircleX, p.danger, "No ha aceptado la conexión".into(), format!("{name} ha dicho que no"), "Lo ha rechazado desde su PC. Habla con esa persona antes de volver a intentarlo.".into()),
             Outcome::NoAnswer => (LineKind::Broken, "Sin respuesta", Icon::Clock, p.warn, "Pasaron 30 segundos".into(), format!("{name} no ha contestado"), "Puede que no esté delante del PC. La petición se ha cancelado sola.".into()),
@@ -793,14 +833,15 @@ impl DeskApp {
         };
         let retry = !matches!(o, Outcome::Offline | Outcome::KeyChanged { .. } | Outcome::RateLimited | Outcome::Blocked);
         let key_changed = if let Outcome::KeyChanged { code, pubkey } = o { Some((code.clone(), pubkey.clone())) } else { None };
-        centered(ui, rm.content, "resultado", |ui| {
+        self.card_h = centered(ui, card, "resultado", |ui| {
             if off {
                 text(ui, &name, 16.0, Weight::Regular, p.on_screen_off);
             } else {
                 status(ui, Some(ic), &state, state_color);
             }
             gap(ui, 6.0);
-            text(ui, &title, 36.0, Weight::Bold, if off { p.on_screen_off_strong } else { p.ink });
+            let size = fit_size(ui, &title, Weight::Bold, 36.0, ui.available_width()).max(26.0);
+            text(ui, &title, size, Weight::Bold, if off { p.on_screen_off_strong } else { p.ink });
             gap(ui, 12.0);
             text(ui, &note, 15.0, Weight::Regular, if off { p.on_screen_off } else { p.sub });
             gap(ui, 22.0);
@@ -821,21 +862,20 @@ impl DeskApp {
         (line, label)
     }
 
-    /// Banda inferior: tus equipos y últimas conexiones.
+    /// Banda inferior: tus equipos (monitores pequeños) y últimas conexiones.
     fn band(&mut self, ui: &mut Ui, p: &Palette, top: f32, width: f32, margin: f32, wide: bool, acts: &mut Vec<Act>) {
-        let col_w = if wide { ((width - margin * 2.0 - 48.0) / 2.0).min(640.0) } else { (width - margin * 2.0).min(640.0) };
-        let total_w = if wide { col_w * 2.0 + 48.0 } else { col_w };
-        let x0 = (width - total_w) / 2.0;
+        let inner_w = width - margin * 2.0;
+        let (lw, rw) = if wide { let lw = (inner_w - 56.0) * 1.4 / 2.4; (lw, inner_w - 56.0 - lw) } else { (inner_w, inner_w) };
         let bg = ui.painter().add(egui::Shape::Noop);
-        let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x0, top + 40.0), vec2(col_w, 10_000.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(margin, top + 40.0), vec2(lw, 10_000.0))).layout(egui::Layout::top_down(egui::Align::Min)));
         child.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        self.devices_column(&mut child, p, col_w, acts);
+        self.devices_column(&mut child, p, lw, acts);
         let left_bottom = child.min_rect().bottom();
-        let right = if wide { Rect::from_min_size(pos2(x0 + col_w + 48.0, top + 40.0), vec2(col_w, 10_000.0)) } else { Rect::from_min_size(pos2(x0, left_bottom + 48.0), vec2(col_w, 10_000.0)) };
+        let right = if wide { Rect::from_min_size(pos2(margin + lw + 56.0, top + 40.0), vec2(rw, 10_000.0)) } else { Rect::from_min_size(pos2(margin, left_bottom + 40.0), vec2(rw, 10_000.0)) };
         let mut child = ui.new_child(UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
         child.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        self.history_column(&mut child, p, col_w);
-        let bottom = child.min_rect().bottom().max(left_bottom) + 44.0;
+        self.history_column(&mut child, p, rw);
+        let bottom = child.min_rect().bottom().max(left_bottom) + 40.0;
         // La banda llega hasta abajo de la ventana aunque haya poco contenido.
         let band_bottom = bottom.max(ui.clip_rect().bottom());
         ui.painter().set(bg, egui::Shape::rect_filled(Rect::from_min_max(pos2(0.0, top), pos2(width, band_bottom)), 0.0, p.band));
@@ -892,35 +932,42 @@ impl DeskApp {
             return;
         }
         let mut remove = None;
-        for d in self.store.devices.clone() {
+        // Rejilla de 4 columnas con hueco 28: un «Monitor pequeño» por equipo.
+        let cols = 4usize;
+        let cell = (w - 28.0 * (cols as f32 - 1.0)) / cols as f32;
+        let screen_h = cell * 10.0 / 16.0;
+        let item_h = screen_h + 12.0 + 6.0 + 10.0 + 24.0 + 22.0;
+        let devices = self.store.devices.clone();
+        let start = ui.cursor().min;
+        for (i, d) in devices.iter().enumerate() {
+            let (col, row) = (i % cols, i / cols);
+            let origin = pos2(start.x + col as f32 * (cell + 28.0), start.y + row as f32 * (item_h + 28.0));
+            let rect = Rect::from_min_size(origin, vec2(cell, item_h));
+            let resp = ui.interact(rect, ui.scope_id().with(("equipo", &d.code)), Sense::click());
             let online = self.store.online.contains(&d.code);
             let asleep = ready && !online;
-            let (rect, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
-            let row = rect.expand2(vec2(12.0, 0.0));
-            let del = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(32.0, 32.0));
-            let del_resp = ui.interact(del, ui.scope_id().with(("borrar", &d.code)), Sense::click());
-            let hovered = resp.hovered() || del_resp.hovered();
-            if hovered {
-                ui.painter().rect_filled(row, CornerRadius::same(12), p.hover);
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            ui::focus_ring(ui, p, &resp, row, 12.0);
-            let alpha = if asleep { 0.55 } else { 1.0 };
-            ui::thumb(ui, p, Rect::from_min_size(pos2(rect.left(), rect.center().y - 18.0), vec2(56.0, 36.0)), theme::person(d.swatch), asleep);
-            let place = if d.label.is_empty() || d.label == d.name { format_code(&d.code) } else { d.label.clone() };
-            ui::paint_runs(
-                ui,
-                pos2(rect.left() + 72.0, rect.center().y - 12.0),
-                &[Run(&d.name, font(16.0, Weight::Semibold), p.ink.gamma_multiply(alpha)), Run("  ", font(14.0, Weight::Regular), p.sub), Run(&place, font(14.0, Weight::Regular), p.sub.gamma_multiply(alpha))],
-                w - 72.0 - 200.0,
-            );
-            if hovered {
-                ui::paint_icon_button(ui, p, Icon::Trash, del, &del_resp, 16.0, p.sub, 8.0);
-            } else if ready {
-                let (dot, s, color) = if online { (p.live, "Encendido".to_string(), p.ink) } else { (p.off, last_seen_text(d.last_seen), p.sub) };
+            let person = theme::person(d.swatch);
+            let screen = Rect::from_min_size(origin, vec2(cell, screen_h));
+            small_monitor(ui, p, screen, if asleep { None } else { Some(person) }, resp.hovered());
+            ui::focus_ring(ui, p, &resp, screen, 10.0);
+            let name_y = screen.bottom() + 12.0 + 6.0 + 10.0;
+            let name_size = fit_size(ui, &d.name, Weight::Semibold, 16.0, cell).max(12.0);
+            ui.painter().text(pos2(screen.center().x, name_y + 12.0), Align2::CENTER_CENTER, &d.name, font(name_size, Weight::Semibold), if asleep { p.sub } else { p.ink });
+            if ready {
+                let s = if online { "Encendido".to_string() } else { "Apagado".to_string() };
                 let tw = ui::text_size(ui, &s, &font(14.0, Weight::Regular)).x;
-                ui.painter().text(pos2(rect.right(), rect.center().y), Align2::RIGHT_CENTER, &s, font(14.0, Weight::Regular), color);
-                ui.painter().circle_filled(pos2(rect.right() - tw - 6.0 - 3.5, rect.center().y), 3.5, dot);
+                let cy = name_y + 24.0 + 11.0;
+                let x0 = screen.center().x - (tw + 13.0) / 2.0;
+                ui.painter().circle_filled(pos2(x0 + 3.5, cy), 3.5, if online { p.live } else { p.off });
+                ui.painter().text(pos2(x0 + 13.0, cy), Align2::LEFT_CENTER, &s, font(14.0, Weight::Regular), p.sub);
+            }
+            // Quitar: icono en la esquina de la pantalla al pasar por encima.
+            let del = Rect::from_min_size(pos2(screen.right() - 6.0 - 30.0, screen.top() + 6.0 + 2.0), vec2(28.0, 28.0));
+            let del_resp = ui.interact(del, ui.scope_id().with(("borrar", &d.code)), Sense::click());
+            if resp.hovered() || del_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(del, CornerRadius::same(8), p.bg.gamma_multiply(if del_resp.hovered() { 1.0 } else { 0.85 }));
+                ui::icon(ui.painter(), Icon::Trash, Rect::from_center_size(del.center(), vec2(15.0, 15.0)), p.ink);
             }
             if del_resp.clicked() {
                 remove = Some(d.code.clone());
@@ -928,6 +975,8 @@ impl DeskApp {
                 acts.push(Act::Call(d.code.clone()));
             }
         }
+        let rows = devices.len().div_ceil(cols);
+        ui.allocate_exact_size(vec2(w, rows as f32 * item_h + (rows.saturating_sub(1)) as f32 * 28.0), Sense::hover());
         if let Some(c) = remove {
             self.store.remove_device(&c);
             self.notice("Equipo quitado de tus equipos.", ToastKind::Normal, Icon::Info);
@@ -942,7 +991,8 @@ impl DeskApp {
             return;
         }
         for h in self.store.history.iter().rev().take(6) {
-            let (rect, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
+            let top = ui.cursor().min;
+            let rect = Rect::from_min_size(top, vec2(w, 60.0));
             let person = self.person_of(&h.code);
             ui.painter().rect_filled(Rect::from_center_size(pos2(rect.left() + 5.0, rect.top() + 21.0), vec2(10.0, 10.0)), CornerRadius::same(3), person.fill);
             let who = self.name_of(&h.code, &h.name);
@@ -950,9 +1000,13 @@ impl DeskApp {
                 Direction::Outgoing => vec![Run("Tú", font(15.0, Weight::Semibold), p.ink), Run(" entraste en ", font(15.0, Weight::Regular), p.sub), Run(&who, font(15.0, Weight::Semibold), p.ink)],
                 Direction::Incoming => vec![Run(&who, font(15.0, Weight::Semibold), p.ink), Run(" entró en ", font(15.0, Weight::Regular), p.sub), Run("este PC", font(15.0, Weight::Semibold), p.ink)],
             };
-            ui::paint_runs(ui, pos2(rect.left() + 24.0, rect.top() + 10.0), &runs, w - 24.0 - 100.0);
-            ui.painter().text(pos2(rect.left() + 24.0, rect.top() + 33.0), Align2::LEFT_TOP, when_text(h.started), font(13.0, Weight::Regular), p.sub);
+            // El texto puede saltar de línea en ventanas estrechas: la fila crece.
+            let size = ui::paint_runs(ui, pos2(rect.left() + 24.0, rect.top() + 10.0), &runs, w - 24.0 - 100.0);
+            let date_y = rect.top() + 10.0 + size.y + 1.0;
+            ui.painter().text(pos2(rect.left() + 24.0, date_y), Align2::LEFT_TOP, when_text(h.started), font(13.0, Weight::Regular), p.sub);
             ui.painter().text(pos2(rect.right(), rect.top() + 21.0), Align2::RIGHT_CENTER, duration_text(h.seconds), font(15.0, Weight::Regular), p.ink);
+            let row_h = (date_y + 18.0 + 10.0 - rect.top()).max(60.0);
+            ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
         }
     }
 }
