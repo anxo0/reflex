@@ -7,6 +7,26 @@
 //! - Portable: descarga el zip, comprueba su SHA-256 y cambia el ejecutable por el
 //!   nuevo (Windows deja renombrar un ejecutable en uso), y se reabre.
 //! - Linux y macOS: abre la página de la versión para descargarla.
+//!
+//! Lo comparten Reflex y Reflex Desk, que se publican en la misma release con la misma
+//! versión. Cada una busca sus propios archivos según `app_id::get().asset_prefix`:
+//! `Reflex-{v}-setup.exe` y `Reflex-{v}-portable-win-x64.zip` para Reflex,
+//! `ReflexDesk-{v}-setup.exe` y `ReflexDesk-{v}-portable-win-x64.zip` para Reflex Desk,
+//! así que no se pisan. `app_id::set` tiene que llamarse antes de `Updater::start`.
+//!
+//! Para integrarlo en la interfaz de Reflex Desk (aún no está):
+//!
+//! - Al crear la app: `Updater::start(cc.egui_ctx.clone())`, como en `src/app.rs`.
+//! - Al pintar: `updater.stage()`. Con `Stage::Available(r)` se ofrece la versión
+//!   `r.version`: «Actualizar» llama a `install` si `r.can_install()` y, si no, se abre
+//!   `r.page`; «Ahora no» llama a `dismiss`. Con `Stage::Downloading` se enseña el
+//!   progreso, con `Stage::Failed` el error, y con `Stage::Restarting` hay que cerrar la
+//!   app (el instalador o el ejecutable nuevo ya están en marcha).
+//! - Nunca se actualiza en mitad de una sesión de escritorio remoto: mientras haya una
+//!   llamada en curso (pidiendo, conectando o conectados, en cualquiera de los dos
+//!   lados) no se llama a `install`, y el aviso se guarda hasta que la sesión termine.
+//!   Si el usuario pulsa «Actualizar» durante una sesión, se le dice que se hará al
+//!   colgar. `install` cierra la app al terminar la descarga y cortaría la sesión.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -27,8 +47,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 pub struct Release {
     pub version: String,
     pub page: String,
-    /// Lo que se descarga para actualizar sin salir de Reflex (según cómo esté
-    /// instalado). `None`: solo se puede abrir la página.
+    /// Lo que se descarga para actualizar sin salir de la app (según cómo esté
+    /// instalada). `None`: solo se puede abrir la página.
     asset: Option<Asset>,
 }
 
@@ -46,7 +66,7 @@ pub enum Stage {
     Idle,
     Available(Release),
     Downloading { version: String, progress: f32 },
-    /// El instalador o el ejecutable nuevo ya está en marcha: hay que cerrar Reflex.
+    /// El instalador o el ejecutable nuevo ya está en marcha: hay que cerrar la app.
     Restarting,
     Failed { release: Release, error: String },
 }
@@ -90,7 +110,7 @@ impl Updater {
                         Ok(Some(r)) => {
                             let mut s = st.lock().unwrap();
                             if *s != Stage::Available(r.clone()) {
-                                log(format!("Actualización disponible: Reflex {}", r.version));
+                                log(format!("Actualización disponible: {} {}", crate::app_id::get().name, r.version));
                                 *s = Stage::Available(r);
                                 ctx.request_repaint();
                             }
@@ -114,13 +134,15 @@ impl Updater {
         *self.stage.lock().unwrap() = Stage::Idle;
     }
 
-    /// Descarga e instala la versión avisada.
+    /// Descarga e instala la versión avisada. Al terminar la app se tiene que cerrar, así
+    /// que en Reflex Desk no se llama durante una sesión (ver el principio del módulo).
     pub fn install(&self, ctx: &egui::Context) {
         let Some(release) = self.stage().release().cloned() else { return };
         let Some(asset) = release.asset.clone() else { return };
         *self.stage.lock().unwrap() = Stage::Downloading { version: release.version.clone(), progress: 0.0 };
         let st = self.stage.clone();
         let ctx = ctx.clone();
+        let app = crate::app_id::get().name;
         std::thread::spawn(move || {
             let progress = |p: f32| {
                 if let Stage::Downloading { progress, .. } = &mut *st.lock().unwrap() {
@@ -131,11 +153,11 @@ impl Updater {
             let r = download(&asset, progress).and_then(|file| apply(&asset, &file));
             *st.lock().unwrap() = match r {
                 Ok(()) => {
-                    log(format!("Actualizando a Reflex {}", release.version));
+                    log(format!("Actualizando a {app} {}", release.version));
                     Stage::Restarting
                 }
                 Err(e) => {
-                    log(format!("No se pudo actualizar a Reflex {}: {e:#}", release.version));
+                    log(format!("No se pudo actualizar a {app} {}: {e:#}", release.version));
                     Stage::Failed { release, error: format!("{e:#}") }
                 }
             };
@@ -175,7 +197,7 @@ fn check() -> Result<Option<Release>> {
         .body_mut()
         .read_to_string()?;
     let gh: GhRelease = serde_json::from_str(&body).context("respuesta de GitHub no válida")?;
-    Ok(newer_release(gh, env!("CARGO_PKG_VERSION"), Install::current()))
+    Ok(newer_release(gh, env!("CARGO_PKG_VERSION"), Install::current(), crate::app_id::get().asset_prefix))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,7 +219,8 @@ impl Install {
     }
 }
 
-fn newer_release(gh: GhRelease, current: &str, install: Install) -> Option<Release> {
+/// `prefix` es el de los archivos de la app en la release (`Reflex`, `ReflexDesk`).
+fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str) -> Option<Release> {
     if gh.draft || gh.prerelease {
         return None;
     }
@@ -206,8 +229,8 @@ fn newer_release(gh: GhRelease, current: &str, install: Install) -> Option<Relea
         return None;
     }
     let wanted = match install {
-        Install::WindowsSetup => Some(format!("Reflex-{version}-setup.exe")),
-        Install::WindowsPortable => Some(format!("Reflex-{version}-portable-win-x64.zip")),
+        Install::WindowsSetup => Some(format!("{prefix}-{version}-setup.exe")),
+        Install::WindowsPortable => Some(format!("{prefix}-{version}-portable-win-x64.zip")),
         Install::Other => None,
     };
     let asset = wanted.and_then(|name| {
@@ -281,7 +304,7 @@ fn verify(data: &[u8], asset: &Asset) -> Result<()> {
     Ok(())
 }
 
-/// Pone en marcha la versión nueva. Después hay que cerrar Reflex.
+/// Pone en marcha la versión nueva. Después hay que cerrar la app.
 fn apply(asset: &Asset, file: &Path) -> Result<()> {
     if asset.name.ends_with(".exe") {
         run_installer(file)
@@ -291,7 +314,7 @@ fn apply(asset: &Asset, file: &Path) -> Result<()> {
 }
 
 /// Instalador de Inno Setup en silencio. `/actualizar=1` hace que vuelva a abrir
-/// Reflex al terminar y que no cree el acceso directo del escritorio si se quitó.
+/// la app al terminar y que no cree el acceso directo del escritorio si se quitó.
 #[cfg(windows)]
 fn run_installer(file: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
@@ -374,7 +397,13 @@ mod tests {
             html_url: format!("https://github.com/anxo0/reflex/releases/tag/{tag}"),
             draft: false,
             prerelease: false,
-            assets: vec![asset(&format!("Reflex-{v}-setup.exe")), asset(&format!("Reflex-{v}-portable-win-x64.zip"))],
+            // Como en la release de verdad: los de Reflex y los de Reflex Desk juntos.
+            assets: vec![
+                asset(&format!("Reflex-{v}-setup.exe")),
+                asset(&format!("Reflex-{v}-portable-win-x64.zip")),
+                asset(&format!("ReflexDesk-{v}-setup.exe")),
+                asset(&format!("ReflexDesk-{v}-portable-win-x64.zip")),
+            ],
         }
     }
 
@@ -391,29 +420,57 @@ mod tests {
 
     #[test]
     fn picks_the_right_file() {
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup).unwrap();
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, "Reflex").unwrap();
         assert_eq!(r.version, "0.2.0");
         assert_eq!(r.asset.as_ref().unwrap().name, "Reflex-0.2.0-setup.exe");
         assert_eq!(r.asset.unwrap().sha256[1], 0x11);
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable).unwrap();
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, "Reflex").unwrap();
         assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-portable-win-x64.zip");
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::Other).unwrap();
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::Other, "Reflex").unwrap();
+        assert!(!r.can_install());
+    }
+
+    #[test]
+    fn desk_picks_its_own_files() {
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, crate::app_id::DESK.asset_prefix).unwrap();
+        assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-setup.exe");
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, crate::app_id::DESK.asset_prefix).unwrap();
+        assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-portable-win-x64.zip");
+        // Y Reflex sigue con los suyos aunque la release traiga los de Desk.
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, crate::app_id::REFLEX.asset_prefix).unwrap();
+        assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-setup.exe");
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, crate::app_id::REFLEX.asset_prefix).unwrap();
+        assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-portable-win-x64.zip");
+    }
+
+    #[test]
+    fn desk_without_its_files_only_opens_the_page() {
+        // Una release sin los archivos de Desk (por ejemplo, una antigua): se avisa, pero
+        // no se descarga el de Reflex por error.
+        let mut only_reflex = gh("v0.2.0", Some(D));
+        only_reflex.assets.retain(|a| !a.name.starts_with("ReflexDesk-"));
+        let r = newer_release(only_reflex, "0.1.1", Install::WindowsSetup, crate::app_id::DESK.asset_prefix).unwrap();
+        assert!(!r.can_install());
+        // Y al revés: el prefijo de Reflex no encuentra los de Desk.
+        let mut only_desk = gh("v0.2.0", Some(D));
+        only_desk.assets.retain(|a| a.name.starts_with("ReflexDesk-"));
+        let r = newer_release(only_desk, "0.1.1", Install::WindowsPortable, crate::app_id::REFLEX.asset_prefix).unwrap();
         assert!(!r.can_install());
     }
 
     #[test]
     fn ignores_same_older_and_unverifiable() {
-        assert!(newer_release(gh("v0.1.1", Some(D)), "0.1.1", Install::WindowsSetup).is_none());
-        assert!(newer_release(gh("v0.1.0", Some(D)), "0.1.1", Install::WindowsSetup).is_none());
+        assert!(newer_release(gh("v0.1.1", Some(D)), "0.1.1", Install::WindowsSetup, "Reflex").is_none());
+        assert!(newer_release(gh("v0.1.0", Some(D)), "0.1.1", Install::WindowsSetup, "Reflex").is_none());
         let mut pre = gh("v0.3.0", Some(D));
         pre.prerelease = true;
-        assert!(newer_release(pre, "0.1.1", Install::WindowsSetup).is_none());
+        assert!(newer_release(pre, "0.1.1", Install::WindowsSetup, "Reflex").is_none());
         // Sin SHA-256 publicado se avisa, pero solo para abrir la página.
-        let r = newer_release(gh("v0.2.0", None), "0.1.1", Install::WindowsSetup).unwrap();
+        let r = newer_release(gh("v0.2.0", None), "0.1.1", Install::WindowsSetup, "Reflex").unwrap();
         assert!(!r.can_install());
         let mut other_host = gh("v0.2.0", Some(D));
         other_host.assets[0].browser_download_url = "https://example.com/Reflex-0.2.0-setup.exe".into();
-        assert!(!newer_release(other_host, "0.1.1", Install::WindowsSetup).unwrap().can_install());
+        assert!(!newer_release(other_host, "0.1.1", Install::WindowsSetup, "Reflex").unwrap().can_install());
     }
 
     #[test]
@@ -432,7 +489,7 @@ mod tests {
     fn real_release() {
         let body = ureq::get(LATEST).header("User-Agent", "Reflex-test").call().unwrap().body_mut().read_to_string().unwrap();
         let gh: GhRelease = serde_json::from_str(&body).unwrap();
-        let r = newer_release(gh, "0.0.1", Install::WindowsSetup).unwrap();
+        let r = newer_release(gh, "0.0.1", Install::WindowsSetup, "Reflex").unwrap();
         assert!(r.can_install(), "{r:?}");
         // Descarga de verdad el instalador y comprueba tamaño y SHA-256.
         let asset = r.asset.unwrap();

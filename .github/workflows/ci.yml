@@ -1,8 +1,8 @@
 name: CI
 
 # En cada push y PR: compilar y probar. Con un tag v* (por ejemplo v0.1.0) además se
-# publica la versión: instalador y portable de Windows, APK de Android y binarios de
-# Linux y macOS.
+# publica la versión: instalador y portable de Windows de Reflex y de Reflex Desk, APK de
+# Android y binarios de Linux y macOS, con sus SHA-256 en las notas.
 on:
   push:
     branches: [main]
@@ -61,6 +61,16 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
+      # Reflex Desk solo es para Windows (en Linux y macOS se compila, pero no hace nada).
+      - name: Reflex Desk (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cp target/release/ReflexDesk.exe ReflexDesk-windows-x64.exe
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReflexDesk-windows-x64.exe
+          path: ReflexDesk-windows-x64.exe
 
       # ---- Solo al publicar una versión ----
       - name: Versión
@@ -85,14 +95,35 @@ jobs:
             & $iscc "/DVersion=$env:VERSION" "/DOrigen=$PWD\$dist" "/O$PWD" installer\reflex.iss
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Portable e instalador de Reflex Desk
+        if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dist = "dist-desk"
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          Copy-Item target/release/ReflexDesk.exe, LICENSE, README.md, THIRD_PARTY.md $dist
+          # Portable: con portable.txt guarda los datos junto al exe. Sin regla del Firewall:
+          # Windows pregunta la primera vez.
+          $port = "portable-desk"
+          Copy-Item -Recurse $dist $port
+          "Reflex Desk portable: los datos se guardan en la carpeta 'datos' de aquí al lado." | Out-File -Encoding utf8 "$port/portable.txt"
+          Compress-Archive "$port/*" "ReflexDesk-$env:VERSION-portable-win-x64.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc "/DVersion=$env:VERSION" "/DOrigen=$PWD\$dist" "/O$PWD" installer\desk.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Publicar (Windows)
         if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
         uses: softprops/action-gh-release@v2
         with:
-          fail_on_unmatched_files: false
+          # Si falta alguno (por ejemplo, un nombre de Reflex Desk que no coincide), que falle
+          # en vez de publicar la versión sin él.
+          fail_on_unmatched_files: true
           files: |
             Reflex-${{ env.VERSION }}-setup.exe
             Reflex-${{ env.VERSION }}-portable-win-x64.zip
+            ReflexDesk-${{ env.VERSION }}-setup.exe
+            ReflexDesk-${{ env.VERSION }}-portable-win-x64.zip
       - name: Publicar (Linux y macOS)
         if: startsWith(github.ref, 'refs/tags/v') && runner.os != 'Windows'
         uses: softprops/action-gh-release@v2
@@ -138,3 +169,29 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: Reflex-*.apk
+
+  # Al publicar una versión, cuando ya está todo subido: los SHA-256 de cada archivo al final
+  # de las notas (las notas que hubiera se conservan; si se repite, se reemplaza la lista).
+  checksums:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: SHA-256 en las notas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir archivos
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir archivos
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body \
+            | awk '/^### SHA-256/ { exit } { print }' > notas.md
+          {
+            echo
+            echo "### SHA-256"
+            echo
+            echo '```'
+            (cd archivos && sha256sum -- *)
+            echo '```'
+          } >> notas.md
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notas.md

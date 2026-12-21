@@ -15,7 +15,6 @@ pub struct AppId {
     /// Parte fija de los nombres del mutex y del evento de una sola instancia.
     pub instance_tag: &'static str,
     /// Prefijo de los archivos de la release: `{prefijo}-{versión}-setup.exe`.
-    #[allow(dead_code)] // lo usará el actualizador compartido (fase 11 del plan)
     pub asset_prefix: &'static str,
 }
 

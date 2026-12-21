@@ -32,4 +32,22 @@ Las muestras de `src/iphone/aac/testdata/` son una señal de prueba sintética c
 | ed25519-dalek, x25519-dalek | BSD 3-Clause |
 | image, ureq, zip, sha2, aes, ctr, getrandom, mdns-sd, dirs, chrono, anyhow, bytes | MIT o Apache-2.0 |
 
+### Solo en Reflex Desk (`ReflexDesk.exe`)
+
+| Biblioteca | Licencia |
+|---|---|
+| str0m, str0m-proto, str0m-wincrypto (WebRTC) y lo que arrastran: dimpl, sctp-proto, crc, crc-catalog, is, rand, rand_chacha, rand_core, chacha20, ppv-lite86, getrandom 0.3, sha1, base64ct | MIT o Apache-2.0 |
+| nom, combine, slab, data-encoding (también de str0m y tungstenite) | MIT |
+| tungstenite (WebSocket con el servidor) | MIT o Apache-2.0 |
+| rustls | Apache-2.0, ISC o MIT |
+| rustls-webpki, untrusted | ISC |
+| ring | Apache-2.0 e ISC (incluye código de BoringSSL y OpenSSL bajo licencias tipo ISC y OpenSSL) |
+| rustls-pki-types | MIT o Apache-2.0 |
+| webpki-roots (certificados raíz de Mozilla) | CDLA-Permissive-2.0 |
+| subtle | BSD 3-Clause |
+| if-addrs | MIT o BSD 3-Clause |
+| base64 | MIT o Apache-2.0 |
+
+rustls, rustls-webpki, ring, untrusted, subtle, webpki-roots y base64 también los usa Reflex a través de `ureq`, e if-addrs a través de `mdns-sd`; se listan aquí porque Reflex Desk depende de ellos directamente.
+
 Nota sobre H.264: OpenH264 se compila desde el código fuente. La licencia de patentes de H.264 que paga Cisco solo cubre sus binarios oficiales; quien distribuya Reflex en países con patentes de software debe tenerlo en cuenta.

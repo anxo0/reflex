@@ -28,6 +28,10 @@ mod logs;
 #[path = "../paths.rs"]
 #[allow(dead_code)] // las rutas de adb y scrcpy son solo de Reflex
 mod paths;
+#[cfg(windows)]
+#[path = "../update.rs"]
+#[allow(dead_code)] // compartido con Reflex; la interfaz de Desk aún no lo usa (ver update.rs)
+mod update;
 
 #[cfg(windows)]
 mod app;
