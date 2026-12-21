@@ -36,6 +36,8 @@ mod call;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod codec;
 #[cfg(windows)]
 mod config;
