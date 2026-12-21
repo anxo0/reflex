@@ -16,6 +16,11 @@ pub struct AppId {
     pub instance_tag: &'static str,
     /// Prefijo de los archivos de la release: `{prefijo}-{versión}-setup.exe`.
     pub asset_prefix: &'static str,
+    /// Versión de esta app. Reflex usa la de Cargo.toml; Reflex Desk lleva la suya
+    /// (`src/desk/VERSION`) porque se publica por separado.
+    pub version: &'static str,
+    /// Comienzo de los tags de sus releases: `v0.1.8` para Reflex, `desk-v0.1.8` para Desk.
+    pub tag_prefix: &'static str,
 }
 
 pub const REFLEX: AppId = AppId {
@@ -24,6 +29,8 @@ pub const REFLEX: AppId = AppId {
     log_name: "reflex",
     instance_tag: "Reflex-2F3DBCE5",
     asset_prefix: "Reflex",
+    version: env!("CARGO_PKG_VERSION"),
+    tag_prefix: "v",
 };
 
 #[allow(dead_code)] // solo lo usa el ejecutable de Reflex Desk
@@ -33,6 +40,8 @@ pub const DESK: AppId = AppId {
     log_name: "reflexdesk",
     instance_tag: "ReflexDesk-7C41A9E2",
     asset_prefix: "ReflexDesk",
+    version: include_str!("desk/VERSION"),
+    tag_prefix: "desk-v",
 };
 
 static CURRENT: OnceLock<&'static AppId> = OnceLock::new();

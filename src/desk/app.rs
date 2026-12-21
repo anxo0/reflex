@@ -1682,7 +1682,7 @@ impl DeskApp {
             });
         });
 
-        let version = env!("CARGO_PKG_VERSION");
+        let version = crate::app_id::get().version;
         section(ui, p, "Acerca de", "", two_cols, panel_w, false, |ui| {
             setting_row(ui, p, panel_w, &format!("Reflex Desk {version}"), "Libre, open source y sin límite de tiempo.", |ui| {
                 if ui::link(ui, p, "Ver el código", Some(Icon::ArrowUpRight)).clicked() {

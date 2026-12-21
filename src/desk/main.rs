@@ -148,6 +148,8 @@ fn dev_profile() -> Option<&'static app_id::AppId> {
         log_name: app_id::DESK.log_name,
         instance_tag: leak(format!("{}-{p}", app_id::DESK.instance_tag)),
         asset_prefix: app_id::DESK.asset_prefix,
+        version: app_id::DESK.version,
+        tag_prefix: app_id::DESK.tag_prefix,
     })))
 }
 

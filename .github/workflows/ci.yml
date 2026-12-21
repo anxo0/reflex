@@ -1,12 +1,14 @@
 name: CI
 
-# En cada push y PR: compilar y probar. Con un tag v* (por ejemplo v0.1.0) además se
-# publica la versión: instalador y portable de Windows de Reflex, el exe de Reflex Desk, APK de
-# Android y binarios de Linux y macOS, con sus SHA-256 en las notas.
+# En cada push y PR: compilar y probar. Dos clases de versión, cada una con su release:
+# - Tag v* (v0.1.8): Reflex. Instalador y portable de Windows, APK de Android y binarios
+#   de Linux y macOS, con sus SHA-256 en las notas. Es siempre la «Latest».
+# - Tag desk-v* (desk-v0.1.8): Reflex Desk. Solo ReflexDesk.exe, compilado en Windows. Su
+#   versión está en src/desk/VERSION y tiene que coincidir con el tag.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*", "desk-v*"]
   pull_request:
 
 permissions:
@@ -15,6 +17,7 @@ permissions:
 jobs:
   # Servidor de Reflex Desk (Cloudflare Workers): tipos y pruebas en workerd.
   server:
+    if: ${{ !startsWith(github.ref, 'refs/tags/desk-v') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -31,6 +34,7 @@ jobs:
       - run: npx vitest run
 
   build:
+    if: ${{ !startsWith(github.ref, 'refs/tags/desk-v') }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,12 +99,6 @@ jobs:
             & $iscc "/DVersion=$env:VERSION" "/DOrigen=$PWD\$dist" "/O$PWD" installer\reflex.iss
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - name: Reflex Desk (exe)
-        if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
-        shell: pwsh
-        # Solo el ejecutable: se abre sin instalar, crea su acceso en el menú Inicio y se
-        # actualiza solo. El instalador de Desk está guardado en la rama desk-instalador.
-        run: Copy-Item target/release/ReflexDesk.exe ReflexDesk.exe
       - name: Publicar (Windows)
         if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
         uses: softprops/action-gh-release@v2
@@ -108,10 +106,11 @@ jobs:
           # Si falta alguno (por ejemplo, un nombre de Reflex Desk que no coincide), que falle
           # en vez de publicar la versión sin él.
           fail_on_unmatched_files: true
+          name: Reflex ${{ env.VERSION }}
+          make_latest: true
           files: |
             Reflex-${{ env.VERSION }}-setup.exe
             Reflex-${{ env.VERSION }}-portable-win-x64.zip
-            ReflexDesk.exe
       - name: Publicar (Linux y macOS)
         if: startsWith(github.ref, 'refs/tags/v') && runner.os != 'Windows'
         uses: softprops/action-gh-release@v2
@@ -119,6 +118,7 @@ jobs:
           files: ${{ matrix.artifact }}
 
   android:
+    if: ${{ !startsWith(github.ref, 'refs/tags/desk-v') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -157,6 +157,34 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: Reflex-*.apk
+
+  # Reflex Desk: solo el exe, en su propia release. No es la «Latest» (lo es la de Reflex,
+  # que las versiones antiguas de Reflex leen de releases/latest).
+  desk:
+    if: startsWith(github.ref, 'refs/tags/desk-v')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Versión
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#desk-v}"
+          if [ "$(cat src/desk/VERSION)" != "$v" ]; then echo "src/desk/VERSION no es $v"; exit 1; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - run: cargo test --bin ReflexDesk
+      - run: cargo build --release --bin ReflexDesk
+      - shell: bash
+        run: cp target/release/ReflexDesk.exe ReflexDesk.exe
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          name: Reflex Desk ${{ env.VERSION }}
+          make_latest: false
+          body: |
+            Reflex Desk ${{ env.VERSION }}. Descarga `ReflexDesk.exe` y ábrelo: no hace falta instalarlo. Se añade al menú Inicio y se actualiza solo.
+          files: ReflexDesk.exe
 
   # Al publicar una versión, cuando ya está todo subido: los SHA-256 de cada archivo al final
   # de las notas (las notas que hubiera se conservan; si se repite, se reemplaza la lista).

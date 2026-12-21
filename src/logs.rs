@@ -23,7 +23,7 @@ pub fn init() {
     if let Ok(f) = File::create(&p) {
         *FILE.lock().unwrap() = Some(f);
     }
-    log(format!("{} {} en {}", crate::app_id::get().name, env!("CARGO_PKG_VERSION"), std::env::consts::OS));
+    log(format!("{} {} en {}", crate::app_id::get().name, crate::app_id::get().version, std::env::consts::OS));
 }
 
 /// Deja en el registro los fallos que cierran Reflex: los `panic` de Rust (con hilo,
