@@ -13,6 +13,23 @@ permissions:
   contents: write
 
 jobs:
+  # Servidor de Reflex Desk (Cloudflare Workers): tipos y pruebas en workerd.
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vitest run
+
   build:
     strategy:
       fail-fast: false

@@ -1,0 +1,14 @@
+// Servidor de señalización y presencia de Reflex Desk.
+// Despliegue: `npx wrangler login` y `npx wrangler deploy` (ver README.md).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "reflex-desk",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "SHARD", "class_name": "Shard" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Shard"] }],
+  "observability": { "enabled": true }
+}
