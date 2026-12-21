@@ -26,6 +26,8 @@ mod paths;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod call;
+#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod dpapi;
@@ -33,6 +35,8 @@ mod dpapi;
 mod identity;
 #[cfg(windows)]
 mod protocol;
+#[cfg(windows)]
+mod rtc;
 #[cfg(windows)]
 mod signal;
 #[cfg(windows)]

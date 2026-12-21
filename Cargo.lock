@@ -3740,6 +3740,7 @@ dependencies = [
  "egui_extras",
  "getrandom 0.4.3",
  "ico",
+ "if-addrs",
  "image",
  "mdns-sd",
  "mp4",

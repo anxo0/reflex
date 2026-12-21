@@ -48,6 +48,20 @@ impl Identity {
         Ok(id)
     }
 
+    /// Identidad de usar y tirar, sin guardar, para las pruebas.
+    #[cfg(test)]
+    pub fn ephemeral(code: &str) -> Self {
+        let mut seed = [0u8; 32];
+        getrandom::fill(&mut seed).unwrap();
+        Self { code: code.to_string(), signing: SigningKey::from_bytes(&seed) }
+    }
+
+    /// Identidad fija (misma clave siempre), para las pruebas contra un servidor.
+    #[cfg(test)]
+    pub fn from_seed(code: &str, seed: [u8; 32]) -> Self {
+        Self { code: code.to_string(), signing: SigningKey::from_bytes(&seed) }
+    }
+
     fn parse(text: &str) -> Result<Self> {
         let stored: Stored = serde_json::from_str(text)?;
         let sealed = B64.decode(stored.secret)?;

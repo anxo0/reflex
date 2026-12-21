@@ -1,13 +1,15 @@
 //! Ventana de Reflex Desk. Provisional hasta la fase 10, que trae la interfaz del
-//! diseño: de momento enseña el código y el estado de la conexión con el servidor.
+//! diseño. Aun así ya tiene lo mínimo de seguridad: aceptar o rechazar, un aviso
+//! visible mientras hay alguien dentro, «Cortar» y los permisos.
 
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::identity::{Identity, format_code};
+use crate::call::{Call, Context, Outcome, Permissions, Role, State};
+use crate::identity::{Identity, format_code, parse_code};
 use crate::signal::{Event, SignalClient};
-use crate::store::Store;
+use crate::store::{Direction, HistoryEntry, Store};
 
 enum Link {
     Connecting,
@@ -17,10 +19,12 @@ enum Link {
 
 pub struct DeskApp {
     identity: Arc<Mutex<Identity>>,
-    #[allow(dead_code)] // lo usa la interfaz de la fase 10
     store: Store,
     signal: SignalClient,
     link: Link,
+    call: Call,
+    code_input: String,
+    perms: Permissions,
 }
 
 impl DeskApp {
@@ -30,27 +34,60 @@ impl DeskApp {
         let identity = Arc::new(Mutex::new(Identity::load_or_create().expect("no se pudo crear la identidad de este PC")));
         let ctx = cc.egui_ctx.clone();
         let signal = SignalClient::start(identity.clone(), move || ctx.request_repaint());
-        Self { identity, store: Store::load(), signal, link: Link::Connecting }
+        let ctx = cc.egui_ctx.clone();
+        let call = Call::new(Arc::new(move || ctx.request_repaint()));
+        let store = Store::load();
+        let perms = Permissions { control: true, clipboard: store.settings.clipboard_default };
+        Self { identity, store, signal, link: Link::Connecting, call, code_input: String::new(), perms }
     }
 }
 
 impl eframe::App for DeskApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         if crate::instance::take_show_request() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+
+        let id = self.identity.lock().unwrap();
+        let my_name = self.store.settings.display_name();
+        let devices = self.store.devices.clone();
+        let is_known = move |code: &str, key: &str| devices.iter().any(|d| d.code == code && d.pubkey.as_deref() == Some(key));
+        let cx = Context {
+            identity: &id,
+            signal: &self.signal,
+            my_name: &my_name,
+            refuse_all: self.store.settings.accept == crate::store::AcceptMode::Never,
+            is_known: &is_known,
+        };
+
         while let Ok(ev) = self.signal.events.try_recv() {
-            match ev {
+            match &ev {
                 Event::Ready { .. } => self.link = Link::Ready,
                 Event::Offline { .. } => self.link = Link::Offline,
                 _ => {}
             }
+            let was_idle = self.call.is_idle();
+            self.call.on_signal(&cx, &ev);
+            if was_idle && matches!(self.call.state, State::Incoming { .. }) {
+                // Alguien quiere entrar: la ventana se pone delante.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+            }
         }
-        let code = self.identity.lock().unwrap().code.clone();
+        let _ = self.call.poll_session();
+        self.call.tick(&cx);
+        if self.call.seconds_left().is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+
+        let code = id.code.clone();
+        let mut action: Option<Box<dyn FnOnce(&mut Call, &Context<'_>)>> = None;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
-                ui.add_space(200.0);
+                ui.add_space(80.0);
                 ui.heading("Reflex Desk");
                 ui.label(egui::RichText::new(format_code(&code)).size(40.0));
                 ui.label(match self.link {
@@ -58,7 +95,115 @@ impl eframe::App for DeskApp {
                     Link::Ready => "Listo para recibir",
                     Link::Offline => "Sin conexión, reintentando",
                 });
+                ui.add_space(30.0);
+
+                match &self.call.state {
+                    State::Idle => {
+                        ui.label("Código del otro PC");
+                        ui.add(egui::TextEdit::singleline(&mut self.code_input).desired_width(200.0));
+                        let target = parse_code(&self.code_input);
+                        if ui.add_enabled(target.is_some() && matches!(self.link, Link::Ready), egui::Button::new("Conectar")).clicked() {
+                            let t = target.unwrap();
+                            action = Some(Box::new(move |c, cx| c.call(cx, &t)));
+                        }
+                    }
+                    State::Calling { to, .. } => {
+                        ui.label(format!("Llamando a {}... ({} s)", format_code(to), self.call.seconds_left().unwrap_or(0)));
+                        if ui.button("Cancelar").clicked() {
+                            action = Some(Box::new(|c, cx| c.hang_up(cx)));
+                        }
+                    }
+                    State::Incoming { remote, known, .. } => {
+                        ui.label(egui::RichText::new(format!("{} quiere entrar", remote.name)).size(24.0));
+                        ui.label(if *known {
+                            format!("Código {}, de tus equipos", format_code(&remote.code))
+                        } else {
+                            format!("Alguien con el código {}, no está en tus equipos", format_code(&remote.code))
+                        });
+                        ui.checkbox(&mut self.perms.control, "Puede usar tu ratón y teclado");
+                        ui.checkbox(&mut self.perms.clipboard, "Puede usar tu portapapeles");
+                        ui.label(format!("{} s para contestar", self.call.seconds_left().unwrap_or(0)));
+                        ui.horizontal(|ui| {
+                            let perms = self.perms;
+                            if ui.button("Dejarle entrar").clicked() {
+                                action = Some(Box::new(move |c, cx| c.accept(cx, perms)));
+                            }
+                            if ui.button("Rechazar").clicked() {
+                                action = Some(Box::new(|c, cx| c.reject(cx)));
+                            }
+                        });
+                    }
+                    State::Connecting { remote, .. } => {
+                        ui.label(format!("Conectando con {}...", format_code(&remote.code)));
+                        if ui.button("Cortar").clicked() {
+                            action = Some(Box::new(|c, cx| c.hang_up(cx)));
+                        }
+                    }
+                    State::Live { remote, role, since, .. } => {
+                        let t = since.elapsed().as_secs();
+                        let text = match role {
+                            Role::Helped => format!("{} ({}) está conectado a tu PC", remote.name, format_code(&remote.code)),
+                            Role::Helper => format!("Conectado a {} ({})", remote.name, format_code(&remote.code)),
+                        };
+                        ui.label(egui::RichText::new(text).size(24.0).color(egui::Color32::from_rgb(0x00, 0x14, 0x89)));
+                        ui.label(format!("{}:{:02}", t / 60, t % 60));
+                        if *role == Role::Helped {
+                            ui.checkbox(&mut self.call.perms.control, "Puede usar tu ratón y teclado");
+                            ui.checkbox(&mut self.call.perms.clipboard, "Puede usar tu portapapeles");
+                        }
+                        if ui.button("Cortar").clicked() {
+                            action = Some(Box::new(|c, cx| c.hang_up(cx)));
+                        }
+                        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                    }
+                }
+
+                if let Some(o) = &self.call.outcome {
+                    ui.add_space(20.0);
+                    ui.label(outcome_text(o));
+                }
             });
         });
+        if let Some(a) = action {
+            a(&mut self.call, &cx);
+        }
+        drop(cx);
+        drop(id);
+
+        // Historial.
+        for f in std::mem::take(&mut self.call.finished) {
+            let started = chrono_now() - f.seconds as i64;
+            self.store.push_history(HistoryEntry {
+                direction: if f.role == Role::Helper { Direction::Outgoing } else { Direction::Incoming },
+                code: f.remote.code,
+                name: f.remote.name,
+                started,
+                seconds: f.seconds,
+            });
+        }
+    }
+}
+
+fn chrono_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn outcome_text(o: &Outcome) -> String {
+    match o {
+        Outcome::Offline => "Ese PC no tiene Reflex Desk abierto.".into(),
+        Outcome::Rejected => "No te ha dejado entrar.".into(),
+        Outcome::NoAnswer => "Nadie ha contestado.".into(),
+        Outcome::Busy => "Ese PC ya está en otra conexión.".into(),
+        Outcome::RateLimited => "Demasiados intentos seguidos. Espera un minuto.".into(),
+        Outcome::Blocked => "Ese PC ha rechazado varias veces seguidas. Prueba más tarde.".into(),
+        Outcome::Cancelled => "Conexión cancelada.".into(),
+        Outcome::NoRoute => "No se ha podido conectar directamente con ese PC. Puede que su red lo impida.".into(),
+        Outcome::Tampered => "La identidad de ese PC no cuadra. Se ha cortado por seguridad.".into(),
+        Outcome::Ended { by_me, seconds } => {
+            let who = if *by_me { "Has cortado" } else { "El otro PC ha cortado" };
+            format!("{who} la conexión ({}:{:02}).", seconds / 60, seconds % 60)
+        }
+        Outcome::Lost { seconds } => format!("Se ha perdido la conexión ({}:{:02}).", seconds / 60, seconds % 60),
+        Outcome::Error(e) => format!("Algo ha fallado: {e}"),
     }
 }
