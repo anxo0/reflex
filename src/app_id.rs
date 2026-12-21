@@ -1,0 +1,49 @@
+//! Qué aplicación está corriendo. Reflex y Reflex Desk comparten módulos (registro,
+//! rutas, una sola instancia, actualizador), pero cada una tiene su carpeta de datos,
+//! su registro, su mutex y sus archivos en las releases. Cada `main` fija la suya al
+//! arrancar con [`set`]; sin fijar, se asume Reflex.
+
+use std::sync::OnceLock;
+
+pub struct AppId {
+    /// Nombre visible: «Reflex», «Reflex Desk».
+    pub name: &'static str,
+    /// Carpeta dentro de `%LOCALAPPDATA%`.
+    pub data_folder: &'static str,
+    /// Nombre del registro sin extensión (`reflex` da `reflex.log`).
+    pub log_name: &'static str,
+    /// Parte fija de los nombres del mutex y del evento de una sola instancia.
+    pub instance_tag: &'static str,
+    /// Prefijo de los archivos de la release: `{prefijo}-{versión}-setup.exe`.
+    #[allow(dead_code)] // lo usará el actualizador compartido (fase 11 del plan)
+    pub asset_prefix: &'static str,
+}
+
+pub const REFLEX: AppId = AppId {
+    name: "Reflex",
+    data_folder: "Reflex",
+    log_name: "reflex",
+    instance_tag: "Reflex-2F3DBCE5",
+    asset_prefix: "Reflex",
+};
+
+#[allow(dead_code)] // solo lo usa el ejecutable de Reflex Desk
+pub const DESK: AppId = AppId {
+    name: "Reflex Desk",
+    data_folder: "Reflex Desk",
+    log_name: "reflexdesk",
+    instance_tag: "ReflexDesk-7C41A9E2",
+    asset_prefix: "ReflexDesk",
+};
+
+static CURRENT: OnceLock<&'static AppId> = OnceLock::new();
+
+/// Fija la aplicación. Solo cuenta la primera llamada.
+#[allow(dead_code)]
+pub fn set(id: &'static AppId) {
+    let _ = CURRENT.set(id);
+}
+
+pub fn get() -> &'static AppId {
+    CURRENT.get().copied().unwrap_or(&REFLEX)
+}

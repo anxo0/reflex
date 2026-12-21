@@ -1,6 +1,8 @@
-//! En Windows incrusta el icono y los datos de la app en el .exe.
+//! En Windows incrusta el icono y los datos de cada app en su .exe: Reflex
+//! (ReflexMirror.exe) y Reflex Desk (ReflexDesk.exe) llevan cada una los suyos.
 fn main() {
     println!("cargo:rerun-if-changed=assets/reflex.ico");
+    println!("cargo:rerun-if-changed=assets/desk.manifest");
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
@@ -9,8 +11,20 @@ fn main() {
         res.set("FileDescription", "Reflex: duplica y controla tu móvil en el PC");
         res.set("CompanyName", "Reflex Project");
         res.set("LegalCopyright", "Copyright (C) 2026 anxo0. GPL-3.0-or-later");
-        if let Err(e) = res.compile() {
-            println!("cargo:warning=No se pudo incrustar el icono: {e}");
+        if let Err(e) = res.compile_for("ReflexMirror") {
+            println!("cargo:warning=No se pudo incrustar el icono de Reflex: {e}");
+        }
+
+        let mut desk = winresource::WindowsResource::new();
+        // Pendiente: icono propio de Reflex Desk cuando esté diseñado.
+        desk.set_icon("assets/reflex.ico");
+        desk.set("ProductName", "Reflex Desk");
+        desk.set("FileDescription", "Reflex Desk: escritorio remoto libre y sin límite de tiempo");
+        desk.set("CompanyName", "Reflex Project");
+        desk.set("LegalCopyright", "Copyright (C) 2026 anxo0. GPL-3.0-or-later");
+        desk.set_manifest_file("assets/desk.manifest");
+        if let Err(e) = desk.compile_for("ReflexDesk") {
+            println!("cargo:warning=No se pudo incrustar el icono de Reflex Desk: {e}");
         }
     }
 }

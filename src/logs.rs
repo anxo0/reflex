@@ -10,7 +10,7 @@ use std::sync::Mutex;
 static FILE: Mutex<Option<File>> = Mutex::new(None);
 
 pub fn path() -> PathBuf {
-    crate::paths::data_dir().join("logs").join("reflex.log")
+    crate::paths::data_dir().join("logs").join(format!("{}.log", crate::app_id::get().log_name))
 }
 
 /// Empieza un archivo nuevo para esta sesión y guarda el anterior.
@@ -19,11 +19,11 @@ pub fn init() {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::rename(&p, p.with_file_name("reflex.anterior.log"));
+    let _ = std::fs::rename(&p, p.with_file_name(format!("{}.anterior.log", crate::app_id::get().log_name)));
     if let Ok(f) = File::create(&p) {
         *FILE.lock().unwrap() = Some(f);
     }
-    log(format!("Reflex {} en {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS));
+    log(format!("{} {} en {}", crate::app_id::get().name, env!("CARGO_PKG_VERSION"), std::env::consts::OS));
 }
 
 /// Deja en el registro los fallos que cierran Reflex: los `panic` de Rust (con hilo,

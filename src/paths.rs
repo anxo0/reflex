@@ -26,7 +26,7 @@ pub fn platform_tools_url() -> &'static str {
 
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| portable_dir().unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Reflex")))
+    DIR.get_or_init(|| portable_dir().unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join(crate::app_id::get().data_folder)))
         .clone()
 }
 

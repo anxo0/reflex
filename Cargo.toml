@@ -3,7 +3,7 @@ name = "reflex"
 version = "0.1.6"
 edition = "2024"
 authors = ["anxo0"]
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Duplica y controla la pantalla de tu móvil Android (y próximamente iPhone) en el PC. Libre y sin límite de tiempo."
 license = "GPL-3.0-or-later"
 readme = "README.md"
@@ -15,6 +15,11 @@ categories = ["multimedia::video", "gui"]
 [[bin]]
 name = "ReflexMirror"
 path = "src/main.rs"
+
+# Reflex Desk: escritorio remoto entre PCs con Windows (en el resto de sistemas no hace nada).
+[[bin]]
+name = "ReflexDesk"
+path = "src/desk/main.rs"
 
 [dependencies]
 aes = "0.9"
@@ -59,6 +64,7 @@ windows = { version = "0.62", features = [
   "Win32_Media_MediaFoundation", "Win32_System_Variant",
 ] }
 windows-future = "0.3"
+str0m = { version = "0.26", default-features = false, features = ["wincrypto"] }
 
 [profile.release]
 opt-level = 3

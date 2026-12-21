@@ -49,13 +49,14 @@ mod imp {
         s.encode_utf16().chain([0]).collect()
     }
 
-    // Por usuario (Local\): cada sesión de Windows tiene su Reflex.
-    const MUTEX: &str = "Local\\Reflex-2F3DBCE5-instancia";
-    const EVENT: &str = "Local\\Reflex-2F3DBCE5-mostrar";
-
     pub fn acquire(wait: Duration) -> bool {
+        // Por usuario (Local\): cada sesión de Windows tiene su Reflex. Cada app
+        // (Reflex, Reflex Desk) tiene su propio nombre.
+        let tag = crate::app_id::get().instance_tag;
+        let mutex_name = format!("Local\\{tag}-instancia");
+        let event_name = format!("Local\\{tag}-mostrar");
         unsafe {
-            let mutex = CreateMutexW(std::ptr::null(), 0, wide(MUTEX).as_ptr());
+            let mutex = CreateMutexW(std::ptr::null(), 0, wide(&mutex_name).as_ptr());
             if mutex.is_null() {
                 return true; // sin mutex no se puede saber: mejor abrir
             }
@@ -63,7 +64,7 @@ mod imp {
             let timeout = if existed { wait.as_millis() as u32 } else { 0 };
             let r = WaitForSingleObject(mutex, timeout);
             // El mutex se queda abierto y nuestro hasta que termine el proceso.
-            let event = CreateEventW(std::ptr::null(), 0, 0, wide(EVENT).as_ptr());
+            let event = CreateEventW(std::ptr::null(), 0, 0, wide(&event_name).as_ptr());
             if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED {
                 if !event.is_null() {
                     let event = event as usize;
