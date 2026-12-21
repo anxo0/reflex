@@ -6,8 +6,8 @@
 /// `ws://localhost:8787`).
 const DEFAULT_SERVER: &str = match option_env!("REFLEX_DESK_SERVER") {
     Some(s) => s,
-    // Pendiente: la dirección definitiva cuando se despliegue el Worker.
-    None => "wss://reflex-desk.workers.dev",
+    // El Worker de `server/`, desplegado en Cloudflare.
+    None => "wss://reflex-desk.fontalejandro0.workers.dev",
 };
 
 pub fn server_url() -> String {
