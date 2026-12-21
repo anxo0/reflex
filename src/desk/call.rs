@@ -117,42 +117,9 @@ pub struct Call {
     pub perms: Permissions,
     /// Sesiones que han terminado y aún no se han apuntado en el historial.
     pub finished: Vec<Finished>,
-    /// Lo que el ayudado nos deja hacer (solo en el que ayuda, cuando llega su aviso).
-    pub remote_perms: Option<Permissions>,
-    /// Avisos sueltos para la interfaz («el texto copiado es demasiado grande»).
-    pub notices: Vec<String>,
-    clip: Option<ClipLink>,
+    /// Ratón, teclado, portapapeles y avisos de la sesión en marcha.
+    pub io: Option<Arc<crate::session_io::Shared>>,
     wake: Arc<dyn Fn() + Send + Sync>,
-}
-
-/// Portapapeles compartido de la sesión en marcha.
-struct ClipLink {
-    sync: Arc<crate::clipboard::ClipboardSync>,
-    rx: std::sync::mpsc::Receiver<crate::clipboard::ClipboardEvent>,
-    reasm: crate::clipboard::Reassembler,
-    next_id: u32,
-}
-
-/// Mensaje de control del ayudado: qué permisos da. Va por `ctl` en JSON con `t`.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct PermMessage {
-    t: String,
-    control: bool,
-    clipboard: bool,
-}
-
-const PERM_TAG: &str = "perm";
-
-fn encode_perms(p: Permissions) -> Vec<u8> {
-    serde_json::to_vec(&PermMessage { t: PERM_TAG.into(), control: p.control, clipboard: p.clipboard }).unwrap_or_default()
-}
-
-fn decode_perms(bytes: &[u8]) -> Option<Permissions> {
-    if bytes.first() != Some(&b'{') {
-        return None;
-    }
-    let m: PermMessage = serde_json::from_slice(bytes).ok()?;
-    (m.t == PERM_TAG).then_some(Permissions { control: m.control, clipboard: m.clipboard })
 }
 
 /// Lo que la llamada necesita saber del resto de la app.
@@ -168,7 +135,7 @@ pub struct Context<'a> {
 
 impl Call {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true }, finished: Vec::new(), remote_perms: None, notices: Vec::new(), clip: None, wake }
+        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true }, finished: Vec::new(), io: None, wake }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -251,11 +218,16 @@ impl Call {
     /// se avisa al otro lado.
     pub fn set_perms(&mut self, perms: Permissions) {
         self.perms = perms;
-        if let State::Live { role: Role::Helped, session, .. } = &self.state {
-            if let Some(c) = &self.clip {
-                c.sync.set_enabled(perms.clipboard);
-            }
-            session.send(Channel::Ctl, encode_perms(perms));
+        if let (Some(io), State::Live { role: Role::Helped, .. }) = (&self.io, &self.state) {
+            io.set_perms(perms);
+        }
+    }
+
+    /// Para el que ayuda: manda ratón y teclado desde cualquier hilo.
+    pub fn input_sink(&self) -> Option<impl Fn(Channel, Vec<u8>) + Send + Sync + Clone + 'static> {
+        match &self.state {
+            State::Live { role: Role::Helper, session, .. } => Some(session.data_sink()),
+            _ => None,
         }
     }
 
@@ -376,35 +348,7 @@ impl Call {
                 while let Ok(ev) = session.events.try_recv() {
                     match ev {
                         RtcEvent::Connected => connected = true,
-                        RtcEvent::Data(ch, d) => {
-                            if ch == Channel::Ctl {
-                                if let Some(chunk) = crate::clipboard::decode(&d) {
-                                    if let Some(c) = &mut self.clip {
-                                        if let Some(text) = c.reasm.push(chunk) {
-                                            // Escribir puede tardar unos 150 ms si está ocupado.
-                                            let sync = c.sync.clone();
-                                            std::thread::spawn(move || {
-                                                if let Err(e) = sync.write_remote(&text) {
-                                                    crate::logs::log(format!("Portapapeles: no se pudo escribir ({e})"));
-                                                }
-                                            });
-                                        }
-                                    }
-                                    continue;
-                                }
-                                if let Some(p) = decode_perms(&d) {
-                                    // Solo cuenta lo que dice el ayudado; el ayudado ignora esto.
-                                    if matches!(self.state, State::Live { role: Role::Helper, .. }) {
-                                        self.remote_perms = Some(p);
-                                        if let Some(c) = &self.clip {
-                                            c.sync.set_enabled(p.clipboard);
-                                        }
-                                    }
-                                    continue;
-                                }
-                            }
-                            data.push((ch, d));
-                        }
+                        RtcEvent::Data(ch, d) => data.push((ch, d)),
                         RtcEvent::Video(v) => {
                             if let Some(Media::Viewing(viewer)) = media {
                                 viewer.push(v);
@@ -433,19 +377,22 @@ impl Call {
                 }
             }
             _ => {
-                self.clip = None;
-                self.remote_perms = None;
+                self.io = None;
                 return data;
             }
         }
         if connected {
             if let State::Connecting { remote, role, session } = std::mem::replace(&mut self.state, State::Idle) {
                 crate::logs::log(format!("Sesión en marcha con {} ({role:?})", remote.code));
+                let mut sent_monitor = None;
                 let media = match role {
                     Role::Helped => {
                         let monitor = crate::capture::monitors().into_iter().next();
                         match monitor {
-                            Some(m) => Media::Sending(crate::stream::Sender::start(m, true, session.video_sink())),
+                            Some(m) => {
+                                sent_monitor = Some(m.clone());
+                                Media::Sending(crate::stream::Sender::start(m, true, session.video_sink()))
+                            }
                             None => {
                                 crate::logs::log("Vídeo: no hay monitores");
                                 let w = self.wake.clone();
@@ -458,37 +405,10 @@ impl Call {
                         Media::Viewing(crate::stream::Viewer::start(move || w()))
                     }
                 };
-                // Portapapeles: el ayudado lo enciende según su permiso; el que ayuda,
-                // cuando llegue el aviso de permisos del otro lado.
-                let enabled = role == Role::Helped && self.perms.clipboard;
-                let (tx, rx) = std::sync::mpsc::channel();
-                let w = self.wake.clone();
-                match crate::clipboard::ClipboardSync::start(enabled, move |ev| {
-                    let _ = tx.send(ev);
-                    w();
-                }) {
-                    Ok(sync) => self.clip = Some(ClipLink { sync: Arc::new(sync), rx, reasm: Default::default(), next_id: 0 }),
-                    Err(e) => crate::logs::log(format!("Portapapeles: no se pudo arrancar ({e})")),
-                }
-                self.remote_perms = None;
-                if role == Role::Helped {
-                    session.send(Channel::Ctl, encode_perms(self.perms));
-                }
+                let shared = crate::session_io::Shared::new(self.perms);
+                session.set_hook(Some(Box::new(crate::session_io::SessionIo::new(role, shared.clone(), sent_monitor, session.data_sink()))));
+                self.io = Some(shared);
                 self.state = State::Live { remote, role, session, since: Instant::now(), media };
-            }
-        }
-        // Lo copiado aquí se manda al otro PC.
-        if let (Some(c), State::Live { session, .. }) = (&mut self.clip, &self.state) {
-            while let Ok(ev) = c.rx.try_recv() {
-                match ev {
-                    crate::clipboard::ClipboardEvent::Text(t) => {
-                        for m in crate::clipboard::encode(c.next_id, &t) {
-                            session.send(Channel::Ctl, m);
-                        }
-                        c.next_id = c.next_id.wrapping_add(1);
-                    }
-                    crate::clipboard::ClipboardEvent::TooBig { .. } => self.notices.push("Lo que has copiado es demasiado grande para pasarlo al otro PC (más de 1 MB).".into()),
-                }
             }
         }
         if let Some(reason) = closed {
@@ -502,8 +422,7 @@ impl Call {
             self.end_remote(outcome);
         }
         if !matches!(self.state, State::Live { .. }) {
-            self.clip = None;
-            self.remote_perms = None;
+            self.io = None;
         }
         data
     }
@@ -627,6 +546,11 @@ mod tests {
             b.accept(&Context { identity: &id, signal: &sb, my_name: "Mamá", refuse_all: false, trust: &never }, Permissions { control: true, clipboard: false });
         }
         wait(&mut a, &mut b, "sesión en marcha", &|a, b| matches!(a.state, State::Live { .. }) && matches!(b.state, State::Live { .. }));
+        // Los permisos del ayudado (b) llegan al que ayuda por el gancho de la sesión.
+        wait(&mut a, &mut b, "permisos del ayudado", &|a, _| a.io.as_ref().and_then(|io| io.remote_perms()) == Some(Permissions { control: true, clipboard: false }));
+        // Y si los cambia a mitad, también.
+        b.set_perms(Permissions { control: false, clipboard: false });
+        wait(&mut a, &mut b, "permisos cambiados", &|a, _| a.io.as_ref().and_then(|io| io.remote_perms()) == Some(Permissions { control: false, clipboard: false }));
 
         // Llega imagen al que ayuda (b comparte su pantalla).
         let deadline = Instant::now() + Duration::from_secs(10);

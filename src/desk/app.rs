@@ -29,6 +29,34 @@ pub struct DeskApp {
     remote_tex: Option<(egui::TextureHandle, u64)>,
     /// Última vez que se pidió el estado de tus equipos.
     presence_at: Option<std::time::Instant>,
+    /// Ratón y teclado hacia el otro PC (solo viendo otro PC).
+    remote_input: RemoteInput,
+    /// Avisos de la sesión que se están enseñando, con cuándo llegaron.
+    notices: Vec<(String, std::time::Instant)>,
+}
+
+/// Captura de ratón y teclado del PC que ve a otro.
+#[derive(Default)]
+struct RemoteInput {
+    keyboard: Option<crate::input_capture::KeyboardCapture>,
+    pointer: crate::input_capture::PointerTranslator,
+}
+
+impl RemoteInput {
+    /// Suelta todo lo pulsado y deja de capturar.
+    fn stop(&mut self, send: Option<&dyn Fn(crate::input::InputEvent)>) {
+        if let Some(k) = &self.keyboard {
+            k.set_active(false);
+        }
+        let held = self.pointer.release();
+        if let Some(send) = send {
+            for ev in held {
+                send(ev);
+            }
+            send(crate::input::InputEvent::ReleaseAll);
+        }
+        self.keyboard = None;
+    }
 }
 
 impl DeskApp {
@@ -42,7 +70,7 @@ impl DeskApp {
         let call = Call::new(Arc::new(move || ctx.request_repaint()));
         let store = Store::load();
         let perms = Permissions { control: true, clipboard: store.settings.clipboard_default };
-        Self { identity, store, signal, link: Link::Connecting, call, code_input: String::new(), perms, remote_tex: None, presence_at: None }
+        Self { identity, store, signal, link: Link::Connecting, call, code_input: String::new(), perms, remote_tex: None, presence_at: None, remote_input: RemoteInput::default(), notices: Vec::new() }
     }
 }
 
@@ -103,12 +131,18 @@ impl eframe::App for DeskApp {
         // Viendo otro PC: la imagen ocupa la ventana, con una barra arriba.
         if let State::Live { remote, role: Role::Helper, since, media: crate::call::Media::Viewing(viewer), .. } = &self.call.state {
             let mut cut = false;
+            let mut ctrl_alt_del = false;
+            let mut image_rect = None;
             egui::Panel::top("barra-sesion").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let t = since.elapsed().as_secs();
                     ui.label(format!("{} ({}) · {}:{:02}", remote.name, format_code(&remote.code), t / 60, t % 60));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         cut = ui.button("Cortar").clicked();
+                        let control = self.call.io.as_ref().and_then(|io| io.remote_perms()).is_some_and(|p| p.control);
+                        if ui.add_enabled(control, egui::Button::new("Ctrl+Alt+Supr")).clicked() {
+                            ctrl_alt_del = true;
+                        }
                     });
                 });
             });
@@ -135,13 +169,18 @@ impl eframe::App for DeskApp {
                         let scale = (area.width() / size.x).min(area.height() / size.y);
                         let rect = egui::Rect::from_center_size(area.center(), size * scale);
                         ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                        image_rect = Some(rect);
                     }
                     None => {
                         ui.centered_and_justified(|ui| ui.label(egui::RichText::new("Esperando la imagen...").color(egui::Color32::WHITE)));
                     }
                 }
             });
+            drive_remote_input(&mut self.remote_input, &self.call, &ctx, image_rect, ctrl_alt_del);
             if cut {
+                if let Some(sink) = self.call.input_sink() {
+                    self.remote_input.stop(Some(&|ev: crate::input::InputEvent| sink(ev.channel(), ev.encode())));
+                }
                 self.call.hang_up(&cx);
                 self.remote_tex = None;
             }
@@ -150,6 +189,7 @@ impl eframe::App for DeskApp {
             return;
         }
         self.remote_tex = None;
+        self.remote_input.stop(None);
 
         let code = id.code.clone();
         let mut action: Option<Box<dyn FnOnce(&mut Call, &Context<'_>)>> = None;
@@ -292,3 +332,40 @@ pub fn outcome_text(o: &Outcome) -> String {
         Outcome::Error(e) => format!("Algo ha fallado: {e}"),
     }
 }
+
+/// Manda ratón y teclado al otro PC si nos deja controlarlo. El teclado solo se
+    /// captura con la ventana enfocada y el puntero sobre la imagen.
+fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context, image: Option<egui::Rect>, ctrl_alt_del: bool) {
+        let Some(sink) = call.input_sink() else { return };
+        let send = move |ev: crate::input::InputEvent| sink(ev.channel(), ev.encode());
+        let control = call.io.as_ref().and_then(|io| io.remote_perms()).is_some_and(|p| p.control);
+        let Some(image) = image.filter(|_| control) else {
+            if input.keyboard.is_some() {
+                input.stop(Some(&send));
+            }
+            return;
+        };
+        if input.keyboard.is_none() {
+            match crate::input_capture::KeyboardCapture::start(send.clone()) {
+                Ok(k) => input.keyboard = Some(k),
+                Err(e) => crate::logs::log(format!("Teclado: no se pudo capturar ({e:#})")),
+            }
+        }
+        let (focused, hover) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.pointer.hover_pos()));
+        let over = hover.is_some_and(|p| image.contains(p));
+        if let Some(k) = &input.keyboard {
+            k.set_active(focused && over);
+        }
+        let events = ctx.input(|i| input.pointer.translate_events(&i.events, i.pointer.hover_pos(), image));
+        for ev in events {
+            send(ev);
+        }
+        if !focused {
+            for ev in input.pointer.release() {
+                send(ev);
+            }
+        }
+        if ctrl_alt_del {
+            send(crate::input::InputEvent::CtrlAltDel);
+        }
+    }

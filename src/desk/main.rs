@@ -64,6 +64,8 @@ mod signal;
 #[cfg(windows)]
 mod store;
 #[cfg(windows)]
+mod session_io;
+#[cfg(windows)]
 mod stream;
 #[cfg(windows)]
 mod theme;

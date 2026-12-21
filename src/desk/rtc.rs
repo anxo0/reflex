@@ -164,10 +164,20 @@ pub fn answer(p: Peers<'_>, offer: &OfferData, remote_pubkey: &str, use_stun: bo
     Ok((RtcSession::spawn(net, offer.fp.clone(), wake), data))
 }
 
+/// Atiende mensajes en el propio hilo de la sesión, sin pasar por la interfaz (que
+/// no se pinta con la ventana minimizada): ratón, teclado y portapapeles.
+pub trait DataHook: Send {
+    /// Devuelve `true` si el mensaje era suyo; las respuestas van en `reply`.
+    fn on_data(&mut self, ch: Channel, data: &[u8], reply: &mut Vec<(Channel, Vec<u8>)>) -> bool;
+    /// Se llama a menudo (cada pocos milisegundos o con cada paquete).
+    fn tick(&mut self, _reply: &mut Vec<(Channel, Vec<u8>)>) {}
+}
+
 /// Órdenes al hilo de la sesión.
-#[derive(Debug)]
 pub enum RtcCommand {
     Send(Channel, Vec<u8>),
+    /// Pone (o quita) el gancho de datos.
+    Hook(Option<Box<dyn DataHook>>),
     /// Fotograma H.264 (Annex B) con su marca de tiempo a 90 kHz.
     Video(Vec<u8>, u64),
     /// Pedir al otro lado un fotograma clave (falta una referencia).
@@ -234,6 +244,18 @@ impl RtcSession {
 
     pub fn close(&self) {
         let _ = self.commands.send(RtcCommand::Close);
+    }
+
+    pub fn set_hook(&self, hook: Option<Box<dyn DataHook>>) {
+        let _ = self.commands.send(RtcCommand::Hook(hook));
+    }
+
+    /// Para mandar desde otros hilos (gancho de teclado, portapapeles).
+    pub fn data_sink(&self) -> impl Fn(Channel, Vec<u8>) + Send + Sync + Clone + 'static {
+        let tx = self.commands.clone();
+        move |ch, data| {
+            let _ = tx.send(RtcCommand::Send(ch, data));
+        }
     }
 
     pub fn request_keyframe(&self) {
@@ -389,6 +411,8 @@ fn run(mut net: Net, expected_fp: &str, commands: &Receiver<RtcCommand>, emit: &
     let mut announced = false;
     let mut disconnected_since: Option<Instant> = None;
     let mut buf = vec![0u8; 2000];
+    let mut hook: Option<Box<dyn DataHook>> = None;
+    let mut replies: Vec<(Channel, Vec<u8>)> = Vec::new();
 
     macro_rules! drain {
         () => {
@@ -420,7 +444,10 @@ fn run(mut net: Net, expected_fp: &str, commands: &Receiver<RtcCommand>, emit: &
                             }
                             Event::ChannelData(d) => {
                                 if let Some((&ch, _)) = channels.iter().find(|(_, id)| **id == d.id) {
-                                    emit(RtcEvent::Data(ch, d.data));
+                                    let taken = hook.as_mut().is_some_and(|h| h.on_data(ch, &d.data, &mut replies));
+                                    if !taken {
+                                        emit(RtcEvent::Data(ch, d.data));
+                                    }
                                 }
                             }
                             Event::MediaAdded(m) if m.kind == MediaKind::Video => net.video_mid = Some(m.mid),
@@ -450,9 +477,24 @@ fn run(mut net: Net, expected_fp: &str, commands: &Receiver<RtcCommand>, emit: &
     loop {
         let mut busy = false;
 
+        // Lo que el gancho quiera contestar o mandar.
+        if let Some(h) = hook.as_mut() {
+            h.tick(&mut replies);
+        }
+        for (ch, data) in std::mem::take(&mut replies) {
+            busy = true;
+            if let Some(id) = channels.get(&ch).copied() {
+                if let Some(mut c) = net.rtc.channel(id) {
+                    let _ = c.write(true, &data);
+                }
+            }
+            drain!();
+        }
+
         // Órdenes de la interfaz.
         loop {
             match commands.try_recv() {
+                Ok(RtcCommand::Hook(h)) => hook = h,
                 Ok(RtcCommand::Send(ch, data)) => {
                     busy = true;
                     if let Some(id) = channels.get(&ch).copied() {
