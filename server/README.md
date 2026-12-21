@@ -39,6 +39,67 @@ JSON por WebSocket en `wss://<servidor>/ws?code=<9 cifras>`. Los tipos están en
 - Como mucho 4 conexiones por código; una sola autenticada (la nueva sustituye a la
   vieja). Las que no contestan al reto no reciben nada.
 
+## Para quien se encarga del servidor
+
+El código del Worker está hecho y probado (`npx vitest run`). Lo que queda es
+ponerlo en marcha en Cloudflare y dejarnos lo necesario para que la app lo use.
+
+### Qué hay que hacer
+
+1. Cuenta de Cloudflare (vale el plan gratuito: Workers y Durable Objects con SQLite
+   entran en él).
+2. Desplegar:
+
+   ```powershell
+   cd server
+   npm ci
+   npx wrangler login
+   npx wrangler deploy
+   ```
+
+3. Comprobar que responde: abrir `https://reflex-desk.<subdominio>.workers.dev/` en el
+   navegador tiene que mostrar «Reflex Desk: servidor de presencia y señalización.»
+4. Probarlo con la app real (rama `reflex-desk`), apuntándola a tu servidor:
+
+   ```powershell
+   $env:REFLEX_DESK_SERVER = "wss://reflex-desk.<subdominio>.workers.dev"
+   cargo run --bin ReflexDesk
+   ```
+
+   En `%LOCALAPPDATA%\Reflex Desk\logs\reflexdesk.log` debe salir «Conectado al
+   servidor de Reflex Desk». Para tener dos PC en uno (solo en depuración), abre otro
+   con `$env:REFLEX_DESK_PERFIL = "b"`: usa otra carpeta de datos y otro código.
+
+### Qué nos tienes que dejar
+
+- **La dirección del servidor** (`wss://reflex-desk.<subdominio>.workers.dev`, o el
+  dominio propio si le pones uno). Va como constante en `src/desk/config.rs`
+  (`DEFAULT_SERVER`); puedes cambiarla tú mismo en un commit.
+- **Acceso a los registros** cuando haga falta mirar un fallo: o bien añadir a anxo0
+  como miembro de la cuenta de Cloudflare, o bien pasar la salida de
+  `npx wrangler tail` cuando lo pidamos.
+- **Opcional, despliegue automático desde GitHub**: un token de API de Cloudflare con
+  el permiso «Workers Scripts: Edit» y el ID de la cuenta, guardados como secretos del
+  repositorio (`CLOUDFLARE_API_TOKEN` y `CLOUDFLARE_ACCOUNT_ID`). Con eso se añade un
+  paso al CI que despliega al publicar en `main`. Nunca en el código ni en un commit.
+
+### Reglas para tocar el servidor
+
+- **El protocolo tiene dos copias**: `server/src/protocol.ts` y `src/desk/protocol.rs`.
+  Si cambias un mensaje, cambia las dos y sus pruebas (`npx vitest run` y
+  `cargo test --bin ReflexDesk`).
+- **No cambies el nombre de la clase `Shard` ni borres la migración `v1`** de
+  `wrangler.jsonc`: Cloudflare perdería los códigos registrados. Para cambios de
+  esquema, una migración nueva (`v2`) y `CREATE TABLE IF NOT EXISTS` / `ALTER TABLE`
+  en el constructor.
+- **Nada de temporizadores** (`setTimeout`, `setInterval`, alarmas) en el Durable
+  Object: rompen la hibernación y se empieza a pagar duración.
+- El servidor **nunca** debe ver la imagen, el teclado ni el portapapeles: solo
+  presenta a los dos PC. Si algo nuevo necesita pasar datos de la sesión, va por
+  WebRTC, no por aquí.
+- Cada despliegue corta todas las conexiones; la app reconecta sola en 1 a 60 s.
+  Mejor desplegar a horas tranquilas.
+
 ## Desarrollo
 
 ```powershell

@@ -1,8 +1,10 @@
-//! Reflex Desk: escritorio remoto entre PCs con Windows, libre y sin límite de tiempo.
+﻿//! Reflex Desk: escritorio remoto entre PCs con Windows, libre y sin límite de tiempo.
 //! Solo se entra en un PC que tenga Reflex Desk abierto y cuando la persona que está
 //! delante lo acepta en ese momento: no hay servicio en segundo plano ni acceso
 //! desatendido.
 
+// Mientras se construye por fases hay piezas que aún no usa nadie.
+#![allow(dead_code)]
 // En release no abrimos una consola negra junto a la ventana.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -23,10 +25,22 @@ mod paths;
 
 #[cfg(windows)]
 mod app;
+#[cfg(windows)]
+mod config;
+#[cfg(windows)]
+mod dpapi;
+#[cfg(windows)]
+mod identity;
+#[cfg(windows)]
+mod protocol;
+#[cfg(windows)]
+mod signal;
+#[cfg(windows)]
+mod store;
 
 #[cfg(windows)]
 fn main() -> eframe::Result<()> {
-    app_id::set(&app_id::DESK);
+    app_id::set(dev_profile().unwrap_or(&app_id::DESK));
     if !instance::acquire() {
         return Ok(()); // ya hay un Reflex Desk abierto: se le ha pedido que se muestre
     }
@@ -43,6 +57,24 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native("Reflex Desk", options, Box::new(|cc| Ok(Box::new(app::DeskApp::new(cc)))))
+}
+
+/// Solo en depuración: `REFLEX_DESK_PERFIL=b` abre otro Reflex Desk con su propia
+/// carpeta de datos (y por tanto otra identidad), para probar dos PC en uno.
+#[cfg(windows)]
+fn dev_profile() -> Option<&'static app_id::AppId> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let p = std::env::var("REFLEX_DESK_PERFIL").ok().filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))?;
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    Some(Box::leak(Box::new(app_id::AppId {
+        name: app_id::DESK.name,
+        data_folder: leak(format!("{} ({p})", app_id::DESK.data_folder)),
+        log_name: app_id::DESK.log_name,
+        instance_tag: leak(format!("{}-{p}", app_id::DESK.instance_tag)),
+        asset_prefix: app_id::DESK.asset_prefix,
+    })))
 }
 
 /// Reflex Desk solo existe para Windows. En el resto de sistemas este ejecutable se
