@@ -144,6 +144,8 @@ pub struct Store {
     pub devices: Vec<Device>,
     pub history: Vec<HistoryEntry>,
     pub settings: Settings,
+    /// Códigos de tus equipos que ahora mismo tienen Reflex Desk abierto (no se guarda).
+    pub online: std::collections::HashSet<String>,
 }
 
 impl Store {
@@ -152,6 +154,7 @@ impl Store {
             devices: read_json(&file("equipos.json")).unwrap_or_default(),
             history: read_json(&file("historial.json")).unwrap_or_default(),
             settings: read_json(&file("ajustes.json")).unwrap_or_default(),
+            online: Default::default(),
         }
     }
 
@@ -175,12 +178,102 @@ impl Store {
         self.devices.iter_mut().find(|d| d.code == code)
     }
 
+    /// Qué sabemos de un código que llega con esta clave.
+    pub fn trust(&self, code: &str, pubkey: &str) -> crate::call::Trust {
+        trust_in(&self.devices, code, pubkey)
+    }
+
+    /// Tras una sesión: guarda el equipo si no estaba (solo los que tú llamaste) y
+    /// fija su clave si aún no la tenía.
+    pub fn remember(&mut self, code: &str, name: &str, pubkey: &str, add_if_missing: bool) {
+        let now = now();
+        if let Some(d) = self.device_mut(code) {
+            if d.pubkey.is_none() {
+                d.pubkey = Some(pubkey.to_string());
+            }
+            d.label = name.to_string();
+            d.last_seen = Some(now);
+        } else if add_if_missing {
+            let used: Vec<Swatch> = self.devices.iter().map(|d| d.swatch).collect();
+            self.devices.push(Device {
+                name: name.to_string(),
+                label: name.to_string(),
+                code: code.to_string(),
+                pubkey: Some(pubkey.to_string()),
+                swatch: Swatch::next_free(&used),
+                last_seen: Some(now),
+            });
+        } else {
+            return;
+        }
+        self.save_devices();
+    }
+
+    /// Aceptar la clave nueva de un equipo guardado («Sí, es el mismo PC»).
+    pub fn trust_new_key(&mut self, code: &str, pubkey: &str) {
+        if let Some(d) = self.device_mut(code) {
+            d.pubkey = Some(pubkey.to_string());
+            self.save_devices();
+        }
+    }
+
+    /// Añadir a mano un equipo por su código.
+    pub fn add_device(&mut self, code: &str, name: &str) {
+        if self.device(code).is_some() {
+            return;
+        }
+        let used: Vec<Swatch> = self.devices.iter().map(|d| d.swatch).collect();
+        self.devices.push(Device { name: name.to_string(), label: String::new(), code: code.to_string(), pubkey: None, swatch: Swatch::next_free(&used), last_seen: None });
+        self.save_devices();
+    }
+
+    pub fn remove_device(&mut self, code: &str) {
+        self.devices.retain(|d| d.code != code);
+        self.save_devices();
+    }
+
+    /// Respuesta de presencia: quién está encendido.
+    pub fn set_online(&mut self, online: Vec<String>) {
+        let now = now();
+        let mut changed = false;
+        for c in &online {
+            if let Some(d) = self.device_mut(c) {
+                d.last_seen = Some(now);
+                changed = true;
+            }
+        }
+        self.online = online.into_iter().collect();
+        if changed {
+            self.save_devices();
+        }
+    }
+
+    pub fn device_codes(&self) -> Vec<String> {
+        self.devices.iter().map(|d| d.code.clone()).collect()
+    }
+
     /// Añade al historial (lo más nuevo primero) y lo guarda.
     pub fn push_history(&mut self, entry: HistoryEntry) {
         self.history.insert(0, entry);
         self.history.truncate(HISTORY_LEN);
         self.save_history();
     }
+}
+
+/// Lo mismo que [`Store::trust`] sobre una lista suelta (para usarla sin pedir
+/// prestado todo el almacén).
+pub fn trust_in(devices: &[Device], code: &str, pubkey: &str) -> crate::call::Trust {
+    match devices.iter().find(|d| d.code == code) {
+        None => crate::call::Trust::Unknown,
+        // Guardado a mano sin conectar nunca: la primera clave que llega se queda.
+        Some(d) if d.pubkey.is_none() => crate::call::Trust::Known,
+        Some(d) if d.pubkey.as_deref() == Some(pubkey) => crate::call::Trust::Known,
+        Some(_) => crate::call::Trust::KeyChanged,
+    }
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn file(name: &str) -> PathBuf {
@@ -234,6 +327,19 @@ mod tests {
         assert_eq!(Swatch::next_free(&[]), Swatch::Naranja);
         assert_eq!(Swatch::next_free(&[Swatch::Naranja, Swatch::Verde]), Swatch::Amarillo);
         assert_eq!(Swatch::next_free(&Swatch::ALL), Swatch::ALL[0]);
+    }
+
+    #[test]
+    fn confianza_en_tus_equipos() {
+        use crate::call::Trust;
+        let mut s = Store { devices: Vec::new(), history: Vec::new(), settings: Settings::default(), online: Default::default() };
+        let d = |code: &str, key: Option<&str>| Device { name: "Mamá".into(), label: String::new(), code: code.into(), pubkey: key.map(Into::into), swatch: Swatch::Verde, last_seen: None };
+        s.devices.push(d("111111111", Some("A")));
+        s.devices.push(d("222222222", None));
+        assert_eq!(s.trust("111111111", "A"), Trust::Known);
+        assert_eq!(s.trust("111111111", "B"), Trust::KeyChanged);
+        assert_eq!(s.trust("222222222", "Z"), Trust::Known);
+        assert_eq!(s.trust("333333333", "A"), Trust::Unknown);
     }
 
     #[test]

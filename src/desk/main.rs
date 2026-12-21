@@ -53,6 +53,8 @@ mod signal;
 mod store;
 #[cfg(windows)]
 mod stream;
+#[cfg(windows)]
+mod theme;
 
 #[cfg(windows)]
 fn main() -> eframe::Result<()> {

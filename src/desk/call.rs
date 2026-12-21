@@ -36,6 +36,18 @@ pub struct Remote {
     pub pubkey: String,
 }
 
+/// Qué sabemos del otro PC por «Tus equipos».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trust {
+    /// Está guardado y su clave es la misma que la primera vez.
+    Known,
+    /// Está guardado, pero llega con otra clave: puede ser otra persona que se ha
+    /// quedado con el código (tras un «Código nuevo») o el mismo PC reinstalado.
+    KeyChanged,
+    /// No está en tus equipos.
+    Unknown,
+}
+
 /// Lo que el ayudado deja hacer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Permissions {
@@ -62,6 +74,8 @@ pub enum Outcome {
     NoRoute,
     /// La identidad del otro PC no cuadra: se corta por seguridad.
     Tampered,
+    /// El equipo guardado contesta con otra clave: no se entra hasta que lo confirmes.
+    KeyChanged { code: String, pubkey: String },
     /// Sesión terminada con normalidad; `by_me` si se cortó desde aquí.
     Ended { by_me: bool, seconds: u64 },
     /// Se perdió la conexión a mitad de sesión.
@@ -74,7 +88,7 @@ pub enum State {
     /// Este PC llama y espera respuesta.
     Calling { to: String, pending: Box<PendingCall>, since: Instant },
     /// Alguien quiere entrar en este PC.
-    Incoming { remote: Remote, offer: OfferData, since: Instant, known: bool },
+    Incoming { remote: Remote, offer: OfferData, since: Instant, trust: Trust },
     /// Aceptada: buscando camino entre los dos PC.
     Connecting { remote: Remote, role: Role, session: RtcSession },
     /// Sesión en marcha.
@@ -113,8 +127,8 @@ pub struct Context<'a> {
     pub my_name: &'a str,
     /// «No aceptar conexiones».
     pub refuse_all: bool,
-    /// Si el código que llama está en «Tus equipos» con esta misma clave.
-    pub is_known: &'a dyn Fn(&str, &str) -> bool,
+    /// Qué dice «Tus equipos» de un código con esta clave.
+    pub trust: &'a dyn Fn(&str, &str) -> Trust,
 }
 
 impl Call {
@@ -251,10 +265,10 @@ impl Call {
                 }
                 let name: String = offer.name.chars().filter(|c| !c.is_control()).take(40).collect();
                 let remote = Remote { code: from.into(), name, pubkey: pubkey.into() };
-                let known = (cx.is_known)(from, pubkey);
-                crate::logs::log(format!("Petición de entrada de {from} ({})", if known { "equipo guardado" } else { "desconocido" }));
+                let trust = (cx.trust)(from, pubkey);
+                crate::logs::log(format!("Petición de entrada de {from} ({trust:?})"));
                 self.outcome = None;
-                self.state = State::Incoming { remote, offer, since: Instant::now(), known };
+                self.state = State::Incoming { remote, offer, since: Instant::now(), trust };
             }
             SignalKind::Accept => {
                 let State::Calling { to, .. } = &self.state else { return };
@@ -262,6 +276,13 @@ impl Call {
                     return;
                 }
                 let Some(answer) = data.and_then(|d| serde_json::from_value::<AnswerData>(d.clone()).ok()) else { return };
+                if (cx.trust)(from, pubkey) == Trust::KeyChanged {
+                    crate::logs::log(format!("{from} contesta con otra clave: no se conecta"));
+                    cx.signal.send(Command::Signal { to: from.into(), kind: SignalKind::Bye, data: None });
+                    self.state = State::Idle;
+                    self.outcome = Some(Outcome::KeyChanged { code: from.into(), pubkey: pubkey.into() });
+                    return;
+                }
                 let State::Calling { pending, .. } = std::mem::replace(&mut self.state, State::Idle) else { return };
                 let remote = Remote { code: from.into(), name: answer.name.chars().filter(|c| !c.is_control()).take(40).collect(), pubkey: pubkey.into() };
                 match pending.complete(&answer, pubkey, self.waker()) {
@@ -447,7 +468,7 @@ mod tests {
         };
         let (ida, sa, mut a) = make("900000001", 1);
         let (idb, sb, mut b) = make("900000002", 2);
-        let never = |_: &str, _: &str| false;
+        let never = |_: &str, _: &str| Trust::Unknown;
 
         // Espera a que los dos estén listos.
         let mut ready = (false, false);
@@ -460,8 +481,8 @@ mod tests {
         }
 
         let step = |a: &mut Call, b: &mut Call, ida: &Identity, idb: &Identity| -> Vec<(Channel, Vec<u8>)> {
-            let cxa = Context { identity: ida, signal: &sa, my_name: "Alejandro", refuse_all: false, is_known: &never };
-            let cxb = Context { identity: idb, signal: &sb, my_name: "Mamá", refuse_all: false, is_known: &never };
+            let cxa = Context { identity: ida, signal: &sa, my_name: "Alejandro", refuse_all: false, trust: &never };
+            let cxb = Context { identity: idb, signal: &sb, my_name: "Mamá", refuse_all: false, trust: &never };
             while let Ok(e) = sa.events.try_recv() { a.on_signal(&cxa, &e); }
             while let Ok(e) = sb.events.try_recv() { b.on_signal(&cxb, &e); }
             a.poll_session();
@@ -481,7 +502,7 @@ mod tests {
 
         {
             let id = ida.lock().unwrap();
-            a.call(&Context { identity: &id, signal: &sa, my_name: "Alejandro", refuse_all: false, is_known: &never }, "900000002");
+            a.call(&Context { identity: &id, signal: &sa, my_name: "Alejandro", refuse_all: false, trust: &never }, "900000002");
         }
         wait(&mut a, &mut b, "petición entrante", &|_, b| matches!(b.state, State::Incoming { .. }));
         if let State::Incoming { remote, .. } = &b.state {
@@ -490,7 +511,7 @@ mod tests {
         }
         {
             let id = idb.lock().unwrap();
-            b.accept(&Context { identity: &id, signal: &sb, my_name: "Mamá", refuse_all: false, is_known: &never }, Permissions { control: true, clipboard: false });
+            b.accept(&Context { identity: &id, signal: &sb, my_name: "Mamá", refuse_all: false, trust: &never }, Permissions { control: true, clipboard: false });
         }
         wait(&mut a, &mut b, "sesión en marcha", &|a, b| matches!(a.state, State::Live { .. }) && matches!(b.state, State::Live { .. }));
 
@@ -518,7 +539,7 @@ mod tests {
 
         {
             let id = ida.lock().unwrap();
-            a.hang_up(&Context { identity: &id, signal: &sa, my_name: "Alejandro", refuse_all: false, is_known: &never });
+            a.hang_up(&Context { identity: &id, signal: &sa, my_name: "Alejandro", refuse_all: false, trust: &never });
         }
         wait(&mut a, &mut b, "fin de la sesión", &|_, b| b.is_idle());
         assert!(matches!(b.outcome, Some(Outcome::Ended { by_me: false, .. })), "{:?}", b.outcome);

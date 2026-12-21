@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
-use crate::call::{Call, Context, Outcome, Permissions, Role, State};
+use crate::call::{Call, Context, Outcome, Permissions, Role, State, Trust};
 use crate::identity::{Identity, format_code, parse_code};
 use crate::signal::{Event, SignalClient};
 use crate::store::{Direction, HistoryEntry, Store};
@@ -27,6 +27,8 @@ pub struct DeskApp {
     perms: Permissions,
     /// Imagen del otro PC y el número de la última subida.
     remote_tex: Option<(egui::TextureHandle, u64)>,
+    /// Última vez que se pidió el estado de tus equipos.
+    presence_at: Option<std::time::Instant>,
 }
 
 impl DeskApp {
@@ -40,7 +42,7 @@ impl DeskApp {
         let call = Call::new(Arc::new(move || ctx.request_repaint()));
         let store = Store::load();
         let perms = Permissions { control: true, clipboard: store.settings.clipboard_default };
-        Self { identity, store, signal, link: Link::Connecting, call, code_input: String::new(), perms, remote_tex: None }
+        Self { identity, store, signal, link: Link::Connecting, call, code_input: String::new(), perms, remote_tex: None, presence_at: None }
     }
 }
 
@@ -55,19 +57,26 @@ impl eframe::App for DeskApp {
         let id = self.identity.lock().unwrap();
         let my_name = self.store.settings.display_name();
         let devices = self.store.devices.clone();
-        let is_known = move |code: &str, key: &str| devices.iter().any(|d| d.code == code && d.pubkey.as_deref() == Some(key));
+        let trust = move |code: &str, key: &str| crate::store::trust_in(&devices, code, key);
         let cx = Context {
             identity: &id,
             signal: &self.signal,
             my_name: &my_name,
             refuse_all: self.store.settings.accept == crate::store::AcceptMode::Never,
-            is_known: &is_known,
+            trust: &trust,
         };
 
         while let Ok(ev) = self.signal.events.try_recv() {
             match &ev {
-                Event::Ready { .. } => self.link = Link::Ready,
-                Event::Offline { .. } => self.link = Link::Offline,
+                Event::Ready { .. } => {
+                    self.link = Link::Ready;
+                    self.presence_at = None; // pedir el estado de tus equipos ya
+                }
+                Event::Offline { .. } => {
+                    self.link = Link::Offline;
+                    self.store.online.clear();
+                }
+                Event::Presence { online } => self.store.set_online(online.clone()),
                 _ => {}
             }
             let was_idle = self.call.is_idle();
@@ -80,6 +89,12 @@ impl eframe::App for DeskApp {
             }
         }
         let _ = self.call.poll_session();
+        // Estado de tus equipos: al conectar y cada 2 minutos mientras la ventana se ve.
+        let visible = !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if matches!(self.link, Link::Ready) && visible && !self.store.devices.is_empty() && self.presence_at.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(120)) {
+            self.signal.send(crate::signal::Command::Presence(self.store.device_codes()));
+            self.presence_at = Some(std::time::Instant::now());
+        }
         self.call.tick(&cx);
         if self.call.seconds_left().is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -138,6 +153,7 @@ impl eframe::App for DeskApp {
 
         let code = id.code.clone();
         let mut action: Option<Box<dyn FnOnce(&mut Call, &Context<'_>)>> = None;
+        let mut trust_again: Option<(String, String)> = None;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(80.0);
@@ -166,12 +182,12 @@ impl eframe::App for DeskApp {
                             action = Some(Box::new(|c, cx| c.hang_up(cx)));
                         }
                     }
-                    State::Incoming { remote, known, .. } => {
+                    State::Incoming { remote, trust, .. } => {
                         ui.label(egui::RichText::new(format!("{} quiere entrar", remote.name)).size(24.0));
-                        ui.label(if *known {
-                            format!("Código {}, de tus equipos", format_code(&remote.code))
-                        } else {
-                            format!("Alguien con el código {}, no está en tus equipos", format_code(&remote.code))
+                        ui.label(match trust {
+                            Trust::Known => format!("Código {}, de tus equipos", format_code(&remote.code)),
+                            Trust::KeyChanged => format!("Código {}: está en tus equipos, pero su identidad ha cambiado. Asegúrate de que es quien dice.", format_code(&remote.code)),
+                            Trust::Unknown => format!("Alguien con el código {}, no está en tus equipos", format_code(&remote.code)),
                         });
                         ui.checkbox(&mut self.perms.control, "Puede usar tu ratón y teclado");
                         ui.checkbox(&mut self.perms.clipboard, "Puede usar tu portapapeles");
@@ -214,6 +230,11 @@ impl eframe::App for DeskApp {
                 if let Some(o) = &self.call.outcome {
                     ui.add_space(20.0);
                     ui.label(outcome_text(o));
+                    if let Outcome::KeyChanged { code, pubkey } = o {
+                        if ui.button("Es el mismo PC: conectar").clicked() {
+                            trust_again = Some((code.clone(), pubkey.clone()));
+                        }
+                    }
                 }
             });
         });
@@ -221,10 +242,20 @@ impl eframe::App for DeskApp {
             a(&mut self.call, &cx);
         }
         drop(cx);
+        if let Some((code, key)) = trust_again {
+            // Se acepta la clave nueva y se vuelve a llamar.
+            self.store.trust_new_key(&code, &key);
+            let devices = self.store.devices.clone();
+            let trust = move |c: &str, k: &str| crate::store::trust_in(&devices, c, k);
+            let cx = Context { identity: &id, signal: &self.signal, my_name: &my_name, refuse_all: false, trust: &trust };
+            self.call.call(&cx, &code);
+        }
         drop(id);
 
         // Historial.
         for f in std::mem::take(&mut self.call.finished) {
+            // Los PC en los que entras se guardan en «Tus equipos» con su clave.
+            self.store.remember(&f.remote.code, &f.remote.name, &f.remote.pubkey, f.role == Role::Helper);
             let started = chrono_now() - f.seconds as i64;
             self.store.push_history(HistoryEntry {
                 direction: if f.role == Role::Helper { Direction::Outgoing } else { Direction::Incoming },
@@ -252,6 +283,7 @@ pub fn outcome_text(o: &Outcome) -> String {
         Outcome::Cancelled => "Conexión cancelada.".into(),
         Outcome::NoRoute => "No se ha podido conectar directamente con ese PC. Puede que su red lo impida.".into(),
         Outcome::Tampered => "La identidad de ese PC no cuadra. Se ha cortado por seguridad.".into(),
+        Outcome::KeyChanged { .. } => "La identidad de ese PC ha cambiado desde la última vez. Puede que alguien se haya quedado con su código. No se ha entrado.".into(),
         Outcome::Ended { by_me, seconds } => {
             let who = if *by_me { "Has cortado" } else { "El otro PC ha cortado" };
             format!("{who} la conexión ({}:{:02}).", seconds / 60, seconds % 60)
