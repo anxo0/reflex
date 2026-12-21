@@ -2,7 +2,7 @@ import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
 import { toBase64 } from "../src/auth";
-import { OFFERS_PER_MINUTE, REGISTRATIONS_PER_IP_HOUR, REJECTS_BEFORE_BLOCK } from "../src/shard";
+import { MAX_PENDING_PER_CODE, MAX_PENDING_PER_IP, OFFERS_PER_MINUTE, REGISTRATIONS_PER_IP_HOUR, REJECTS_BEFORE_BLOCK } from "../src/shard";
 import { type ServerMessage, authPayload } from "../src/protocol";
 
 /** Un Reflex Desk de mentira: su clave, su socket y los mensajes que le llegan. */
@@ -234,6 +234,31 @@ describe("presencia y llamadas", () => {
     owner.ws.close();
     intruder.ws.close();
     caller.ws.close();
+  });
+
+  it("quien sepa un código no puede ocuparlo con conexiones sin autenticar", async () => {
+    const c = code();
+    const keys = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
+    await (await FakeDesk.ready(c, { keys })).ws.close();
+    // Varias IP abren conexiones sin contestar al reto, más de las que caben.
+    const intruders: FakeDesk[] = [];
+    for (let i = 0; i < MAX_PENDING_PER_CODE + 2; i++) intruders.push(await FakeDesk.open(c));
+    // El dueño puede seguir entrando.
+    const owner = await FakeDesk.ready(c, { keys });
+    // Las más viejas se han tirado para hacer sitio.
+    expect((await intruders[0]!.waitClosed()).reason).toBe("displaced");
+    owner.ws.close();
+    for (const d of intruders) d.ws.close();
+  });
+
+  it("una misma IP no puede abrir muchas conexiones sin autenticar con un código", async () => {
+    const c = code();
+    const from = ip();
+    const open: FakeDesk[] = [];
+    for (let i = 0; i < MAX_PENDING_PER_IP; i++) open.push(await FakeDesk.open(c, { ip: from }));
+    const res = await SELF.fetch(`https://desk.test/ws?code=${c}`, { headers: { Upgrade: "websocket", "CF-Connecting-IP": from } });
+    expect(res.status).toBe(429);
+    for (const d of open) d.ws.close();
   });
 
   it("rechaza mensajes que no entiende", async () => {

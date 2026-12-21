@@ -36,8 +36,10 @@ JSON por WebSocket en `wss://<servidor>/ws?code=<9 cifras>`. Los tipos están en
   1 minuto, luego 5 y luego 30.
 - Presencia: 100 códigos distintos al día por código.
 - Códigos nuevos: 5 por IP y hora.
-- Como mucho 4 conexiones por código; una sola autenticada (la nueva sustituye a la
-  vieja). Las que no contestan al reto no reciben nada.
+- Una sola conexión autenticada por código (la nueva sustituye a la vieja). Las que
+  aún no han contestado al reto no reciben nada y caducan a los 60 s; como mucho 4 a
+  la vez por código (una nueva tira la más vieja, así nadie puede dejar fuera al
+  dueño) y 2 por IP.
 
 ## Para quien se encarga del servidor
 

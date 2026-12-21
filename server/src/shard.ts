@@ -35,8 +35,11 @@ interface Attachment {
   pubkey?: string;
 }
 
-/** Sockets como mucho por código (autenticados o no). */
-export const MAX_SOCKETS_PER_CODE = 4;
+/** Sockets sin autenticar a la vez por código. Si llega otro, se tira el más viejo:
+ *  así quien sepa un código no puede ocuparlo y dejar fuera a su dueño. */
+export const MAX_PENDING_PER_CODE = 4;
+/** Sockets sin autenticar a la vez por código desde una misma IP. */
+export const MAX_PENDING_PER_IP = 2;
 /** Ofertas que puede hacer un código. */
 export const OFFERS_PER_MINUTE = 5;
 export const OFFERS_PER_DAY = 60;
@@ -93,20 +96,24 @@ export class Shard extends DurableObject<Env> {
     const code = new URL(request.url).searchParams.get("code") ?? "";
     const ip = request.headers.get("CF-Connecting-IP") ?? "";
 
-    // Sockets de más con el mismo código: primero se tiran los que no se
-    // autenticaron a tiempo; si aun así hay demasiados, se rechaza.
+    // Los sockets autenticados no cuentan aquí: solo hay uno por código y el nuevo,
+    // si se autentica, lo sustituye. Los que aún no se han autenticado sí: se tiran
+    // los caducados, una misma IP no puede tener más de MAX_PENDING_PER_IP, y si ya
+    // hay MAX_PENDING_PER_CODE se tira el más viejo para hacer sitio al nuevo.
     const now = Date.now();
-    let existing = this.ctx.getWebSockets(code);
-    for (const ws of existing) {
+    const pending: { ws: WebSocket; att: Attachment }[] = [];
+    for (const ws of this.ctx.getWebSockets(code)) {
       const a = this.attachment(ws);
-      if (a && !a.authed && a.nonceExp < now) ws.close(CLOSE_AUTH, "expired");
+      if (!a || a.authed) continue;
+      if (a.nonceExp < now) ws.close(CLOSE_AUTH, "expired");
+      else pending.push({ ws, att: a });
     }
-    existing = this.ctx.getWebSockets(code).filter((ws) => {
-      const a = this.attachment(ws);
-      return a && (a.authed || a.nonceExp >= now);
-    });
-    if (existing.length >= MAX_SOCKETS_PER_CODE) {
+    if (pending.filter((p) => p.att.ip === ip).length >= MAX_PENDING_PER_IP) {
       return new Response("Demasiadas conexiones con este código", { status: 429 });
+    }
+    pending.sort((x, y) => x.att.nonceExp - y.att.nonceExp);
+    while (pending.length >= MAX_PENDING_PER_CODE) {
+      pending.shift()!.ws.close(CLOSE_AUTH, "displaced");
     }
 
     const pair = new WebSocketPair();
