@@ -53,32 +53,6 @@ netsh advfirewall firewall show rule name=Reflex
 
 La instalación deja su registro en `%TEMP%\Setup Log *.txt` si se abre con `/LOG`.
 
-## Reflex Desk (`desk.iss`)
+## Reflex Desk
 
-`desk.iss` es el instalador de Reflex Desk, hecho con la misma técnica y el mismo código que `reflex.iss`, en el tema claro de la app. No comparte nada con el de Reflex al instalarse: tiene su propio `AppId`, su carpeta (`C:\Program Files\Reflex Desk`), sus piezas (`piezas-desk/`) y su regla del Firewall, así que los dos se instalan, actualizan y desinstalan por separado.
-
-- Instala `ReflexDesk.exe`, `LICENSE`, `README.md` y `THIRD_PARTY.md`, con acceso en el menú Inicio y, si se deja marcada la casilla, en el escritorio.
-- «Abrir Reflex Desk al iniciar Windows» viene desmarcada. Si se marca, escribe el valor `Reflex Desk` (la ruta de `ReflexDesk.exe` entre comillas) en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` del usuario que abrió el instalador. El ajuste de la app tiene que usar ese mismo nombre. Al actualizar se conserva lo que hubiera.
-- Añade la regla de entrada «Reflex Desk» al Firewall: UDP, solo para `ReflexDesk.exe` y solo en redes privadas, después de borrar la que hubiera. Tiene nombre propio porque el desinstalador de Reflex borra la suya por el nombre «Reflex».
-- Si ya está instalado ofrece **Actualizar** o **Instalación limpia**, como el de Reflex; con «Borrar también mis equipos e historial» la limpia borra además `%LOCALAPPDATA%\Reflex Desk`.
-- El desinstalador usa las mismas tres pantallas propias. La primera trae la casilla «Borrar también mis equipos e historial», desmarcada: si se marca, borra también `%LOCALAPPDATA%\Reflex Desk` (código, claves, equipos e historial). Sin marcarla, esos datos se quedan. Cierra Reflex Desk si está abierto y quita la regla del Firewall y el valor de `Run`. `/BORRARDATOS` hace lo mismo que la casilla en una desinstalación silenciosa.
-- La app lo abre con `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /actualizar=1` al actualizarse (`src/update.rs`), y al terminar vuelve a abrir `ReflexDesk.exe --actualizado`.
-
-Compilar, desde la raíz del repositorio:
-
-```powershell
-cargo build --release
-New-Item -ItemType Directory -Force salida\origen-desk | Out-Null
-Copy-Item target\release\ReflexDesk.exe, LICENSE, README.md, THIRD_PARTY.md salida\origen-desk
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DVersion=0.1.0 /DOrigen="$PWD\salida\origen-desk" /O"$PWD\salida" installer\desk.iss
-```
-
-Sale `salida\ReflexDesk-0.1.0-setup.exe`. Las pantallas se dibujan con `diseno/generar_desk.py`:
-
-```powershell
-installer\construir.ps1 -Version 0.1.0 -App Desk
-```
-
-Para probar la regla: `netsh advfirewall firewall show rule name="Reflex Desk"`.
-
-La versión portable (`ReflexDesk-X-portable-win-x64.zip`, con `portable.txt`) no lleva regla del Firewall: Windows pregunta la primera vez.
+Reflex Desk se publica solo como `ReflexDesk.exe`: se abre sin instalar, crea su acceso en el menú Inicio y se actualiza solo. Su instalador (`desk.iss`, `piezas-desk/` y `diseno/generar_desk.py`) está guardado en la rama `desk-instalador`.

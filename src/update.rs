@@ -6,7 +6,7 @@
 //!   se cierra; el instalador lo vuelve a abrir al terminar.
 //! - Portable: descarga el zip, comprueba su SHA-256 y cambia el ejecutable por el
 //!   nuevo (Windows deja renombrar un ejecutable en uso), y se reabre.
-//! - Exe suelto (ni instalado ni portable con zip): descarga `{prefijo}-{v}-win-x64.exe`,
+//! - Exe suelto (ni instalado ni portable con zip): descarga `{prefijo}.exe` de la release,
 //!   comprueba su SHA-256, lo pone en lugar del actual y lo abre.
 //! - Linux y macOS: abre la página de la versión para descargarla.
 //!
@@ -248,7 +248,7 @@ fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str) -
     let wanted = match install {
         Install::WindowsSetup => Some(format!("{prefix}-{version}-setup.exe")),
         Install::WindowsPortable => Some(format!("{prefix}-{version}-portable-win-x64.zip")),
-        Install::WindowsExe => Some(format!("{prefix}-{version}-win-x64.exe")),
+        Install::WindowsExe => Some(format!("{prefix}.exe")),
         Install::Other => None,
     };
     let asset = wanted.and_then(|name| {
@@ -327,6 +327,7 @@ fn apply(asset: &Asset, file: &Path) -> Result<()> {
     if asset.name.ends_with("-setup.exe") {
         run_installer(file)
     } else if asset.name.ends_with(".exe") {
+        // El exe suelto: el mismo nombre en cada release, la versión la da el tag.
         let exe = std::env::current_exe()?;
         let new = exe.with_file_name(format!("{}.nuevo", exe.file_name().context("nombre del ejecutable")?.to_string_lossy()));
         std::fs::copy(file, &new).context("no se pudo copiar el ejecutable nuevo junto al actual")?;
@@ -433,7 +434,7 @@ mod tests {
                 asset(&format!("Reflex-{v}-portable-win-x64.zip")),
                 asset(&format!("ReflexDesk-{v}-setup.exe")),
                 asset(&format!("ReflexDesk-{v}-portable-win-x64.zip")),
-                asset(&format!("ReflexDesk-{v}-win-x64.exe")),
+                asset("ReflexDesk.exe"),
             ],
         }
     }
@@ -469,7 +470,7 @@ mod tests {
         assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-portable-win-x64.zip");
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsExe, crate::app_id::DESK.asset_prefix).unwrap();
         assert!(r.installs_silently());
-        assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-win-x64.exe");
+        assert_eq!(r.asset.unwrap().name, "ReflexDesk.exe");
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, crate::app_id::DESK.asset_prefix).unwrap();
         assert!(!r.installs_silently());
         // Reflex no publica exe suelto: solo la página.
