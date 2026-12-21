@@ -25,6 +25,8 @@ pub struct DeskApp {
     call: Call,
     code_input: String,
     perms: Permissions,
+    /// Imagen del otro PC y el número de la última subida.
+    remote_tex: Option<(egui::TextureHandle, u64)>,
 }
 
 impl DeskApp {
@@ -38,7 +40,7 @@ impl DeskApp {
         let call = Call::new(Arc::new(move || ctx.request_repaint()));
         let store = Store::load();
         let perms = Permissions { control: true, clipboard: store.settings.clipboard_default };
-        Self { identity, store, signal, link: Link::Connecting, call, code_input: String::new(), perms }
+        Self { identity, store, signal, link: Link::Connecting, call, code_input: String::new(), perms, remote_tex: None }
     }
 }
 
@@ -82,6 +84,57 @@ impl eframe::App for DeskApp {
         if self.call.seconds_left().is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+
+        // Viendo otro PC: la imagen ocupa la ventana, con una barra arriba.
+        if let State::Live { remote, role: Role::Helper, since, media: crate::call::Media::Viewing(viewer), .. } = &self.call.state {
+            let mut cut = false;
+            egui::Panel::top("barra-sesion").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let t = since.elapsed().as_secs();
+                    ui.label(format!("{} ({}) · {}:{:02}", remote.name, format_code(&remote.code), t / 60, t % 60));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        cut = ui.button("Cortar").clicked();
+                    });
+                });
+            });
+            {
+                let shown = viewer.shown.lock().unwrap();
+                if let Some(f) = &shown.frame {
+                    if self.remote_tex.as_ref().map(|(_, s)| *s) != Some(shown.seq) {
+                        let img = egui::ColorImage::from_rgba_unmultiplied([f.width, f.height], &f.pixels);
+                        match &mut self.remote_tex {
+                            Some((tex, seq)) => {
+                                tex.set(img, egui::TextureOptions::LINEAR);
+                                *seq = shown.seq;
+                            }
+                            None => self.remote_tex = Some((ctx.load_texture("remoto", img, egui::TextureOptions::LINEAR), shown.seq)),
+                        }
+                    }
+                }
+            }
+            egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(egui::Color32::BLACK)).show(ui, |ui| {
+                let area = ui.available_rect_before_wrap();
+                match &self.remote_tex {
+                    Some((tex, _)) => {
+                        let size = tex.size_vec2();
+                        let scale = (area.width() / size.x).min(area.height() / size.y);
+                        let rect = egui::Rect::from_center_size(area.center(), size * scale);
+                        ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    }
+                    None => {
+                        ui.centered_and_justified(|ui| ui.label(egui::RichText::new("Esperando la imagen...").color(egui::Color32::WHITE)));
+                    }
+                }
+            });
+            if cut {
+                self.call.hang_up(&cx);
+                self.remote_tex = None;
+            }
+            drop(cx);
+            drop(id);
+            return;
+        }
+        self.remote_tex = None;
 
         let code = id.code.clone();
         let mut action: Option<Box<dyn FnOnce(&mut Call, &Context<'_>)>> = None;

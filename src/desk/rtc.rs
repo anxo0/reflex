@@ -23,10 +23,11 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
-use str0m::bwe::Bitrate;
+use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
-use str0m::media::{Direction, MediaKind};
+use str0m::format::Codec;
+use str0m::media::{Direction, KeyframeRequestKind, MediaKind, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
@@ -127,8 +128,9 @@ impl PendingCall {
             reliability: Reliability::MaxRetransmits { retransmits: 0 },
             ..Default::default()
         });
-        change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        let mid = change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
         let (offer, pending) = change.apply().ok_or_else(|| anyhow!("la oferta salió vacía"))?;
+        net.video_mid = Some(mid);
         let session = random_hex(8);
         let fp = net.rtc.direct_api().local_dtls_fingerprint().to_string();
         let sig = p.identity.sign_b64(binding("offer", &session, &p.identity.code, p.remote_code, &fp).as_bytes());
@@ -166,6 +168,10 @@ pub fn answer(p: Peers<'_>, offer: &OfferData, remote_pubkey: &str, use_stun: bo
 #[derive(Debug)]
 pub enum RtcCommand {
     Send(Channel, Vec<u8>),
+    /// Fotograma H.264 (Annex B) con su marca de tiempo a 90 kHz.
+    Video(Vec<u8>, u64),
+    /// Pedir al otro lado un fotograma clave (falta una referencia).
+    RequestKeyframe,
     Close,
 }
 
@@ -175,6 +181,12 @@ pub enum RtcEvent {
     /// ICE, DTLS y los canales listos, y la huella comprobada.
     Connected,
     Data(Channel, Vec<u8>),
+    /// Fotograma H.264 recibido (Annex B).
+    Video(Vec<u8>),
+    /// El otro lado pide un fotograma clave.
+    KeyframeRequested,
+    /// Estimación del ancho de banda de salida, en bits por segundo.
+    Bitrate(u64),
     /// Fin de la sesión, con el motivo para el registro y la interfaz.
     Closed(CloseReason),
 }
@@ -223,6 +235,18 @@ impl RtcSession {
     pub fn close(&self) {
         let _ = self.commands.send(RtcCommand::Close);
     }
+
+    pub fn request_keyframe(&self) {
+        let _ = self.commands.send(RtcCommand::RequestKeyframe);
+    }
+
+    /// Para el hilo que codifica: manda fotogramas sin pasar por la interfaz.
+    pub fn video_sink(&self) -> impl Fn(Vec<u8>, u64) + Send + 'static {
+        let tx = self.commands.clone();
+        move |data, t| {
+            let _ = tx.send(RtcCommand::Video(data, t));
+        }
+    }
 }
 
 impl Drop for RtcSession {
@@ -236,6 +260,7 @@ impl Drop for RtcSession {
 struct Net {
     rtc: Rtc,
     sockets: Vec<UdpSocket>,
+    video_mid: Option<Mid>,
 }
 
 impl Net {
@@ -243,7 +268,7 @@ impl Net {
         str0m::crypto::from_feature_flags().install_process_default();
         let mut rtc = Rtc::builder().clear_codecs().enable_h264(true).enable_bwe(Some(Bitrate::kbps(3000))).build(Instant::now());
         let sockets = gather(&mut rtc, use_stun)?;
-        Ok(Self { rtc, sockets })
+        Ok(Self { rtc, sockets, video_mid: None })
     }
 }
 
@@ -373,6 +398,8 @@ fn run(mut net: Net, expected_fp: &str, commands: &Receiver<RtcCommand>, emit: &
                         match e {
                             Event::Connected => {
                                 connected = true;
+                                // Margen para el estimador: de 300 kbps a 8 Mbps.
+                                net.rtc.bwe().set_bitrate(Bitrate::kbps(300), Bitrate::kbps(8000));
                                 let seen = net.rtc.direct_api().remote_dtls_fingerprint().map(|f| f.to_string());
                                 if seen.as_deref() != Some(expected_fp) {
                                     crate::logs::log(format!("Huella DTLS distinta de la firmada: {seen:?}"));
@@ -396,6 +423,15 @@ fn run(mut net: Net, expected_fp: &str, commands: &Receiver<RtcCommand>, emit: &
                                     emit(RtcEvent::Data(ch, d.data));
                                 }
                             }
+                            Event::MediaAdded(m) if m.kind == MediaKind::Video => net.video_mid = Some(m.mid),
+                            Event::MediaData(d) => {
+                                if !d.contiguous {
+                                    request_keyframe(&mut net);
+                                }
+                                emit(RtcEvent::Video(d.data.to_vec()));
+                            }
+                            Event::KeyframeRequest(_) => emit(RtcEvent::KeyframeRequested),
+                            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => emit(RtcEvent::Bitrate(estimate.as_u64())),
                             Event::ChannelClose(id) => {
                                 if channels.get(&Channel::Ctl) == Some(&id) {
                                     return CloseReason::Lost;
@@ -426,6 +462,24 @@ fn run(mut net: Net, expected_fp: &str, commands: &Receiver<RtcCommand>, emit: &
                             }
                         }
                     }
+                    drain!();
+                }
+                Ok(RtcCommand::Video(data, t)) => {
+                    busy = true;
+                    if let Some(mid) = net.video_mid {
+                        if let Some(w) = net.rtc.writer(mid) {
+                            let pt = w.payload_params().find(|p| p.spec().codec == Codec::H264).map(|p| p.pt());
+                            if let Some(pt) = pt {
+                                if let Err(e) = w.write(pt, Instant::now(), MediaTime::from_90khz(t), data) {
+                                    crate::logs::log(format!("Vídeo: {e}"));
+                                }
+                            }
+                        }
+                    }
+                    drain!();
+                }
+                Ok(RtcCommand::RequestKeyframe) => {
+                    request_keyframe(&mut net);
                     drain!();
                 }
                 Ok(RtcCommand::Close) | Err(TryRecvError::Disconnected) => {
@@ -504,6 +558,14 @@ fn drain(net: &mut Net, next_timeout: &mut Instant) -> Result<Vec<Event>> {
                 }
             }
             Output::Event(e) => events.push(e),
+        }
+    }
+}
+
+fn request_keyframe(net: &mut Net) {
+    if let Some(mid) = net.video_mid {
+        if let Some(mut w) = net.rtc.writer(mid) {
+            let _ = w.request_keyframe(None, KeyframeRequestKind::Pli);
         }
     }
 }

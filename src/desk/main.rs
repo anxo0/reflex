@@ -12,6 +12,12 @@
 #[path = "../app_id.rs"]
 mod app_id;
 #[cfg(windows)]
+#[path = "../h264.rs"]
+mod h264;
+#[cfg(windows)]
+#[path = "../mf_h264.rs"]
+mod mf_h264;
+#[cfg(windows)]
 #[path = "../instance.rs"]
 mod instance;
 #[cfg(windows)]
@@ -28,6 +34,10 @@ mod app;
 #[cfg(windows)]
 mod call;
 #[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+mod codec;
+#[cfg(windows)]
 mod config;
 #[cfg(windows)]
 mod dpapi;
@@ -41,6 +51,8 @@ mod rtc;
 mod signal;
 #[cfg(windows)]
 mod store;
+#[cfg(windows)]
+mod stream;
 
 #[cfg(windows)]
 fn main() -> eframe::Result<()> {

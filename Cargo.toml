@@ -64,6 +64,8 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi_Common", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_Com", "Win32_System_SystemInformation",
   # Decodificador H.264 de Windows (Media Foundation) para el vídeo.
   "Win32_Media_MediaFoundation", "Win32_System_Variant",
+  # Reflex Desk: captura de pantalla (GDI de respaldo y puntero).
+  "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3"
 str0m = { version = "0.26", default-features = false, features = ["wincrypto"] }

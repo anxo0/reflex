@@ -78,7 +78,13 @@ pub enum State {
     /// Aceptada: buscando camino entre los dos PC.
     Connecting { remote: Remote, role: Role, session: RtcSession },
     /// Sesión en marcha.
-    Live { remote: Remote, role: Role, session: RtcSession, since: Instant },
+    Live { remote: Remote, role: Role, session: RtcSession, since: Instant, media: Media },
+}
+
+/// La imagen: el ayudado la envía, el que ayuda la ve.
+pub enum Media {
+    Sending(crate::stream::Sender),
+    Viewing(crate::stream::Viewer),
 }
 
 /// Sesión terminada, para el historial.
@@ -180,7 +186,7 @@ impl Call {
                 cx.signal.send(Command::Signal { to: remote.code, kind: SignalKind::Bye, data: None });
                 self.outcome = Some(Outcome::Cancelled);
             }
-            State::Live { remote, role, session, since } => {
+            State::Live { remote, role, session, since, .. } => {
                 session.close();
                 cx.signal.send(Command::Signal { to: remote.code.clone(), kind: SignalKind::Bye, data: None });
                 let seconds = since.elapsed().as_secs();
@@ -295,14 +301,38 @@ impl Call {
         let mut connected = false;
         match &self.state {
             State::Connecting { session, .. } | State::Live { session, .. } => {
+                let media = match &self.state {
+                    State::Live { media, .. } => Some(media),
+                    _ => None,
+                };
                 while let Ok(ev) = session.events.try_recv() {
                     match ev {
                         RtcEvent::Connected => connected = true,
                         RtcEvent::Data(ch, d) => data.push((ch, d)),
+                        RtcEvent::Video(v) => {
+                            if let Some(Media::Viewing(viewer)) = media {
+                                viewer.push(v);
+                            }
+                        }
+                        RtcEvent::KeyframeRequested => {
+                            if let Some(Media::Sending(sender)) = media {
+                                sender.request_keyframe();
+                            }
+                        }
+                        RtcEvent::Bitrate(bps) => {
+                            if let Some(Media::Sending(sender)) = media {
+                                sender.set_estimate(bps);
+                            }
+                        }
                         RtcEvent::Closed(r) => {
                             closed = Some(r);
                             break;
                         }
+                    }
+                }
+                if let Some(Media::Viewing(viewer)) = media {
+                    if viewer.take_keyframe_request() {
+                        session.request_keyframe();
                     }
                 }
             }
@@ -311,7 +341,24 @@ impl Call {
         if connected {
             if let State::Connecting { remote, role, session } = std::mem::replace(&mut self.state, State::Idle) {
                 crate::logs::log(format!("Sesión en marcha con {} ({role:?})", remote.code));
-                self.state = State::Live { remote, role, session, since: Instant::now() };
+                let media = match role {
+                    Role::Helped => {
+                        let monitor = crate::capture::monitors().into_iter().next();
+                        match monitor {
+                            Some(m) => Media::Sending(crate::stream::Sender::start(m, true, session.video_sink())),
+                            None => {
+                                crate::logs::log("Vídeo: no hay monitores");
+                                let w = self.wake.clone();
+                                Media::Viewing(crate::stream::Viewer::start(move || w()))
+                            }
+                        }
+                    }
+                    Role::Helper => {
+                        let w = self.wake.clone();
+                        Media::Viewing(crate::stream::Viewer::start(move || w()))
+                    }
+                };
+                self.state = State::Live { remote, role, session, since: Instant::now(), media };
             }
         }
         if let Some(reason) = closed {
@@ -446,6 +493,20 @@ mod tests {
             b.accept(&Context { identity: &id, signal: &sb, my_name: "Mamá", refuse_all: false, is_known: &never }, Permissions { control: true, clipboard: false });
         }
         wait(&mut a, &mut b, "sesión en marcha", &|a, b| matches!(a.state, State::Live { .. }) && matches!(b.state, State::Live { .. }));
+
+        // Llega imagen al que ayuda (b comparte su pantalla).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline, "no llegó imagen");
+            step(&mut a, &mut b, &ida.lock().unwrap(), &idb.lock().unwrap());
+            if let State::Live { media: Media::Viewing(v), .. } = &a.state {
+                let shown = v.shown.lock().unwrap();
+                if let Some(f) = &shown.frame {
+                    assert!(f.width > 0 && f.pixels.len() == f.width * f.height * 4);
+                    break;
+                }
+            }
+        }
 
         a.send(Channel::Ctl, b"hola".to_vec());
         let deadline = Instant::now() + Duration::from_secs(5);
