@@ -109,6 +109,8 @@ pub struct Settings {
     pub theme: Theme,
     /// «Abrir Reflex Desk al iniciar Windows». Desactivado por defecto.
     pub autostart: bool,
+    /// «Guardar la última imagen de cada pantalla» para las conexiones rápidas.
+    pub save_screens: bool,
 }
 
 impl Default for Settings {
@@ -121,6 +123,7 @@ impl Default for Settings {
             clipboard_default: true,
             theme: Theme::Light,
             autostart: false,
+            save_screens: true,
         }
     }
 }
@@ -227,8 +230,21 @@ impl Store {
         self.save_devices();
     }
 
+    pub fn rename_device(&mut self, code: &str, name: &str) {
+        if let Some(d) = self.device_mut(code) {
+            d.name = name.trim().chars().take(40).collect();
+            self.save_devices();
+        }
+    }
+
+    /// Cuándo fue y cuánto duró la última conexión con ese equipo.
+    pub fn last_session(&self, code: &str) -> Option<&HistoryEntry> {
+        self.history.iter().find(|h| h.code == code)
+    }
+
     pub fn remove_device(&mut self, code: &str) {
         self.devices.retain(|d| d.code != code);
+        let _ = std::fs::remove_file(screen_path(code));
         self.save_devices();
     }
 
@@ -274,6 +290,16 @@ pub fn trust_in(devices: &[Device], code: &str, pubkey: &str) -> crate::call::Tr
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Última imagen guardada de la pantalla de un equipo.
+pub fn screen_path(code: &str) -> PathBuf {
+    crate::paths::data_dir().join("pantallas").join(format!("{code}.png"))
+}
+
+/// Borra todas las imágenes guardadas (al desactivar el ajuste).
+pub fn forget_screens() {
+    let _ = std::fs::remove_dir_all(crate::paths::data_dir().join("pantallas"));
 }
 
 fn file(name: &str) -> PathBuf {

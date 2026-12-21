@@ -1,4 +1,4 @@
-//! Colores y letras de Reflex Desk, tal cual la especificación del diseño
+﻿//! Colores y letras de Reflex Desk, tal cual la especificación del diseño
 //! (`docs/superpowers/specs/2026-12-21-reflex-desk-ui-spec.md`, sección 1). Claro por
 //! defecto; cambiar de tema es cambiar la tabla, las medidas no cambian.
 //!
@@ -11,7 +11,16 @@ use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId}
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
+    /// Fondo de la app («peer» del diseño Conexiones rápidas).
     pub bg: Color32,
+    /// Huecos sobre el fondo: botones secundarios, «Añadir equipo», pistas.
+    pub peer_slot: Color32,
+    /// Texto sobre el fondo.
+    pub on_peer: Color32,
+    /// Escudo «clave de siempre» sobre azul.
+    pub ok_on_brand: Color32,
+    /// Texto del botón principal (claro en el tema claro, azul en el oscuro).
+    pub plug_btn_ink: Color32,
     pub band: Color32,
     pub hover: Color32,
     pub screen: Color32,
@@ -63,10 +72,14 @@ const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color32 {
 pub const LIGHT: Palette = Palette {
     dark: false,
     bg: hex(0xF6F8FC),
+    peer_slot: hex(0xDCE2F0),
+    on_peer: hex(0x001489),
+    plug_btn_ink: hex(0xFFFFFF),
+    ok_on_brand: hex(0x8CF0B5),
     band: hex(0xFFFFFF),
-    hover: hex(0xF1F4FA),
+    hover: hex(0xDCE2F0),
     screen: hex(0xFFFFFF),
-    well: hex(0xEEF1F8),
+    well: hex(0xEEF2FF),
     ink: hex(0x0B0E1A),
     sub: hex(0x4A5170),
     bezel: hex(0x0B0E1A),
@@ -82,40 +95,44 @@ pub const LIGHT: Palette = Palette {
     calling: hex(0x4FA673),
     live: hex(0x1D7A46),
     off: hex(0x8A92AC),
-    danger: hex(0xB3261E),
+    danger: hex(0xB42318),
     on_danger: hex(0xFFFFFF),
     danger_on_brand: hex(0xFFB4AE),
-    warn: hex(0x8A5A00),
+    warn: hex(0x7A5000),
     warn_on_brand: hex(0xFFD58A),
-    track_off: hex(0xC9CFDF),
+    track_off: hex(0xA9B2CC),
     knob_on: hex(0xFFFFFF),
     knob_off: hex(0xFFFFFF),
     screen_off: hex(0x1B2033),
     on_screen_off: hex(0x8A92AC),
     on_screen_off_strong: hex(0xD5DAE8),
     scrim: rgba(11, 14, 26, 0.55),
-    toast_bg: hex(0x0B0E1A),
-    toast_ink: hex(0xF6F8FC),
+    toast_bg: hex(0x001489),
+    toast_ink: hex(0xFFFFFF),
     toast_action: hex(0xA9BFFF),
-    toast_ok: hex(0x6EE7A0),
-    toast_error: hex(0xFF8F86),
-    toast_warn: hex(0xF4C76B),
+    toast_ok: hex(0x8CF0B5),
+    toast_error: hex(0xFFB4AE),
+    toast_warn: hex(0xFFD58A),
     shadow: rgba(11, 14, 26, 0.16),
 };
 
 pub const DARK: Palette = Palette {
     dark: true,
-    bg: hex(0x0B0E1A),
-    band: hex(0x11152A),
-    hover: hex(0x1A2038),
+    bg: hex(0x0C101F),
+    peer_slot: hex(0x1E274A),
+    on_peer: hex(0xA9BFFF),
+    plug_btn_ink: hex(0x0B0E1A),
+    ok_on_brand: hex(0x8CF0B5),
+    band: hex(0x151A2E),
+    hover: hex(0x1E274A),
     screen: hex(0x151A2E),
-    well: hex(0x1C2240),
+    well: hex(0x1E274A),
     ink: hex(0xEEF2FF),
     sub: hex(0xA3ABC8),
     bezel: hex(0x262D47),
     focus: hex(0x7088FF),
-    brand: hex(0x8FA3FF),
-    brand_screen: hex(0x0F1F9E),
+    brand: hex(0xA9BFFF),
+    brand_screen: hex(0x2447E0),
     on_brand: hex(0xFFFFFF),
     on_brand_soft: hex(0xDCE4FF),
     on_brand_ghost: rgba(255, 255, 255, 0.14),
@@ -125,20 +142,20 @@ pub const DARK: Palette = Palette {
     calling: hex(0x4FA673),
     live: hex(0x6EE7A0),
     off: hex(0x5A6386),
-    danger: hex(0xFF8F86),
+    danger: hex(0xFF8A80),
     on_danger: hex(0x2A0605),
     danger_on_brand: hex(0xFFB4AE),
     warn: hex(0xF4C76B),
     warn_on_brand: hex(0xFFD58A),
-    track_off: hex(0x353C5C),
+    track_off: hex(0x3A477A),
     knob_on: hex(0x0B0E1A),
-    knob_off: hex(0xA3ABC8),
+    knob_off: hex(0x0B0E1A),
     screen_off: hex(0x05060C),
     on_screen_off: hex(0x7F89AB),
     on_screen_off_strong: hex(0xA3ABC8),
     scrim: rgba(0, 0, 0, 0.62),
-    toast_bg: hex(0xEEF2FF),
-    toast_ink: hex(0x0B0E1A),
+    toast_bg: hex(0xDCE4FF),
+    toast_ink: hex(0x001489),
     toast_action: hex(0x001489),
     toast_ok: hex(0x1D7A46),
     toast_error: hex(0xB3261E),
@@ -241,7 +258,7 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
         v.panel_fill = p.bg;
         v.window_fill = p.band;
         v.extreme_bg_color = p.well;
-        v.override_text_color = Some(p.ink);
+        v.override_text_color = Some(p.on_peer);
         v.selection.bg_fill = p.focus.gamma_multiply(0.45);
         v.selection.stroke.color = p.ink;
         v.hyperlink_color = p.brand;

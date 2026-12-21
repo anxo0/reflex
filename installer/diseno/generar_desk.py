@@ -18,14 +18,14 @@ raiz = aqui.parent.parent
 salida = aqui / 'construido-desk'
 salida.mkdir(exist_ok=True)
 
-icono = (raiz / 'docs' / 'marca' / 'logos' / 'reflex-icono.svg').read_text(encoding='utf-8')
+icono = (raiz / 'assets' / 'desk-icon.svg').read_text(encoding='utf-8')
 icono = re.sub(r'<\?xml[^>]*>', '', icono)
 icono = re.sub(r'<!--.*?-->', '', icono, flags=re.S)
 icono = re.sub(r'<svg ', '<svg class="icono" aria-hidden="true" ', icono, count=1)
 
 TEXTOS = {
     'es': {
-        'bienvenida_h1': 'Ayuda a distancia.',
+        'bienvenida_h1': 'Tu PC, desde otro.',
         'bienvenida_sub': 'Ve y controla otro PC con Windows, o deja que alguien de confianza vea el tuyo. Libre y sin límite.',
         'carpeta': 'Se instala en',
         'cambiar': 'Cambiar',
@@ -38,7 +38,7 @@ TEXTOS = {
         'instalando_h1': 'Instalando Reflex Desk',
         'instalando_sub': 'Tarda menos de un minuto.',
         'listo_h1': 'Reflex Desk está listo.',
-        'listo_sub': 'Lo tienes en el menú Inicio. Dale tu código a quien te vaya a ayudar, o escribe el suyo para ayudarle tú.',
+        'listo_sub': 'Lo tienes en el menú Inicio. Dale tu código a quien vaya a conectarse, o escribe el suyo para entrar en su PC.',
         'abrir': 'Abrir Reflex Desk',
         'terminar': 'Terminar',
         'existente_h1': 'Ya tienes Reflex Desk.',
@@ -59,7 +59,7 @@ TEXTOS = {
         'desinstalado_sub': 'Gracias por usarlo. Puedes volver a instalarlo cuando quieras.',
     },
     'en': {
-        'bienvenida_h1': 'Help, from anywhere.',
+        'bienvenida_h1': 'Your PC, from another.',
         'bienvenida_sub': 'See and control another Windows PC, or let someone you trust see yours. Free and with no time limit.',
         'carpeta': 'Installs to',
         'cambiar': 'Change',
@@ -72,7 +72,7 @@ TEXTOS = {
         'instalando_h1': 'Installing Reflex Desk',
         'instalando_sub': 'It takes under a minute.',
         'listo_h1': 'Reflex Desk is ready.',
-        'listo_sub': 'You will find it in the Start menu. Give your code to whoever is helping you, or type theirs to help them.',
+        'listo_sub': 'You will find it in the Start menu. Give your code to whoever will connect, or type theirs to reach their PC.',
         'abrir': 'Open Reflex Desk',
         'terminar': 'Finish',
         'existente_h1': 'You have Reflex Desk.',

@@ -2,6 +2,7 @@
 //! (ReflexMirror.exe) y Reflex Desk (ReflexDesk.exe) llevan cada una los suyos.
 fn main() {
     println!("cargo:rerun-if-changed=assets/reflex.ico");
+    println!("cargo:rerun-if-changed=assets/desk.ico");
     println!("cargo:rerun-if-changed=assets/desk.manifest");
     #[cfg(windows)]
     {
@@ -16,8 +17,8 @@ fn main() {
         }
 
         let mut desk = winresource::WindowsResource::new();
-        // Pendiente: icono propio de Reflex Desk cuando esté diseñado.
-        desk.set_icon("assets/reflex.ico");
+        // El icono de Reflex girado (`assets/desk-icon.svg`).
+        desk.set_icon("assets/desk.ico");
         desk.set("ProductName", "Reflex Desk");
         desk.set("FileDescription", "Reflex Desk: escritorio remoto libre y sin límite de tiempo");
         desk.set("CompanyName", "Reflex Project");

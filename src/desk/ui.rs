@@ -1,4 +1,4 @@
-//! Componentes del diseño de Reflex Desk (especificación, sección 2), pintados a mano
+﻿//! Componentes del diseño de Reflex Desk (especificación, sección 2), pintados a mano
 //! con el `Painter` de egui. Cada uno recibe la paleta del tema.
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
@@ -37,6 +37,8 @@ pub enum Icon {
     Copy,
     Plus,
     Trash,
+    Pencil,
+    Monitor,
 }
 
 fn arc(c: Pos2, r: f32, from_deg: f32, to_deg: f32, steps: usize) -> Vec<Pos2> {
@@ -189,16 +191,31 @@ pub fn icon(painter: &egui::Painter, ic: Icon, rect: Rect, color: Color32) {
             line(vec![p(19.0, 6.0), p(18.0, 20.0), p(17.0, 21.0), p(7.0, 21.0), p(6.0, 20.0), p(5.0, 6.0)]);
             line(vec![p(8.0, 6.0), p(8.0, 4.0), p(9.0, 3.0), p(15.0, 3.0), p(16.0, 4.0), p(16.0, 6.0)]);
         }
+        Icon::Pencil => {
+            closed(vec![p(16.0, 3.5), p(20.5, 8.0), p(8.0, 20.5), p(3.5, 20.5), p(3.5, 16.0)]);
+            line(vec![p(13.5, 6.0), p(18.0, 10.5)]);
+        }
+        Icon::Monitor => {
+            painter.rect_stroke(Rect::from_min_max(p(3.0, 4.0), p(21.0, 16.0)), 2.0 * s, st, StrokeKind::Middle);
+            line(vec![p(12.0, 16.0), p(12.0, 20.0)]);
+            line(vec![p(8.0, 20.0), p(16.0, 20.0)]);
+        }
     }
 }
 
-/// Logo de Reflex Desk (cuadrado azul con una pantalla y su reflejo).
+/// Logo de Reflex Desk (`assets/desk-icon.svg`): una pantalla con un cursor.
 pub fn logo(painter: &egui::Painter, rect: Rect) {
-    let s = rect.width() / 24.0;
+    let s = rect.width() / 160.0;
     let p = |x: f32, y: f32| pos2(rect.left() + x * s, rect.top() + y * s);
-    painter.rect_filled(Rect::from_min_max(p(1.0, 1.0), p(23.0, 23.0)), 5.0 * s, Color32::from_rgb(0x00, 0x14, 0x89));
-    painter.rect_stroke(Rect::from_min_max(p(5.5, 6.0), p(18.5, 14.5)), 1.2 * s, Stroke::new(1.8 * s, Color32::WHITE), StrokeKind::Middle);
-    painter.line_segment([p(9.0, 18.0), p(15.0, 18.0)], Stroke::new(1.8 * s, Color32::from_rgb(0xA9, 0xBF, 0xFF)));
+    let (blue, ice) = (Color32::from_rgb(0x00, 0x14, 0x89), Color32::from_rgb(0xA9, 0xBF, 0xFF));
+    painter.rect_filled(Rect::from_min_max(p(0.0, 0.0), p(160.0, 160.0)), 36.0 * s, blue);
+    painter.rect_filled(Rect::from_min_max(p(24.0, 34.0), p(136.0, 110.0)), 14.0 * s, ice);
+    painter.rect_filled(Rect::from_min_max(p(72.0, 108.0), p(88.0, 122.0)), 0.0, ice);
+    painter.rect_filled(Rect::from_min_max(p(54.0, 120.0), p(106.0, 130.0)), 5.0 * s, ice);
+    let arrow = [p(66.0, 48.0), p(66.0, 96.0), p(77.0, 85.0), p(86.0, 103.0), p(95.0, 99.0), p(86.0, 81.0), p(101.0, 81.0)];
+    // La flecha no es convexa: se pinta en dos piezas convexas.
+    painter.add(egui::Shape::convex_polygon(vec![arrow[0], arrow[1], arrow[2], arrow[5], arrow[6]], Color32::WHITE, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(vec![arrow[2], arrow[3], arrow[4], arrow[5]], Color32::WHITE, Stroke::NONE));
 }
 
 /// Anillo que gira (18 px, trazo 2,5, una vuelta cada 0,9 s).
@@ -290,15 +307,15 @@ impl<'a> Button<'a> {
         match self.variant {
             Variant::OnBrand => (p.on_brand, p.brand_screen),
             Variant::Ghost => (p.on_brand_ghost, p.on_brand),
-            Variant::Primary => (p.brand_screen, p.on_brand),
-            Variant::Quiet => (p.well, p.ink),
+            Variant::Primary => (p.on_peer, p.plug_btn_ink),
+            Variant::Quiet => (p.peer_slot, p.on_peer),
             Variant::Danger => (p.danger, p.on_danger),
         }
     }
 
     fn font(&self) -> FontId {
         let size = if self.variant == Variant::Primary || self.width.is_some() { 15.0 } else { 14.0 };
-        let w = if matches!(self.variant, Variant::Ghost | Variant::Quiet) { Weight::Medium } else { Weight::Semibold };
+        let w = Weight::Semibold;
         font(size, w)
     }
 
@@ -331,9 +348,9 @@ impl<'a> Button<'a> {
             fg = fg.gamma_multiply(0.45);
         } else if resp.hovered() {
             bg = match self.variant {
-                Variant::Primary => Color32::from_rgb(0x24, 0x47, 0xE0),
+                Variant::Primary => p.on_peer.lerp_to_gamma(p.bg, 0.14),
                 Variant::Ghost => p.on_brand.gamma_multiply(0.22),
-                Variant::Quiet => p.hover.lerp_to_gamma(p.track_off, 0.35),
+                Variant::Quiet => p.peer_slot.lerp_to_gamma(p.on_peer, 0.1),
                 _ => bg.gamma_multiply(0.92),
             };
         }
@@ -400,7 +417,7 @@ pub fn link(ui: &mut Ui, p: &Palette, text: &str, trailing: Option<Icon>) -> Res
 
 /// Interruptor de 36 x 21. `on_brand`: sobre la pantalla azul (Permiso).
 pub fn switch(ui: &mut Ui, p: &Palette, on: &mut bool, on_brand: bool, enabled: bool) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(36.0, 21.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -419,22 +436,22 @@ fn paint_switch(ui: &Ui, p: &Palette, rect: Rect, on: bool, on_brand: bool, enab
         track = track.gamma_multiply(0.45);
         knob = knob.gamma_multiply(0.45);
     }
-    ui.painter().rect_filled(rect, CornerRadius::same(11), track);
-    let x = rect.left() + 3.0 + 14.0 * t + 8.0;
-    ui.painter().circle_filled(pos2(x, rect.center().y), 8.0, knob);
-    focus_ring(ui, p, resp, rect, 11.0);
+    ui.painter().rect_filled(rect, CornerRadius::same(12), track);
+    let x = rect.left() + 3.0 + 16.0 * t + 9.0;
+    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, knob);
+    focus_ring(ui, p, resp, rect, 12.0);
 }
 
 /// Fila «Permiso» (sobre azul) o «Interruptor» con texto: toda la fila se pulsa.
 pub fn switch_row(ui: &mut Ui, p: &Palette, on: &mut bool, text: &str, on_brand: bool, width: f32) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
-    let sw = Rect::from_min_size(pos2(rect.left(), rect.center().y - 10.5), vec2(36.0, 21.0));
+    let sw = Rect::from_min_size(pos2(rect.left(), rect.center().y - 12.0), vec2(40.0, 24.0));
     paint_switch(ui, p, sw, *on, on_brand, true, &resp);
-    let color = if on_brand { p.on_brand } else { p.ink };
+    let color = if on_brand { p.on_brand } else { p.on_peer };
     ui.painter().text(pos2(sw.right() + 12.0, rect.center().y), Align2::LEFT_CENTER, text, font(15.0, Weight::Medium), color);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -454,7 +471,7 @@ pub fn radio(ui: &mut Ui, p: &Palette, selected: bool, title: &str, note: &str, 
         ui.painter().circle_filled(c, 5.0, p.brand);
     }
     focus_ring(ui, p, &resp, Rect::from_center_size(c, vec2(20.0, 20.0)), 10.0);
-    ui.painter().text(pos2(rect.left() + 32.0, rect.top() + 6.0), Align2::LEFT_TOP, title, font(15.0, Weight::Medium), p.ink);
+    ui.painter().text(pos2(rect.left() + 32.0, rect.top() + 6.0), Align2::LEFT_TOP, title, font(15.0, Weight::Semibold), p.on_peer);
     ui.painter().galley(pos2(rect.left() + 32.0, rect.top() + 6.0 + 24.0), note_g, p.sub);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -469,18 +486,21 @@ pub fn segmented(ui: &mut Ui, p: &Palette, selected: usize, items: &[&str], heig
     let widths: Vec<f32> = items.iter().map(|t| text_size(ui, t, &fs).x + 28.0).collect();
     let total = widths.iter().sum::<f32>() + 2.0 * (items.len() as f32 - 1.0) + 8.0;
     let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(12), p.well);
+    let r_out = (height / 2.0) as u8;
+    let r_in = ((height - 8.0) / 2.0) as u8;
+    ui.painter().rect_filled(rect, CornerRadius::same(r_out), p.peer_slot);
     let mut x = rect.left() + 4.0;
     let mut out = None;
     for (i, (t, w)) in items.iter().zip(&widths).enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(*w, height - 8.0));
         let resp = ui.interact(r, ui.scope_id().with(("segmento", rect.left() as i32, i)), Sense::click());
         if i == selected {
-            ui.painter().rect_filled(r.translate(vec2(0.0, 1.0)), CornerRadius::same(9), p.shadow.gamma_multiply(0.6));
-            ui.painter().rect_filled(r, CornerRadius::same(9), p.band);
+            ui.painter().rect_filled(r, CornerRadius::same(r_in), p.on_peer);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(r_in), p.on_peer.gamma_multiply(0.08));
         }
-        focus_ring(ui, p, &resp, r, 9.0);
-        let color = if i == selected || resp.hovered() { p.ink } else { p.sub };
+        focus_ring(ui, p, &resp, r, r_in as f32);
+        let color = if i == selected { p.plug_btn_ink } else { p.on_peer };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, *t, if i == selected { fs.clone() } else { f.clone() }, color);
         if resp.clicked() && i != selected {
             out = Some(i);
@@ -496,10 +516,30 @@ pub fn segmented(ui: &mut Ui, p: &Palette, selected: usize, items: &[&str], heig
 // ---------------------------------------------------------------------------
 // Campos.
 
+/// Agrupa un código de tres en tres («123 456 789», como mucho nueve cifras) y deja el
+/// cursor al final: si no, al meter el espacio la cifra siguiente se cuela antes.
+pub fn group_code(ctx: &egui::Context, resp: &Response, text: &mut String) {
+    let digits: String = text.chars().filter(|c| c.is_ascii_digit()).take(9).collect();
+    let grouped = digits.as_bytes().chunks(3).map(|c| std::str::from_utf8(c).unwrap_or("")).collect::<Vec<_>>().join(" ");
+    if grouped != *text {
+        *text = grouped;
+        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, resp.id) {
+            let end = egui::text::CCursor::new(text.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ctx, resp.id);
+        }
+    }
+}
+
 /// Caja de texto con el fondo `well`, sin borde y anillo al enfocar.
 pub fn field(ui: &mut Ui, p: &Palette, text: &mut String, size: Vec2, f: FontId, hint: &str, enabled: bool, error: bool, radius: f32) -> Response {
+    field_fill(ui, p, text, size, f, hint, enabled, error, radius, p.well)
+}
+
+/// Igual que [`field`] con otro fondo (el campo grande del Inicio va en `band`).
+pub fn field_fill(ui: &mut Ui, p: &Palette, text: &mut String, size: Vec2, f: FontId, hint: &str, enabled: bool, error: bool, radius: f32, base: Color32) -> Response {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let mut fill = p.well;
+    let mut fill = base;
     if !enabled {
         fill = fill.gamma_multiply(0.5);
     }
@@ -508,7 +548,7 @@ pub fn field(ui: &mut Ui, p: &Palette, text: &mut String, size: Vec2, f: FontId,
     // Color opaco a medio camino entre el fondo del campo y la tinta: el ejemplo no debe
     // parecer un código ya escrito.
     let mix = |a: Color32, b: Color32, t: f32| Color32::from_rgb((a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8, (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8, (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8);
-    let hint_color = if f.size > 30.0 { mix(p.well, p.ink, 0.22) } else { mix(p.well, p.sub, 0.85) };
+    let hint_color = if f.size > 30.0 { mix(base, p.ink, 0.3) } else { mix(base, p.sub, 0.85) };
     let edit = egui::TextEdit::singleline(text)
         .font(f.clone())
         .text_color(if enabled { p.ink } else { p.ink.gamma_multiply(0.5) })
@@ -674,8 +714,8 @@ pub fn toast(ui: &mut Ui, p: &Palette, center_x: f32, top: f32, kind: ToastKind,
     let h = (galley.size().y + 24.0).max(45.0);
     let rect = Rect::from_min_size(pos2(center_x - w / 2.0, top), vec2(w, h));
     let painter = ui.painter();
-    painter.add(egui::epaint::Shadow { offset: [0, 14], blur: 36, spread: 0, color: p.shadow }.as_shape(rect, CornerRadius::same(14)));
-    painter.rect_filled(rect, CornerRadius::same(14), p.toast_bg);
+    painter.add(egui::epaint::Shadow { offset: [0, 14], blur: 36, spread: 0, color: p.shadow }.as_shape(rect, CornerRadius::same(20)));
+    painter.rect_filled(rect, CornerRadius::same(20), p.toast_bg);
     let icolor = match kind {
         ToastKind::Normal => p.toast_action,
         ToastKind::Ok => p.toast_ok,
@@ -726,7 +766,7 @@ pub fn window_buttons(ui: &mut Ui, p: &Palette, right: f32, top: f32) -> Option<
     for (i, (ic, action)) in items.into_iter().enumerate() {
         let r = Rect::from_min_size(pos2(right - 46.0 * (3 - i) as f32, top), vec2(46.0, 44.0));
         let resp = ui.interact(r, ui.scope_id().with(("ventana", i)), Sense::click());
-        let (bg, fg) = if resp.hovered() && action == WindowAction::Close { (Color32::from_rgb(0xC4, 0x2B, 0x1C), Color32::WHITE) } else if resp.hovered() { (p.hover, p.sub) } else { (Color32::TRANSPARENT, p.sub) };
+        let (bg, fg) = if resp.hovered() && action == WindowAction::Close { (Color32::from_rgb(0xC4, 0x2B, 0x1C), Color32::WHITE) } else if resp.hovered() { (p.peer_slot, p.on_peer) } else { (Color32::TRANSPARENT, p.on_peer) };
         ui.painter().rect_filled(r, 0.0, bg);
         icon(ui.painter(), ic, Rect::from_center_size(r.center(), vec2(13.0, 13.0)), fg);
         if resp.clicked() {

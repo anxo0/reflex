@@ -28,6 +28,8 @@ pub enum Command {
     Signal { to: String, kind: SignalKind, data: Option<serde_json::Value> },
     /// «Código nuevo»: suelta el actual y se registra con otro.
     NewCode,
+    /// «Reintentar ahora» sin conexión: deja de esperar y prueba ya.
+    RetryNow,
     Shutdown,
 }
 
@@ -130,6 +132,7 @@ fn wait_or_shutdown(commands: &Receiver<Command>, wait: Duration) -> bool {
         }
         match commands.recv_timeout(left) {
             Ok(Command::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return true,
+            Ok(Command::RetryNow) => return false,
             Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
@@ -205,6 +208,7 @@ fn session(identity: &Arc<Mutex<Identity>>, commands: &Receiver<Command>, emit: 
                         return Exit::Failed(e);
                     }
                 }
+                Ok(Command::RetryNow) => {}
                 Err(TryRecvError::Empty) => break,
             }
         }

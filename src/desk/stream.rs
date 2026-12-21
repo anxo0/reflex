@@ -73,6 +73,8 @@ fn send_loop(monitor: Monitor, prefer_dxgi: bool, stop: &AtomicBool, keyframe: &
     let mut frames = 0u32;
     let mut bytes = 0usize;
     let mut stats_at = Instant::now();
+    let mut encode_time = Duration::ZERO;
+    let mut tried = 0u32;
     while !stop.load(Ordering::Relaxed) {
         let Some(frame) = cap.next(Duration::from_millis(16)) else { continue };
         // Tasa objetivo: el 85 % de lo estimado, dentro de unos márgenes.
@@ -110,7 +112,11 @@ fn send_loop(monitor: Monitor, prefer_dxgi: bool, stop: &AtomicBool, keyframe: &
         if keyframe.swap(false, Ordering::Relaxed) {
             e.force_keyframe();
         }
-        match e.encode(frame) {
+        tried += 1;
+        let t0 = Instant::now();
+        let encoded = e.encode(frame);
+        encode_time += t0.elapsed();
+        match encoded {
             Ok(bits) if !bits.is_empty() => {
                 frames += 1;
                 bytes += bits.len();
@@ -123,9 +129,12 @@ fn send_loop(monitor: Monitor, prefer_dxgi: bool, stop: &AtomicBool, keyframe: &
         last_frame = Instant::now();
         if stats_at.elapsed() > Duration::from_secs(10) {
             let secs = stats_at.elapsed().as_secs_f32();
-            crate::logs::log(format!("Vídeo: {:.0} fps, {} kbps", frames as f32 / secs, (bytes as f32 * 8.0 / secs / 1000.0) as u32));
+            let per = encode_time.as_secs_f32() * 1000.0 / tried.max(1) as f32;
+            crate::logs::log(format!("Vídeo enviado: {:.0} fps, {} kbps, {per:.0} ms por imagen al codificar", frames as f32 / secs, (bytes as f32 * 8.0 / secs / 1000.0) as u32));
             frames = 0;
             bytes = 0;
+            tried = 0;
+            encode_time = Duration::ZERO;
             stats_at = Instant::now();
         }
     }
@@ -177,9 +186,21 @@ fn decode_loop(rx: Receiver<Vec<u8>>, shown: &Mutex<Shown>, need_keyframe: &Atom
     };
     let mut spare = Rgba { width: 0, height: 0, pixels: Vec::new() };
     let mut last_request = Instant::now() - Duration::from_secs(1);
+    let (mut frames, mut bytes, mut decode_time, mut stats_at) = (0u32, 0usize, Duration::ZERO, Instant::now());
     while let Ok(data) = rx.recv() {
-        match dec.decode(&data, &mut spare) {
+        bytes += data.len();
+        let t0 = Instant::now();
+        let result = dec.decode(&data, &mut spare);
+        decode_time += t0.elapsed();
+        if stats_at.elapsed() > Duration::from_secs(10) {
+            let secs = stats_at.elapsed().as_secs_f32();
+            let per = decode_time.as_secs_f32() * 1000.0 / frames.max(1) as f32;
+            crate::logs::log(format!("Vídeo recibido: {:.0} fps, {} kbps, {per:.0} ms por imagen al decodificar", frames as f32 / secs, (bytes as f32 * 8.0 / secs / 1000.0) as u32));
+            (frames, bytes, decode_time, stats_at) = (0, 0, Duration::ZERO, Instant::now());
+        }
+        match result {
             Ok(true) => {
+                frames += 1;
                 // Se cambia la imagen hecha por la que tenía la interfaz: así no se
                 // reserva memoria en cada fotograma.
                 let mut s = shown.lock().unwrap();

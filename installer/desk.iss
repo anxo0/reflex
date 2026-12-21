@@ -1,4 +1,4 @@
-; Compile with: ISCC /DVersion=0.1.0 /DOrigen=<folder with ReflexDesk.exe, LICENSE, README.md and THIRD_PARTY.md> /O<output folder> installer\desk.iss
+﻿; Compile with: ISCC /DVersion=0.1.0 /DOrigen=<folder with ReflexDesk.exe, LICENSE, README.md and THIRD_PARTY.md> /O<output folder> installer\desk.iss
 ; Draw the screens first when the version or the design changes: installer\construir.ps1 -Version 0.1.0 -App Desk
 ;
 ; Reflex Desk's installer, built like reflex.iss: the wizard is replaced by one frameless window in
@@ -47,7 +47,7 @@ DisableReadyPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputBaseFilename=ReflexDesk-{#Version}-setup
-SetupIconFile=..\assets\reflex.ico
+SetupIconFile=..\assets\desk.ico
 UninstallDisplayIcon={app}\ReflexDesk.exe
 UninstallDisplayName=Reflex Desk
 Compression=lzma2/max

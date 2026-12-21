@@ -30,7 +30,7 @@ mod logs;
 mod paths;
 #[cfg(windows)]
 #[path = "../update.rs"]
-#[allow(dead_code)] // compartido con Reflex; la interfaz de Desk aún no lo usa (ver update.rs)
+#[allow(dead_code)] // compartido con Reflex
 mod update;
 
 #[cfg(windows)]
@@ -86,7 +86,7 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1320.0, 920.0])
             .with_min_inner_size([480.0, 600.0])
             .with_decorations(false)
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-256.png")).expect("icono válido")),
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/desk-icon-256.png")).expect("icono válido")),
         renderer: eframe::Renderer::Glow,
         centered: true,
         ..Default::default()

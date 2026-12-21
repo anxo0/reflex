@@ -6,6 +6,8 @@
 //!   se cierra; el instalador lo vuelve a abrir al terminar.
 //! - Portable: descarga el zip, comprueba su SHA-256 y cambia el ejecutable por el
 //!   nuevo (Windows deja renombrar un ejecutable en uso), y se reabre.
+//! - Exe suelto (ni instalado ni portable con zip): descarga `{prefijo}-{v}-win-x64.exe`,
+//!   comprueba su SHA-256, lo pone en lugar del actual y lo abre.
 //! - Linux y macOS: abre la página de la versión para descargarla.
 //!
 //! Lo comparten Reflex y Reflex Desk, que se publican en la misma release con la misma
@@ -84,6 +86,12 @@ impl Release {
     /// Se puede actualizar desde la app (si no, solo abrir la página).
     pub fn can_install(&self) -> bool {
         self.asset.is_some()
+    }
+
+    /// Se actualiza sin pedir nada (sin instalador ni permiso de administrador).
+    #[allow(dead_code)] // solo lo usa Reflex Desk
+    pub fn installs_silently(&self) -> bool {
+        self.asset.as_ref().is_some_and(|a| !a.name.ends_with("-setup.exe"))
     }
 }
 
@@ -204,6 +212,8 @@ fn check() -> Result<Option<Release>> {
 enum Install {
     WindowsSetup,
     WindowsPortable,
+    /// El ejecutable solo, abierto desde cualquier carpeta.
+    WindowsExe,
     Other,
 }
 
@@ -213,10 +223,17 @@ impl Install {
             Install::Other
         } else if crate::paths::is_portable() {
             Install::WindowsPortable
-        } else {
+        } else if installed_with_setup() {
             Install::WindowsSetup
+        } else {
+            Install::WindowsExe
         }
     }
+}
+
+/// Inno Setup deja su desinstalador junto al ejecutable.
+fn installed_with_setup() -> bool {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").is_file())).unwrap_or(false)
 }
 
 /// `prefix` es el de los archivos de la app en la release (`Reflex`, `ReflexDesk`).
@@ -231,6 +248,7 @@ fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str) -
     let wanted = match install {
         Install::WindowsSetup => Some(format!("{prefix}-{version}-setup.exe")),
         Install::WindowsPortable => Some(format!("{prefix}-{version}-portable-win-x64.zip")),
+        Install::WindowsExe => Some(format!("{prefix}-{version}-win-x64.exe")),
         Install::Other => None,
     };
     let asset = wanted.and_then(|name| {
@@ -306,8 +324,13 @@ fn verify(data: &[u8], asset: &Asset) -> Result<()> {
 
 /// Pone en marcha la versión nueva. Después hay que cerrar la app.
 fn apply(asset: &Asset, file: &Path) -> Result<()> {
-    if asset.name.ends_with(".exe") {
+    if asset.name.ends_with("-setup.exe") {
         run_installer(file)
+    } else if asset.name.ends_with(".exe") {
+        let exe = std::env::current_exe()?;
+        let new = exe.with_file_name(format!("{}.nuevo", exe.file_name().context("nombre del ejecutable")?.to_string_lossy()));
+        std::fs::copy(file, &new).context("no se pudo copiar el ejecutable nuevo junto al actual")?;
+        swap_and_restart(&exe, &new)
     } else {
         replace_portable(file)
     }
@@ -359,14 +382,21 @@ fn replace_portable(zip_path: &Path) -> Result<()> {
             let _ = std::io::copy(&mut f, &mut out);
         }
     }
+    swap_and_restart(&exe, &new)
+}
+
+/// Aparta el ejecutable en uso (Windows deja renombrarlo), pone el nuevo en su sitio y lo abre.
+fn swap_and_restart(exe: &Path, new: &Path) -> Result<()> {
+    let dir = exe.parent().context("carpeta del ejecutable")?;
+    let name = exe.file_name().context("nombre del ejecutable")?.to_string_lossy().to_string();
     let old = dir.join(format!("{name}.anterior"));
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).context("no se pudo apartar el ejecutable actual")?;
-    if let Err(e) = std::fs::rename(&new, &exe) {
-        let _ = std::fs::rename(&old, &exe);
+    std::fs::rename(exe, &old).context("no se pudo apartar el ejecutable actual")?;
+    if let Err(e) = std::fs::rename(new, exe) {
+        let _ = std::fs::rename(&old, exe);
         return Err(e).context("no se pudo poner el ejecutable nuevo");
     }
-    std::process::Command::new(&exe).arg(crate::instance::AFTER_UPDATE).current_dir(dir).spawn().context("no se pudo abrir la versión nueva")?;
+    std::process::Command::new(exe).arg(crate::instance::AFTER_UPDATE).current_dir(dir).spawn().context("no se pudo abrir la versión nueva")?;
     Ok(())
 }
 
@@ -403,6 +433,7 @@ mod tests {
                 asset(&format!("Reflex-{v}-portable-win-x64.zip")),
                 asset(&format!("ReflexDesk-{v}-setup.exe")),
                 asset(&format!("ReflexDesk-{v}-portable-win-x64.zip")),
+                asset(&format!("ReflexDesk-{v}-win-x64.exe")),
             ],
         }
     }
@@ -436,6 +467,13 @@ mod tests {
         assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-setup.exe");
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, crate::app_id::DESK.asset_prefix).unwrap();
         assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-portable-win-x64.zip");
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsExe, crate::app_id::DESK.asset_prefix).unwrap();
+        assert!(r.installs_silently());
+        assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-win-x64.exe");
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, crate::app_id::DESK.asset_prefix).unwrap();
+        assert!(!r.installs_silently());
+        // Reflex no publica exe suelto: solo la página.
+        assert!(!newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsExe, "Reflex").unwrap().can_install());
         // Y Reflex sigue con los suyos aunque la release traiga los de Desk.
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, crate::app_id::REFLEX.asset_prefix).unwrap();
         assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-setup.exe");

@@ -14,8 +14,9 @@ use openh264::formats::{BgraSliceU8, YUVBuffer};
 use crate::capture::Frame;
 use crate::h264::H264Decoder;
 
-/// Ancho máximo que se envía. Por encima (4K) se reduce a la mitad.
-pub const MAX_WIDTH: usize = 2560;
+/// Ancho máximo que se envía. Por encima (2K, 4K) se reduce a la mitad: con OpenH264
+/// por software, codificar pantallas más grandes no llega a 30 fps.
+pub const MAX_WIDTH: usize = 1920;
 
 pub struct Encoder {
     enc: openh264::encoder::Encoder,
@@ -35,7 +36,9 @@ impl Encoder {
             .max_frame_rate(FrameRate::from_hz(fps))
             .usage_type(UsageType::ScreenContentRealTime)
             .rate_control_mode(RateControlMode::Bitrate)
-            .skip_frames(true);
+            .skip_frames(true)
+            // Varios hilos: con uno solo, una pantalla grande no llega a 30 fps.
+            .num_threads(std::thread::available_parallelism().map(|n| n.get().min(4) as u16).unwrap_or(2));
         let enc = openh264::encoder::Encoder::with_api_config(OpenH264API::from_source(), config).map_err(|e| anyhow!("OpenH264: {e}"))?;
         Ok(Self { enc, yuv: YUVBuffer::new(width, height), width, height, bitrate, fps, scaled: Vec::new() })
     }

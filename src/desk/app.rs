@@ -15,8 +15,8 @@ use crate::call::{Call, Context, Outcome, Permissions, Role, State, Trust};
 use crate::identity::{Identity, format_code, parse_code};
 use crate::signal::{Command, Event, SignalClient};
 use crate::store::{Direction, HistoryEntry, Store};
-use crate::theme::{self, Palette, Person, Weight, font};
-use crate::ui::{self, Button, Icon, LineKind, Run, ToastKind, Variant};
+use crate::theme::{self, Palette, Weight, font};
+use crate::ui::{self, Button, Icon, Run, ToastKind, Variant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Link {
@@ -63,6 +63,7 @@ pub struct DeskApp {
     /// Formulario «Añadir» de tus equipos.
     adding: Option<(String, String)>,
     notices: Vec<Notice>,
+    updater: crate::update::Updater,
     remote_tex: Option<(egui::TextureHandle, u64)>,
     presence_at: Option<Instant>,
     remote_input: RemoteInput,
@@ -74,13 +75,25 @@ pub struct DeskApp {
     fullscreen: bool,
     /// Último aviso de ventana de administrador sin cerrar (sesión).
     session_warning: Option<String>,
-    /// Altos medidos en el fotograma anterior de la columna azul y de la tarjeta
-    /// «Conectar a otro PC», para centrarlas en el bloque azul.
-    left_h: f32,
-    card_h: f32,
-    /// Tamaño máximo del código y del campo de código según el ancho.
-    code_max: f32,
-    field_max: f32,
+    /// Última imagen de la pantalla de cada equipo (`None`: no hay).
+    thumbs: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// Menú de los tres puntos abierto: equipo, posición y fotograma en que se abrió.
+    /// Menú de los tres puntos abierto: equipo, los tres puntos de los que sale y cuándo se abrió.
+    menu: Option<(String, Rect, u64)>,
+    /// Cambiando el nombre de un equipo (código y texto).
+    renaming: Option<(String, String)>,
+    rename_focus: bool,
+    /// Cuándo se guardó la última imagen de la pantalla que se ve.
+    shot_at: Option<Instant>,
+    shots_tx: std::sync::mpsc::Sender<String>,
+    shots_rx: std::sync::mpsc::Receiver<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallKind {
+    Calling,
+    Connecting,
+    Other,
 }
 
 /// Captura de ratón y teclado del PC que ve a otro.
@@ -119,6 +132,7 @@ impl DeskApp {
         let store = Store::load();
         let perms = Permissions { control: true, clipboard: store.settings.clipboard_default };
         // Solo en depuración: `REFLEX_DESK_VISTA=ajustes` abre en Ajustes.
+        let (shots_tx, shots_rx) = std::sync::mpsc::channel();
         let view = if cfg!(debug_assertions) && std::env::var("REFLEX_DESK_VISTA").is_ok_and(|v| v == "ajustes") { View::Settings } else { View::Home };
         Self {
             identity,
@@ -133,6 +147,7 @@ impl DeskApp {
             confirm_new_code: false,
             adding: None,
             notices: Vec::new(),
+            updater: crate::update::Updater::start(cc.egui_ctx.clone()),
             remote_tex: None,
             presence_at: None,
             remote_input: RemoteInput::default(),
@@ -140,10 +155,13 @@ impl DeskApp {
             sent_monitor: None,
             fullscreen: false,
             session_warning: None,
-            left_h: 0.0,
-            card_h: 0.0,
-            code_max: 104.0,
-            field_max: 46.0,
+            thumbs: Default::default(),
+            menu: None,
+            renaming: None,
+            rename_focus: false,
+            shot_at: None,
+            shots_tx,
+            shots_rx,
         }
     }
 
@@ -165,11 +183,6 @@ impl DeskApp {
 
     fn notice(&mut self, text: impl Into<String>, kind: ToastKind, icon: Icon) {
         self.notices.push(Notice { text: text.into(), kind, icon, until: Instant::now() + Duration::from_secs(7) });
-    }
-
-    /// Color de un código según «Tus equipos».
-    fn person_of(&self, code: &str) -> Person {
-        self.store.device(code).map(|d| theme::person(d.swatch)).unwrap_or_else(theme::stranger)
     }
 
     fn name_of(&self, code: &str, fallback: &str) -> String {
@@ -208,6 +221,9 @@ impl eframe::App for DeskApp {
         }
 
         self.pump(&ctx);
+        while let Ok(code) = self.shots_rx.try_recv() {
+            self.thumbs.remove(&code);
+        }
 
         let mut acts: Vec<Act> = Vec::new();
         let helped_live = matches!(self.call.state, State::Live { role: Role::Helped, .. });
@@ -216,11 +232,12 @@ impl eframe::App for DeskApp {
 
         if helped_live {
             self.panel_view(ui, &p, &mut acts);
-            self.control_frame(&ctx);
+            self.control_frame(&ctx, &p);
         } else if viewing {
             self.session_view(ui, &p, &mut acts);
         } else {
             self.remote_tex = None;
+            self.shot_at = None;
             self.remote_input.stop(None);
             if self.fullscreen {
                 self.fullscreen = false;
@@ -235,6 +252,9 @@ impl eframe::App for DeskApp {
             ui::resize_edges(ui);
         }
         self.paint_notices(ui, &p);
+        if !helped_live && !viewing {
+            self.update_view(ui, &p);
+        }
         self.apply(acts);
         self.record_finished();
     }
@@ -464,44 +484,75 @@ fn status(ui: &mut Ui, ic: Option<Icon>, s: &str, color: Color32) {
     });
 }
 
-/// «Monitor pequeño» (2.25): pantalla 16:10 con borde de 6, cuello y pie. `None` es
-/// el equipo apagado. `screen` es el rectángulo de la pantalla con su borde.
-fn small_monitor(ui: &Ui, p: &Palette, screen: Rect, person: Option<Person>, hover: bool) {
+/// Imagen recortada para llenar `rect` sin deformarse (como `object-fit: cover`).
+fn paint_cover(ui: &Ui, tex: &egui::TextureHandle, rect: Rect, radius: CornerRadius, tint: Color32) {
+    let size = tex.size_vec2();
+    let (ra, ta) = (rect.width() / rect.height().max(1.0), size.x / size.y.max(1.0));
+    let uv = if ta > ra {
+        let w = ra / ta;
+        Rect::from_min_max(pos2((1.0 - w) / 2.0, 0.0), pos2((1.0 + w) / 2.0, 1.0))
+    } else {
+        let h = ta / ra;
+        Rect::from_min_max(pos2(0.0, (1.0 - h) / 2.0), pos2(1.0, (1.0 + h) / 2.0))
+    };
+    egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex)).uv(uv).corner_radius(radius).tint(tint).paint_at(ui, rect);
+}
+
+/// Tarjeta grande de dos partes: a la izquierda la última imagen de su pantalla (o
+/// su código si no hay), a la derecha el panel azul. Devuelve el hueco del panel.
+fn split_card(ui: &mut Ui, p: &Palette, rect: Rect, thumb: Option<&egui::TextureHandle>, code: &str, dim: bool) -> Rect {
+    let r = 28u8;
+    let stacked = rect.width() < 760.0;
+    let (img, panel) = if stacked {
+        let h = (rect.height() * 0.38).clamp(140.0, 320.0);
+        (Rect::from_min_size(rect.min, vec2(rect.width(), h)), Rect::from_min_max(pos2(rect.left(), rect.top() + h), rect.max))
+    } else {
+        let pw = (rect.width() / 2.35).max(380.0f32.min(rect.width() * 0.6));
+        (Rect::from_min_max(rect.min, pos2(rect.right() - pw, rect.bottom())), Rect::from_min_max(pos2(rect.right() - pw, rect.top()), rect.max))
+    };
     let painter = ui.painter();
-    let w = screen.width();
-    painter.rect_filled(screen, CornerRadius::same(10), if hover { p.brand } else { p.bezel });
-    let inner = screen.shrink(6.0);
-    match person {
-        Some(person) => {
-            painter.rect_filled(inner, CornerRadius::same(5), person.fill);
-            let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - inner.height() * 0.13), inner.max);
-            painter.rect_filled(bar, CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 }, person.bar);
-        }
+    painter.rect_filled(rect, CornerRadius::same(r), p.brand_screen);
+    let img_radius = if stacked { CornerRadius { nw: r, ne: r, sw: 0, se: 0 } } else { CornerRadius { nw: r, ne: 0, sw: r, se: 0 } };
+    match thumb {
+        Some(t) => paint_cover(ui, t, img, img_radius, if dim { Color32::from_gray(150) } else { Color32::WHITE }),
         None => {
-            painter.rect_filled(inner, CornerRadius::same(5), p.screen_off);
+            ui.painter().rect_filled(img, img_radius, p.peer_slot);
+            let size = (img.width() * 0.13).clamp(40.0, 96.0);
+            let size = fit_size(ui, "000 000 000", Weight::Bold, size, img.width() - 48.0);
+            let c = img.center();
+            ui.painter().text(c - vec2(0.0, size * 0.62), Align2::CENTER_BOTTOM, "Su código", font(22.0, Weight::Medium), p.on_peer);
+            ui.painter().text(c + vec2(0.0, size * 0.1), Align2::CENTER_CENTER, format_code(code), font(size, Weight::Bold), p.on_peer);
         }
     }
-    let neck = Rect::from_min_size(pos2(screen.center().x - w * 0.11, screen.bottom()), vec2(w * 0.22, 12.0));
-    painter.rect_filled(neck, 0.0, p.bezel);
-    let foot = Rect::from_min_size(pos2(screen.center().x - w * 0.23, neck.bottom()), vec2(w * 0.46, 6.0));
-    painter.rect_filled(foot, CornerRadius { nw: 4, ne: 4, sw: 2, se: 2 }, p.bezel);
+    let pad = if panel.width() < 440.0 { 28.0 } else { 48.0 };
+    Rect::from_min_max(panel.min + vec2(pad, 28.0), panel.max - vec2(pad, 28.0))
 }
 
-/// Tarjeta de la derecha mientras alguien quiere entrar: su monitor pequeño, su
-/// nombre y su código. Devuelve el alto del contenido.
-fn caller_card(ui: &mut Ui, p: &Palette, card: Rect, person: Person, name: &str, code: &str) -> f32 {
-    let mw = 150.0f32.min(card.width());
-    let screen = Rect::from_min_size(pos2(card.center().x - mw / 2.0, card.top()), vec2(mw, mw * 10.0 / 16.0));
-    small_monitor(ui, p, screen, Some(person), false);
-    ui.painter().text(screen.center() - vec2(0.0, 4.0), Align2::CENTER_CENTER, initial_of(name).to_string(), font(28.0, Weight::Bold), person.ink);
-    let y = screen.bottom() + 18.0 + 14.0;
-    ui.painter().text(pos2(card.center().x, y + 12.0), Align2::CENTER_CENTER, name, font(18.0, Weight::Semibold), p.ink);
-    ui.painter().text(pos2(card.center().x, y + 36.0), Align2::CENTER_CENTER, format!("Código {}", format_code(code)), font(14.0, Weight::Regular), p.sub);
-    y + 48.0 - card.top()
+/// «Hoy», «Ayer», «El sábado» o «12 dic».
+fn day_text(ts: i64) -> String {
+    use chrono::{Datelike, Local, TimeZone};
+    let Some(t) = Local.timestamp_opt(ts, 0).single() else { return String::new() };
+    match (Local::now().date_naive() - t.date_naive()).num_days() {
+        0 => "Hoy".into(),
+        1 => "Ayer".into(),
+        2..=6 => format!("El {}", ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"][t.weekday().num_days_from_monday() as usize]),
+        _ => format!("{} {}", t.day(), ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"][t.month0() as usize]),
+    }
 }
 
-fn initial_of(name: &str) -> char {
-    name.chars().find(|c| c.is_alphanumeric()).and_then(|c| c.to_uppercase().next()).unwrap_or('?')
+/// Guarda en segundo plano la imagen de la pantalla de `code` (800 px de ancho como
+/// mucho) y avisa por `done` al terminar.
+fn save_screen(code: String, w: usize, h: usize, px: Vec<u8>, done: std::sync::mpsc::Sender<String>) {
+    let _ = std::thread::Builder::new().name("desk-captura".into()).spawn(move || {
+        let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, px) else { return };
+        let tw = 800u32.min(w as u32).max(1);
+        let th = ((h as u32) * tw / (w as u32).max(1)).max(1);
+        let small = image::imageops::thumbnail(&img, tw, th);
+        let mut out = std::io::Cursor::new(Vec::new());
+        if small.write_to(&mut out, image::ImageFormat::Png).is_ok() && crate::store::write_atomic(&crate::store::screen_path(&code), out.get_ref()).is_ok() {
+            let _ = done.send(code);
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -513,15 +564,15 @@ impl DeskApp {
         let bar = Rect::from_min_size(pos2(0.0, top), vec2(width, 44.0));
         ui::drag_area(ui, Rect::from_min_max(bar.min, pos2(bar.right() - 138.0 - 98.0, bar.bottom())));
         ui::logo(ui.painter(), Rect::from_min_size(pos2(16.0, top + 13.0), vec2(18.0, 18.0)));
-        ui.painter().text(pos2(44.0, top + 22.0), Align2::LEFT_CENTER, "Reflex Desk", font(14.0, Weight::Semibold), p.ink);
+        ui.painter().text(pos2(44.0, top + 22.0), Align2::LEFT_CENTER, "Reflex Desk", font(14.0, Weight::Semibold), p.on_peer);
         if self.view == View::Home {
             let r = Rect::from_min_size(pos2(width - 138.0 - 98.0, top), vec2(98.0, 44.0));
             let resp = ui.interact(r, ui.scope_id().with("ajustes"), Sense::click());
             if resp.hovered() {
-                ui.painter().rect_filled(r, 0.0, p.hover);
+                ui.painter().rect_filled(r, 0.0, p.peer_slot);
             }
-            ui::icon(ui.painter(), Icon::Sliders, Rect::from_center_size(pos2(r.left() + 14.0 + 8.0, r.center().y), vec2(16.0, 16.0)), p.sub);
-            ui.painter().text(pos2(r.left() + 14.0 + 16.0 + 8.0, r.center().y), Align2::LEFT_CENTER, "Ajustes", font(13.0, Weight::Medium), p.sub);
+            ui::icon(ui.painter(), Icon::Sliders, Rect::from_center_size(pos2(r.left() + 14.0 + 8.0, r.center().y), vec2(16.0, 16.0)), p.on_peer);
+            ui.painter().text(pos2(r.left() + 14.0 + 16.0 + 8.0, r.center().y), Align2::LEFT_CENTER, "Ajustes", font(13.0, Weight::Medium), p.on_peer);
             if resp.clicked() {
                 self.view = View::Settings;
             }
@@ -531,482 +582,636 @@ impl DeskApp {
         }
     }
 
-    /// Inicio A: el bloque azul a todo lo ancho (tu código a la izquierda, la tarjeta
-    /// «Conectar a otro PC» a la derecha) y debajo la banda con tus equipos y las
-    /// últimas conexiones.
+    /// Última imagen guardada de la pantalla de un equipo, como textura.
+    fn thumb(&mut self, ctx: &egui::Context, code: &str) -> Option<egui::TextureHandle> {
+        if !self.store.settings.save_screens {
+            return None;
+        }
+        if let Some(t) = self.thumbs.get(code) {
+            return t.clone();
+        }
+        let tex = std::fs::read(crate::store::screen_path(code)).ok().and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
+            let img = img.to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            ctx.load_texture(format!("pantalla-{code}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        self.thumbs.insert(code.to_string(), tex.clone());
+        tex
+    }
+
+    /// Inicio «Conexiones rápidas»: arriba tu código y el campo para conectar, debajo
+    /// las tarjetas de tus equipos o la tarjeta grande de la llamada en curso.
     fn home_view(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
+        if matches!(self.call.state, State::Incoming { .. } | State::Connecting { role: Role::Helped, .. }) {
+            self.request_view(ui, p, acts);
+            return;
+        }
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
             let full = ui.max_rect();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let origin = ui.min_rect().top();
                 let width = full.width();
                 self.title_bar(ui, p, origin);
-                let wide = width >= 1000.0;
-                let margin = if width < 640.0 { 20.0 } else if wide { 56.0 } else { 40.0 };
-                // Por debajo de 1200 px el código baja de 104 a 72 (propuesta de la
-                // especificación para que no se corte).
-                (self.code_max, self.field_max) = if width >= 1200.0 { (104.0, 46.0) } else { (72.0, 36.0) };
+                let margin = if width < 640.0 { 20.0 } else if width < 1000.0 { 40.0 } else { 56.0 };
                 let inner_w = width - margin * 2.0;
-                let block_top = origin + 44.0;
-                let (pad_top, pad_bottom) = (48.0, 56.0);
-                let bg = ui.painter().add(egui::Shape::Noop);
-                let card_bg = ui.painter().add(egui::Shape::Noop);
-                let off = self.call.is_idle() && matches!(self.call.outcome, Some(Outcome::Offline));
-                let (left, card, block_bottom) = if wide {
-                    // Columnas 1,3 : 1 con hueco 64, centradas en vertical.
-                    let lw = (inner_w - 64.0) * 1.3 / 2.3;
-                    let cw = inner_w - 64.0 - lw;
-                    let h = self.left_h.max(self.card_h + 52.0).max(220.0);
-                    let top = block_top + pad_top;
-                    let left = Rect::from_min_size(pos2(margin, top), vec2(lw, h));
-                    let card_h = self.card_h.max(120.0);
-                    let card_top = top + ((h - card_h - 52.0) / 2.0).max(0.0);
-                    let card = Rect::from_min_size(pos2(margin + lw + 64.0, card_top), vec2(cw, card_h + 52.0));
-                    (left, card, top + h + pad_bottom)
+                let two = inner_w >= 760.0;
+                let right_w = if two { (inner_w * 0.35).clamp(300.0, 460.0) } else { inner_w };
+                let left_w = if two { inner_w - right_w - 64.0 } else { inner_w };
+                let top = origin + 44.0 + 36.0;
+
+                let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(margin, top), vec2(left_w, 1000.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+                c.spacing_mut().item_spacing = vec2(10.0, 0.0);
+                self.code_column(&mut c, p, width, acts);
+                let left_bottom = c.min_rect().bottom();
+                let right_top = if two { top } else { left_bottom + 40.0 };
+                let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(width - margin - right_w, right_top), vec2(right_w, 1000.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+                c.spacing_mut().item_spacing = vec2(10.0, 0.0);
+                self.connect_column(&mut c, p, acts);
+                let head_bottom = left_bottom.max(c.min_rect().bottom());
+
+                let bottom_limit = origin + full.height() - 44.0;
+                let calling = matches!(self.call.state, State::Calling { .. } | State::Connecting { role: Role::Helper, .. });
+                let bottom = if calling || self.call.outcome.is_some() {
+                    let card_top = head_bottom + 52.0;
+                    let rect = Rect::from_min_max(pos2(margin, card_top), pos2(width - margin, bottom_limit.max(card_top + 400.0)));
+                    self.call_card(ui, p, rect, acts);
+                    rect.bottom()
                 } else {
-                    let top = block_top + 36.0;
-                    let lh = self.left_h.max(180.0);
-                    let left = Rect::from_min_size(pos2(margin, top), vec2(inner_w, lh));
-                    let card = Rect::from_min_size(pos2(margin, top + lh + 32.0), vec2(inner_w, self.card_h.max(120.0) + 52.0));
-                    (left, card, card.bottom() + 40.0)
+                    let heading = head_bottom + 64.0;
+                    ui.painter().text(pos2(margin, heading), Align2::LEFT_TOP, "Conexiones rápidas", font(22.0, Weight::Semibold), p.on_peer);
+                    self.quick_grid(ui, p, heading + 30.0 + 18.0, margin, inner_w, bottom_limit, acts)
                 };
-                ui.painter().set(bg, egui::Shape::rect_filled(Rect::from_min_max(pos2(0.0, block_top), pos2(width, block_bottom)), 0.0, p.brand_screen));
-                ui.painter().set(card_bg, egui::Shape::rect_filled(card, CornerRadius::same(18), if off { p.screen_off } else { p.screen }));
-                let card_inner = Rect::from_min_max(card.min + vec2(28.0, 28.0), card.max - vec2(28.0, 24.0));
-                self.monitors(ui, p, left, card_inner, acts);
-                ui.allocate_rect(Rect::from_min_max(pos2(0.0, block_top), pos2(width, block_bottom)), Sense::hover());
-                self.band(ui, p, block_bottom, width, margin, wide, acts);
+                ui.allocate_rect(Rect::from_min_max(pos2(0.0, origin), pos2(width, bottom + 44.0)), Sense::hover());
             });
         });
+        self.add_dialog(ui, p);
+        self.device_menu(ui, p, acts);
     }
 
-    /// Contenido del bloque azul (columna `left`) y de la tarjeta (`card`) según el
-    /// estado. Devuelve el texto de estado de la conexión (de la antigua línea central).
-    fn monitors(&mut self, ui: &mut Ui, p: &Palette, left: Rect, card: Rect, acts: &mut Vec<Act>) -> (LineKind, &'static str) {
+    /// Columna de la izquierda: tu código, sin servidor o «¿Cambiar el código?».
+    fn code_column(&mut self, ui: &mut Ui, p: &Palette, width: f32, acts: &mut Vec<Act>) {
         let my_code = self.identity.lock().unwrap().code.clone();
-        let code_max = self.code_max;
-        let offline = matches!(self.link, Link::Offline { .. });
-        let mut line = (LineKind::Normal, "Directo y cifrado");
-
-        // --- Petición entrante o conectando como ayudado: ocupan los dos monitores.
-        match &self.call.state {
-            State::Incoming { remote, trust, .. } => {
-                let remote = remote.clone();
-                let trust = *trust;
-                let secs = self.call.seconds_left().unwrap_or(0);
-                let name = self.name_of(&remote.code, &remote.name);
-                let mut perms = self.perms;
-                self.left_h = centered(ui, left, "peticion", |ui| {
-                    let w = ui.available_width();
-                    ui.label(ui::job(&[Run("Se rechaza sola en ", font(15.0, Weight::Regular), p.ice), Run(&format!("{secs} s"), font(15.0, Weight::Semibold), p.on_brand)], w));
-                    gap(ui, 6.0);
-                    // El título en una línea: con nombres largos baja de tamaño.
-                    let title = format!("{name} quiere entrar");
-                    let size = fit_size(ui, &title, Weight::Bold, if w < 440.0 { 36.0 } else { 46.0 }, w);
-                    ui.label(ui::job(&[Run(&title, font(size, Weight::Bold), p.on_brand)], w));
-                    gap(ui, 10.0);
-                    let (ic, color, msg) = match trust {
-                        Trust::Known => (Icon::ShieldCheck, p.switch_on, "Equipo guardado, clave comprobada"),
-                        Trust::Unknown => (Icon::UserPlus, p.warn_on_brand, "Es la primera vez: no está en tus equipos"),
-                        Trust::KeyChanged => (Icon::ShieldAlert, p.danger_on_brand, "Su clave ha cambiado. Si no esperabas la llamada, recházala."),
-                    };
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let (r, _) = ui.allocate_exact_size(vec2(18.0, 22.0), Sense::hover());
-                        ui::icon(ui.painter(), ic, Rect::from_center_size(r.center(), vec2(18.0, 18.0)), color);
-                        let (tc, tw) = if trust == Trust::KeyChanged { (p.on_brand, Weight::Medium) } else { (p.on_brand_soft, Weight::Regular) };
-                        ui.label(ui::job(&[Run(msg, font(15.0, tw), tc)], w - 26.0));
-                    });
-                    gap(ui, 14.0);
-                    ui::switch_row(ui, p, &mut perms.control, "Puede usar tu ratón y teclado", true, w);
-                    gap(ui, 4.0);
-                    ui::switch_row(ui, p, &mut perms.clipboard, "Puede usar tu portapapeles", true, w);
-                    gap(ui, 16.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        if trust == Trust::KeyChanged {
-                            if Button::new("Rechazar", Variant::OnBrand).show(ui, p).clicked() {
-                                acts.push(Act::Reject);
-                            }
-                            if Button::new("Dejarle entrar igualmente", Variant::Ghost).show(ui, p).clicked() {
-                                acts.push(Act::Accept(perms));
-                            }
-                        } else {
-                            if Button::new("Dejarle entrar", Variant::OnBrand).show(ui, p).clicked() {
-                                acts.push(Act::Accept(perms));
-                            }
-                            if Button::new("Rechazar", Variant::Ghost).show(ui, p).clicked() {
-                                acts.push(Act::Reject);
-                            }
-                        }
-                    });
-                });
-                self.perms = perms;
-                // Pantalla derecha: el escritorio de quien llama.
-                let person = if trust == Trust::Unknown { theme::stranger() } else { self.person_of(&remote.code) };
-                self.card_h = caller_card(ui, p, card, person, &name, &remote.code);
-                return (LineKind::Calling, "Llamando");
-            }
-            State::Connecting { remote, role: Role::Helped, .. } => {
-                let name = self.name_of(&remote.code, &remote.name);
-                self.left_h = centered(ui, left, "conectando-ayudado", |ui| {
-                    status(ui, None, "Conectando los dos PC", p.ice);
-                    gap(ui, 6.0);
-                    text(ui, &format!("{name} va a entrar"), 36.0, Weight::Bold, p.on_brand);
-                    gap(ui, 12.0);
-                    text(ui, "En unos segundos verás el aviso de que está dentro. Puedes cortar cuando quieras.", 15.0, Weight::Regular, p.on_brand_soft);
-                    gap(ui, 22.0);
-                    if Button::new("Cortar", Variant::Ghost).show(ui, p).clicked() {
-                        acts.push(Act::HangUp);
-                    }
-                });
-                let person = self.person_of(&remote.code);
-                self.card_h = caller_card(ui, p, card, person, &name, &remote.code);
-                return (LineKind::Calling, "Conectando");
-            }
-            _ => {}
-        }
-
-        // --- Pantalla izquierda: este PC.
-        if offline {
-            line = (LineKind::Broken, "Sin conexión");
-            let retry = match self.link {
-                Link::Offline { retry_at } => retry_at.saturating_duration_since(Instant::now()).as_secs(),
-                _ => 0,
-            };
-            self.left_h = centered(ui, left, "sin-servidor", |ui| {
-                let w = ui.available_width();
-                status(ui, Some(Icon::WifiOff), "Sin conexión con el servidor", p.danger_on_brand);
-                gap(ui, 6.0);
-                let size = fit_size(ui, "000 000 000", Weight::Bold, code_max, w);
-                text(ui, &format_code(&my_code), size, Weight::Bold, p.on_brand.gamma_multiply(0.3));
-                gap(ui, 12.0);
-                text(ui, "Tu código no funciona hasta que vuelva la conexión. Comprueba el wifi o el cable: lo intentamos de nuevo solos.", 15.0, Weight::Regular, p.on_brand_soft);
+        let w = ui.available_width();
+        let big = (width * 0.084).clamp(72.0, 120.0);
+        let note_w = w.min(520.0);
+        if let Link::Offline { retry_at } = self.link {
+            let retry = retry_at.saturating_duration_since(Instant::now()).as_secs();
+            status(ui, Some(Icon::WifiOff), "Sin conexión con el servidor", p.danger);
+            gap(ui, 6.0);
+            let size = fit_size(ui, "000 000 000", Weight::Bold, big, w);
+            text(ui, &format_code(&my_code), size, Weight::Bold, p.on_peer.gamma_multiply(0.4));
+            gap(ui, 10.0);
+            ui.label(ui::job(&[Run("Tu código no funciona hasta que vuelva la conexión. Comprueba el wifi o el cable.", font(15.0, Weight::Regular), p.on_peer)], note_w));
+            gap(ui, 22.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if Button::new("Reintentar ahora", Variant::Primary).show(ui, p).clicked() {
+                    self.signal.send(Command::RetryNow);
+                    self.link = Link::Connecting;
+                }
                 if retry > 0 {
-                    gap(ui, 22.0);
-                    status(ui, None, &format!("Otro intento en {retry} s"), p.ice);
+                    status(ui, None, &format!("Otro intento en {retry} s"), p.on_peer);
                 }
             });
         } else if self.confirm_new_code {
-            self.left_h = centered(ui, left, "codigo-nuevo", |ui| {
-                text(ui, "Cambiar tu código", 16.0, Weight::Regular, p.ice);
-                gap(ui, 6.0);
-                text(ui, "¿Quieres un código nuevo?", 36.0, Weight::Bold, p.on_brand);
-                gap(ui, 12.0);
-                text(ui, &format!("El {} dejará de servir. Quien te tenga guardado en sus equipos tendrá que pedirte el nuevo.", format_code(&my_code)), 15.0, Weight::Regular, p.on_brand_soft);
-                gap(ui, 22.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    if Button::new("Cambiar el código", Variant::OnBrand).show(ui, p).clicked() {
-                        acts.push(Act::NewCode);
-                    }
-                    if Button::new("Dejarlo como está", Variant::Ghost).show(ui, p).clicked() {
-                        self.confirm_new_code = false;
-                    }
-                });
+            text(ui, "Código nuevo", 22.0, Weight::Semibold, p.on_peer);
+            gap(ui, 10.0);
+            let title = format!("¿Cambiar el {} por otro?", format_code(&my_code));
+            ui.label(ui::job(&[Run(&title, font((width * 0.035).clamp(34.0, 50.0), Weight::Bold), p.on_peer)], w));
+            gap(ui, 12.0);
+            ui.label(ui::job(&[Run("El de ahora dejará de servir. Quien te tenga guardado tendrá que pedirte el nuevo.", font(15.0, Weight::Regular), p.on_peer)], note_w));
+            gap(ui, 22.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if Button::new("Cambiarlo", Variant::Primary).show(ui, p).clicked() {
+                    acts.push(Act::NewCode);
+                }
+                if Button::new("Dejarlo como está", Variant::Quiet).show(ui, p).clicked() {
+                    self.confirm_new_code = false;
+                }
             });
         } else {
             let connecting = self.link == Link::Connecting;
             let never = self.store.settings.accept == crate::store::AcceptMode::Never;
+            text(ui, "Tu código", 22.0, Weight::Semibold, p.on_peer);
+            gap(ui, 4.0);
+            let size = fit_size(ui, "000 000 000", Weight::Bold, big, w);
+            text(ui, &format_code(&my_code), size, Weight::Bold, if connecting { p.on_peer.gamma_multiply(0.5) } else { p.on_peer });
+            gap(ui, 8.0);
+            let note = if never { "Ahora no aceptas conexiones. Puedes cambiarlo en Ajustes." } else { "Díctaselo a quien vaya a conectarse. Nadie entra sin que lo aceptes." };
+            ui.label(ui::job(&[Run(note, font(15.0, Weight::Regular), p.on_peer)], note_w));
+            gap(ui, 22.0);
             let mut copied = false;
-            self.left_h = centered(ui, left, "tu-codigo", |ui| {
-                let w = ui.available_width();
-                text(ui, "Tu código", 16.0, Weight::Regular, p.ice);
-                gap(ui, 6.0);
-                let size = fit_size(ui, "000 000 000", Weight::Bold, code_max, w);
-                text(ui, &format_code(&my_code), size, Weight::Bold, if connecting { p.on_brand.gamma_multiply(0.5) } else { p.on_brand });
-                gap(ui, 12.0);
-                let note = if never { "Ahora no aceptas conexiones. Puedes cambiarlo en Ajustes." } else { "Díctaselo a quien vaya a conectarse a tu PC. Nadie entra sin que lo aceptes." };
-                text(ui, note, 15.0, Weight::Regular, p.on_brand_soft);
-                gap(ui, 22.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    if Button::new("Copiar el código", Variant::OnBrand).show(ui, p).clicked() {
-                        ui.ctx().copy_text(format_code(&my_code));
-                        copied = true;
-                    }
-                    if Button::new("Código nuevo", Variant::Ghost).show(ui, p).clicked() {
-                        self.confirm_new_code = true;
-                    }
-                    if connecting {
-                        status(ui, None, "Conectando", p.ice);
-                    }
-                });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if Button::new("Copiar", Variant::Primary).show(ui, p).clicked() {
+                    ui.ctx().copy_text(format_code(&my_code));
+                    copied = true;
+                }
+                if Button::new("Código nuevo", Variant::Quiet).show(ui, p).clicked() {
+                    self.confirm_new_code = true;
+                }
+                if connecting {
+                    status(ui, None, "Conectando", p.on_peer);
+                }
             });
             if copied {
                 self.notice("Código copiado.", ToastKind::Ok, Icon::Check);
             }
         }
-
-        // --- Pantalla derecha: el otro PC.
-        match &self.call.state {
-            State::Calling { to, .. } => {
-                let to = to.clone();
-                let name = self.name_of(&to, "");
-                line = (LineKind::Calling, "Llamando");
-                let secs = self.call.seconds_left().unwrap_or(0);
-                self.card_h = centered(ui, card, "llamando", |ui| {
-                    status(ui, None, &format!("Esperando respuesta, quedan {secs} s"), p.ink);
-                    gap(ui, 6.0);
-                    { let t = format!("Llamando a {name}"); let w = ui.available_width(); let size = fit_size(ui, &t, Weight::Bold, 36.0, w).max(26.0); text(ui, &t, size, Weight::Bold, p.ink); }
-                    gap(ui, 12.0);
-                    text(ui, "Le aparece tu petición en su Reflex Desk. Si no contesta en 30 segundos, se cancela sola.", 15.0, Weight::Regular, p.sub);
-                    gap(ui, 22.0);
-                    if Button::new("Cancelar", Variant::Quiet).show(ui, p).clicked() {
-                        acts.push(Act::HangUp);
-                    }
-                });
-            }
-            State::Connecting { remote, role: Role::Helper, .. } => {
-                let name = self.name_of(&remote.code, &remote.name);
-                line = (LineKind::Calling, "Conectando");
-                self.card_h = centered(ui, card, "conectando", |ui| {
-                    status(ui, None, "Ha aceptado", p.live);
-                    gap(ui, 6.0);
-                    { let t = format!("Conectando con {name}"); let w = ui.available_width(); let size = fit_size(ui, &t, Weight::Bold, 36.0, w).max(26.0); text(ui, &t, size, Weight::Bold, p.ink); }
-                    gap(ui, 12.0);
-                    text(ui, "Buscando el camino directo entre los dos PC. Tarda unos segundos.", 15.0, Weight::Regular, p.sub);
-                    gap(ui, 22.0);
-                    if Button::new("Cancelar", Variant::Quiet).show(ui, p).clicked() {
-                        acts.push(Act::HangUp);
-                    }
-                });
-            }
-            _ => {
-                if let Some(o) = self.call.outcome.clone() {
-                    line = self.outcome_screen(ui, p, card, &o, acts);
-                } else {
-                    self.connect_screen(ui, p, card, offline, acts);
-                }
-            }
-        }
-        line
     }
 
-    fn connect_screen(&mut self, ui: &mut Ui, p: &Palette, card: Rect, offline: bool, acts: &mut Vec<Act>) {
-        let mut input = std::mem::take(&mut self.code_input);
-        let field_max = self.field_max;
+    /// Columna de la derecha: «Conectar a otro PC».
+    fn connect_column(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
+        let w = ui.available_width();
+        let busy = match &self.call.state {
+            State::Calling { to, .. } => Some(to.clone()),
+            State::Connecting { remote, .. } => Some(remote.code.clone()),
+            _ => None,
+        };
         let ready = self.link == Link::Ready;
-        self.card_h = centered(ui, card, "conectar", |ui| {
-            let w = ui.available_width();
-            text(ui, "Conectar a otro PC", 16.0, Weight::Regular, p.sub);
-            gap(ui, 10.0);
-            let size = fit_size(ui, "000 000 000", Weight::Bold, field_max, w - 40.0);
-            let resp = ui::field(ui, p, &mut input, vec2(w, 80.0), font(size, Weight::Bold), "000 000 000", !offline, false, 14.0);
-            if resp.changed() {
-                // Solo cifras, agrupadas de tres en tres, como mucho nueve.
-                let digits: String = input.chars().filter(|c| c.is_ascii_digit()).take(9).collect();
-                input = digits.as_bytes().chunks(3).map(|c| std::str::from_utf8(c).unwrap_or("")).collect::<Vec<_>>().join(" ");
+        let offline = matches!(self.link, Link::Offline { .. });
+        text(ui, "Conectar a otro PC", 22.0, Weight::Semibold, p.on_peer);
+        gap(ui, 12.0);
+        let mut input = match &busy {
+            Some(code) => format_code(code),
+            None => std::mem::take(&mut self.code_input),
+        };
+        let enabled = busy.is_none() && !offline;
+        let size = fit_size(ui, "000 000 000", Weight::Bold, 34.0, w - 40.0);
+        let resp = ui::field_fill(ui, p, &mut input, vec2(w, 80.0), font(size, Weight::Bold), "000 000 000", enabled, false, 14.0, p.band);
+        if busy.is_some() {
+            input = std::mem::take(&mut self.code_input);
+        } else if resp.changed() {
+            ui::group_code(ui.ctx(), &resp, &mut input);
+        }
+        let target = parse_code(&input);
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        gap(ui, 22.0);
+        let go = Button::new("Conectar", Variant::Primary).enabled(target.is_some() && ready && busy.is_none()).show(ui, p);
+        if (go.clicked() || enter) && ready && busy.is_none() {
+            if let Some(t) = &target {
+                acts.push(Act::Call(t.clone()));
             }
-            let target = parse_code(&input);
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            gap(ui, 22.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let go = Button::new("Conectar", Variant::Primary).enabled(target.is_some() && ready).show(ui, p);
-                if (go.clicked() || enter) && ready {
-                    if let Some(t) = &target {
-                        acts.push(Act::Call(t.clone()));
-                    }
-                }
-                let help = if offline { "Para llamar hace falta conexión." } else { "La otra persona lo ve en su Reflex Desk." };
-                ui.label(ui::job(&[Run(help, font(14.0, Weight::Regular), p.sub)], (w - 140.0).max(120.0)));
-            });
-        });
+        }
         self.code_input = input;
     }
 
-    fn outcome_screen(&mut self, ui: &mut Ui, p: &Palette, card: Rect, o: &Outcome, acts: &mut Vec<Act>) -> (LineKind, &'static str) {
-        let code = self.last_called.clone().unwrap_or_default();
-        let name = self.name_of(&code, "");
-        let off = matches!(o, Outcome::Offline);
-        let (line, label, ic, state_color, state, title, note): (LineKind, &'static str, Icon, Color32, String, String, String) = match o {
-            Outcome::Rejected => (LineKind::Failed, "Rechazada", Icon::CircleX, p.danger, "No ha aceptado la conexión".into(), format!("{name} ha dicho que no"), "Lo ha rechazado desde su PC. Habla con esa persona antes de volver a intentarlo.".into()),
-            Outcome::NoAnswer => (LineKind::Broken, "Sin respuesta", Icon::Clock, p.warn, "Pasaron 30 segundos".into(), format!("{name} no ha contestado"), "Puede que no esté delante del PC. La petición se ha cancelado sola.".into()),
-            Outcome::Offline => (LineKind::Broken, "No disponible", Icon::Info, p.on_screen_off, String::new(), "Este PC está apagado".into(), "O no tiene Reflex Desk abierto. Solo se puede entrar si la app está abierta y alguien acepta delante.".into()),
-            Outcome::Busy => (LineKind::Broken, "Ocupado", Icon::Clock, p.warn, "Ya está en otra conexión".into(), format!("{name} está ocupado"), "Ese PC tiene ahora otra conexión. Prueba cuando termine.".into()),
-            Outcome::KeyChanged { .. } => (LineKind::Failed, "Sin entrar", Icon::ShieldAlert, p.danger, "Su identidad ha cambiado".into(), "No es el PC de siempre".into(), "Contesta con otra clave. Puede que haya reinstalado Reflex Desk o que alguien se haya quedado con su código. Confírmalo con esa persona antes de entrar.".into()),
-            Outcome::Tampered => (LineKind::Failed, "Cortada", Icon::ShieldAlert, p.danger, "La identidad no cuadra".into(), "Se ha cortado por seguridad".into(), "Lo que ha llegado no coincide con la clave de ese PC. Vuelve a intentarlo; si se repite, no entres.".into()),
-            Outcome::NoRoute => (LineKind::Broken, "Sin camino", Icon::WifiOff, p.warn, "No hay camino directo".into(), "No se ha podido conectar".into(), "Alguna de las dos redes no deja la conexión directa entre PC. Prueba desde otra red o con los dos PC en la misma.".into()),
-            Outcome::RateLimited | Outcome::Blocked => (LineKind::Broken, "En pausa", Icon::Clock, p.warn, "Demasiados intentos".into(), "Espera un poco".into(), outcome_text(o)),
-            _ => (LineKind::Failed, "Error", Icon::TriangleAlert, p.danger, "Algo ha fallado".into(), "No se ha podido conectar".into(), outcome_text(o)),
+    /// Tarjeta grande mientras llamas, conectas o después de una llamada fallida.
+    fn call_card(&mut self, ui: &mut Ui, p: &Palette, rect: Rect, acts: &mut Vec<Act>) {
+        let ctx = ui.ctx().clone();
+        let code = match &self.call.state {
+            State::Calling { to, .. } => to.clone(),
+            State::Connecting { remote, .. } => remote.code.clone(),
+            _ => self.last_called.clone().unwrap_or_default(),
         };
-        let retry = !matches!(o, Outcome::Offline | Outcome::KeyChanged { .. } | Outcome::RateLimited | Outcome::Blocked);
-        let key_changed = if let Outcome::KeyChanged { code, pubkey } = o { Some((code.clone(), pubkey.clone())) } else { None };
-        self.card_h = centered(ui, card, "resultado", |ui| {
-            if off {
-                text(ui, &name, 16.0, Weight::Regular, p.on_screen_off);
-            } else {
-                status(ui, Some(ic), &state, state_color);
-            }
-            gap(ui, 6.0);
-            let size = fit_size(ui, &title, Weight::Bold, 36.0, ui.available_width()).max(26.0);
-            text(ui, &title, size, Weight::Bold, if off { p.on_screen_off_strong } else { p.ink });
-            gap(ui, 12.0);
-            text(ui, &note, 15.0, Weight::Regular, if off { p.on_screen_off } else { p.sub });
-            gap(ui, 22.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                if let Some((c, k)) = &key_changed {
-                    if Button::new("Es el mismo PC: entrar", Variant::Primary).show(ui, p).clicked() {
-                        acts.push(Act::TrustAgain(c.clone(), k.clone()));
+        let name = self.name_of(&code, "");
+        let thumb = self.thumb(&ctx, &code);
+        let off = self.call.is_idle() && matches!(self.call.outcome, Some(Outcome::Offline));
+        let panel = split_card(ui, p, rect, thumb.as_ref(), &code, off);
+        let title_size = (ctx.content_rect().width() * 0.035).clamp(34.0, 50.0);
+        let title_size = if panel.width() < 360.0 { 30.0 } else { title_size };
+        let secs = self.call.seconds_left().unwrap_or(0);
+        let state = match &self.call.state {
+            State::Calling { .. } => CallKind::Calling,
+            State::Connecting { .. } => CallKind::Connecting,
+            _ => CallKind::Other,
+        };
+        let outcome = self.call.outcome.clone();
+        let last_seen = self.store.device(&code).and_then(|d| d.last_seen);
+        centered(ui, panel, "llamada", |ui| {
+            let w = ui.available_width().min(460.0);
+            let line = |ui: &mut Ui, ic: Option<Icon>, s: &str, title: &str, note: &str| {
+                status(ui, ic, s, p.on_brand_soft);
+                gap(ui, 10.0);
+                ui.label(ui::job(&[Run(title, font(title_size, Weight::Bold), p.on_brand)], w));
+                gap(ui, 12.0);
+                ui.label(ui::job(&[Run(note, font(15.0, Weight::Regular), p.on_brand_soft)], w));
+                gap(ui, 24.0);
+            };
+            match state {
+                CallKind::Calling => {
+                    line(ui, None, &format!("Quedan {secs} s"), &format!("Llamando a {name}"), "Le ha aparecido tu petición en su Reflex Desk. Si no contesta, se cancela sola.");
+                    if Button::new("Cancelar", Variant::Ghost).show(ui, p).clicked() {
+                        acts.push(Act::HangUp);
                     }
-                } else if retry && !code.is_empty() && Button::new("Volver a llamar", Variant::Primary).show(ui, p).clicked() {
-                    acts.push(Act::Call(code.clone()));
                 }
-                if Button::new("Cerrar", if off { Variant::Ghost } else { Variant::Quiet }).show(ui, p).clicked() {
-                    acts.push(Act::DismissOutcome);
+                CallKind::Connecting => {
+                    line(ui, None, "Ha aceptado", &format!("Conectando con {name}"), "Buscando el camino directo entre los dos PC. Tarda unos segundos.");
+                    if Button::new("Cancelar", Variant::Ghost).show(ui, p).clicked() {
+                        acts.push(Act::HangUp);
+                    }
                 }
-            });
-        });
-        (line, label)
-    }
-
-    /// Banda inferior: tus equipos (monitores pequeños) y últimas conexiones.
-    fn band(&mut self, ui: &mut Ui, p: &Palette, top: f32, width: f32, margin: f32, wide: bool, acts: &mut Vec<Act>) {
-        let inner_w = width - margin * 2.0;
-        let (lw, rw) = if wide { let lw = (inner_w - 56.0) * 1.4 / 2.4; (lw, inner_w - 56.0 - lw) } else { (inner_w, inner_w) };
-        let bg = ui.painter().add(egui::Shape::Noop);
-        let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(margin, top + 40.0), vec2(lw, 10_000.0))).layout(egui::Layout::top_down(egui::Align::Min)));
-        child.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        self.devices_column(&mut child, p, lw, acts);
-        let left_bottom = child.min_rect().bottom();
-        let right = if wide { Rect::from_min_size(pos2(margin + lw + 56.0, top + 40.0), vec2(rw, 10_000.0)) } else { Rect::from_min_size(pos2(margin, left_bottom + 40.0), vec2(rw, 10_000.0)) };
-        let mut child = ui.new_child(UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
-        child.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        self.history_column(&mut child, p, rw);
-        let bottom = child.min_rect().bottom().max(left_bottom) + 40.0;
-        // La banda llega hasta abajo de la ventana aunque haya poco contenido.
-        let band_bottom = bottom.max(ui.clip_rect().bottom());
-        ui.painter().set(bg, egui::Shape::rect_filled(Rect::from_min_max(pos2(0.0, top), pos2(width, band_bottom)), 0.0, p.band));
-        ui.allocate_rect(Rect::from_min_max(pos2(0.0, top), pos2(width, bottom)), Sense::hover());
-    }
-
-    fn devices_column(&mut self, ui: &mut Ui, p: &Palette, w: f32, acts: &mut Vec<Act>) {
-        let on = self.store.devices.iter().filter(|d| self.store.online.contains(&d.code)).count();
-        let total = self.store.devices.len();
-        let ready = self.link == Link::Ready;
-        let mut open_add = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            ui.label(ui::job(&[Run("Tus equipos", font(20.0, Weight::Semibold), p.ink)], f32::INFINITY));
-            if total > 0 {
-                let s = if ready { format!("{on} encendidos de {total}") } else { format!("{total} guardados") };
-                ui.label(ui::job(&[Run(&s, font(14.0, Weight::Regular), p.sub)], f32::INFINITY));
+                CallKind::Other => {
+                    let Some(o) = &outcome else { return };
+                    let (ic, s, title, note): (Option<Icon>, String, String, String) = match o {
+                        Outcome::Rejected => (Some(Icon::CircleX), "Conexión rechazada".into(), format!("{name} ha dicho que no"), "Mejor hablad antes de volver a intentarlo.".into()),
+                        Outcome::NoAnswer => (Some(Icon::Clock), "Han pasado 30 segundos".into(), format!("{name} no ha contestado"), "Puede que no esté delante del PC.".into()),
+                        Outcome::Offline => (Some(Icon::Info), last_seen_text(last_seen), format!("{name} no está disponible"), "Para entrar, ese PC tiene que estar encendido, con Reflex Desk abierto y alguien delante que lo acepte.".into()),
+                        Outcome::Busy => (Some(Icon::Clock), "Ya está en otra conexión".into(), format!("{name} está ocupado"), "Ese PC tiene ahora otra conexión. Prueba cuando termine.".into()),
+                        Outcome::KeyChanged { .. } => (Some(Icon::ShieldAlert), "Su identidad ha cambiado".into(), "No es el PC de siempre".into(), "Contesta con otra clave. Puede que haya reinstalado Reflex Desk o que alguien se haya quedado con su código. Confírmalo con esa persona antes de entrar.".into()),
+                        Outcome::Tampered => (Some(Icon::ShieldAlert), "La identidad no cuadra".into(), "Se ha cortado por seguridad".into(), "Lo que ha llegado no coincide con la clave de ese PC. Vuelve a intentarlo; si se repite, no entres.".into()),
+                        Outcome::NoRoute => (Some(Icon::WifiOff), "No hay camino directo".into(), "No se ha podido conectar".into(), "Alguna de las dos redes no deja la conexión directa entre PC. Prueba desde otra red o con los dos PC en la misma.".into()),
+                        Outcome::RateLimited | Outcome::Blocked => (Some(Icon::Clock), "Demasiados intentos".into(), "Espera un poco".into(), outcome_text(o)),
+                        _ => (Some(Icon::TriangleAlert), "Algo ha fallado".into(), "No se ha podido conectar".into(), outcome_text(o)),
+                    };
+                    line(ui, ic, &s, &title, &note);
+                    let retry = !matches!(o, Outcome::Offline | Outcome::KeyChanged { .. } | Outcome::RateLimited | Outcome::Blocked);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        if let Outcome::KeyChanged { code, pubkey } = o {
+                            if Button::new("Es el mismo PC: entrar", Variant::OnBrand).show(ui, p).clicked() {
+                                acts.push(Act::TrustAgain(code.clone(), pubkey.clone()));
+                            }
+                        } else if retry && !code.is_empty() && Button::new("Volver a llamar", Variant::OnBrand).show(ui, p).clicked() {
+                            acts.push(Act::Call(code.clone()));
+                        }
+                        if Button::new("Cerrar", Variant::Ghost).show(ui, p).clicked() {
+                            acts.push(Act::DismissOutcome);
+                        }
+                    });
+                }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.adding.is_none() && ui::link(ui, p, "Añadir", None).clicked() {
-                    open_add = true;
-                }
-            });
         });
-        if open_add {
+    }
+
+    /// Petición entrante (o conectando tras aceptarla): la tarjeta a toda la ventana.
+    fn request_view(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
+            let full = ui.max_rect();
+            self.title_bar(ui, p, full.top());
+            let ctx = ui.ctx().clone();
+            let rect = Rect::from_min_max(pos2(full.left() + 12.0, full.top() + 44.0), full.max - vec2(12.0, 12.0));
+            let (remote, trust) = match &self.call.state {
+                State::Incoming { remote, trust, .. } => (remote.clone(), Some(*trust)),
+                State::Connecting { remote, .. } => (remote.clone(), None),
+                _ => return,
+            };
+            let name = self.name_of(&remote.code, &remote.name);
+            let thumb = if trust == Some(Trust::Unknown) { None } else { self.thumb(&ctx, &remote.code) };
+            let panel = split_card(ui, p, rect, thumb.as_ref(), &remote.code, false);
+            let title_size = (full.width() * 0.035).clamp(34.0, 50.0);
+            let title_size = if panel.width() < 360.0 { 30.0 } else { title_size };
+            let secs = self.call.seconds_left().unwrap_or(0);
+            let mut perms = self.perms;
+            centered(ui, panel, "peticion", |ui| {
+                let w = ui.available_width().min(460.0);
+                let Some(trust) = trust else {
+                    status(ui, None, "Conectando los dos PC", p.on_brand_soft);
+                    gap(ui, 10.0);
+                    ui.label(ui::job(&[Run(&format!("{name} va a entrar"), font(title_size, Weight::Bold), p.on_brand)], w));
+                    gap(ui, 12.0);
+                    ui.label(ui::job(&[Run("En unos segundos verás el aviso de que está dentro. Puedes cortar cuando quieras.", font(15.0, Weight::Regular), p.on_brand_soft)], w));
+                    gap(ui, 24.0);
+                    if Button::new("Cortar", Variant::Ghost).show(ui, p).clicked() {
+                        acts.push(Act::HangUp);
+                    }
+                    return;
+                };
+                ui.label(ui::job(&[Run(&format!("Se rechaza sola en {secs} s"), font(14.0, Weight::Semibold), p.on_brand_soft)], w));
+                gap(ui, 10.0);
+                ui.label(ui::job(&[Run(&format!("{name} quiere entrar en tu PC"), font(title_size, Weight::Bold), p.on_brand)], w));
+                gap(ui, 12.0);
+                let (ic, color, msg) = match trust {
+                    Trust::Known => (Icon::ShieldCheck, p.ok_on_brand, "Lo tienes guardado y su clave es la de siempre"),
+                    Trust::Unknown => (Icon::UserPlus, p.warn_on_brand, "Es la primera vez. Comprueba que el código es el suyo."),
+                    Trust::KeyChanged => (Icon::ShieldAlert, p.danger_on_brand, "Su clave ha cambiado, puede que no sea la misma persona. Si no esperabas la llamada, recházala."),
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(18.0, 22.0), Sense::hover());
+                    ui::icon(ui.painter(), ic, Rect::from_center_size(r.center(), vec2(18.0, 18.0)), color);
+                    let tw = if trust == Trust::KeyChanged { Weight::Medium } else { Weight::Regular };
+                    ui.label(ui::job(&[Run(msg, font(15.0, tw), p.on_brand)], w - 26.0));
+                });
+                gap(ui, 16.0);
+                ui::switch_row(ui, p, &mut perms.control, "Puede usar tu ratón y teclado", true, w);
+                gap(ui, 4.0);
+                ui::switch_row(ui, p, &mut perms.clipboard, "Puede usar tu portapapeles", true, w);
+                gap(ui, 20.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if trust == Trust::KeyChanged {
+                        if Button::new("Rechazar", Variant::OnBrand).show(ui, p).clicked() {
+                            acts.push(Act::Reject);
+                        }
+                        if Button::new("Dejar entrar igualmente", Variant::Ghost).show(ui, p).clicked() {
+                            acts.push(Act::Accept(perms));
+                        }
+                    } else {
+                        if Button::new("Dejar entrar", Variant::OnBrand).show(ui, p).clicked() {
+                            acts.push(Act::Accept(perms));
+                        }
+                        if Button::new("Rechazar", Variant::Ghost).show(ui, p).clicked() {
+                            acts.push(Act::Reject);
+                        }
+                    }
+                });
+            });
+            self.perms = perms;
+        });
+    }
+
+    /// Tus equipos como tarjetas: la del último con el que te conectaste, grande; las
+    /// demás pequeñas, y al final «Añadir equipo». Devuelve dónde acaba.
+    fn quick_grid(&mut self, ui: &mut Ui, p: &Palette, top: f32, x0: f32, w: f32, bottom_limit: f32, acts: &mut Vec<Act>) -> f32 {
+        let ctx = ui.ctx().clone();
+        if self.store.devices.is_empty() {
+            let h = (bottom_limit - top).clamp(240.0, 320.0);
+            let rect = Rect::from_min_size(pos2(x0, top), vec2(w, h));
+            ui.painter().rect_filled(rect, CornerRadius::same(28), p.peer_slot);
+            let inner = rect.shrink2(vec2(if w < 600.0 { 28.0 } else { 48.0 }, 28.0));
+            let mut open = false;
+            centered(ui, inner, "sin-equipos", |ui| {
+                let tw = ui.available_width().min(560.0);
+                ui.label(ui::job(&[Run("Aún no hay ninguna", font(34.0, Weight::Bold), p.on_peer)], tw));
+                gap(ui, 10.0);
+                ui.label(ui::job(&[Run("Cuando te conectes a un PC, se quedará aquí para volver a entrar con un clic.", font(15.0, Weight::Regular), p.on_peer)], tw));
+                gap(ui, 22.0);
+                open = Button::new("Añadir equipo", Variant::Primary).show(ui, p).clicked();
+            });
+            if open {
+                self.adding = Some((String::new(), String::new()));
+            }
+            return rect.bottom();
+        }
+        // El más reciente primero; los que nunca se han usado, al final.
+        let mut devices = self.store.devices.clone();
+        let last = |code: &str| self.store.last_session(code).map(|h| h.started).unwrap_or(i64::MIN);
+        devices.sort_by_key(|d| std::cmp::Reverse(last(&d.code)));
+        let gap_px = 12.0;
+        let n = devices.len() + 1; // y «Añadir equipo»
+        let mut rects = Vec::with_capacity(n);
+        let bottom;
+        if w >= 760.0 {
+            let unit = (w - gap_px * 3.0) / 4.0;
+            let row_h = ((bottom_limit - top - gap_px) / 2.0).clamp(150.0, 300.0);
+            rects.push(Rect::from_min_size(pos2(x0, top), vec2(unit * 2.0 + gap_px, row_h * 2.0 + gap_px)));
+            for i in 1..n {
+                let r = if i <= 4 {
+                    let (col, row) = ((i - 1) % 2, (i - 1) / 2);
+                    Rect::from_min_size(pos2(x0 + (unit + gap_px) * (2 + col) as f32, top + (row_h + gap_px) * row as f32), vec2(unit, row_h))
+                } else {
+                    let (col, row) = ((i - 5) % 4, (i - 5) / 4);
+                    Rect::from_min_size(pos2(x0 + (unit + gap_px) * col as f32, top + (row_h + gap_px) * (2 + row) as f32), vec2(unit, row_h))
+                };
+                rects.push(r);
+            }
+        } else {
+            let unit = (w - gap_px) / 2.0;
+            let row_h = 190.0;
+            rects.push(Rect::from_min_size(pos2(x0, top), vec2(w, 280.0)));
+            for i in 1..n {
+                let (col, row) = ((i - 1) % 2, (i - 1) / 2);
+                rects.push(Rect::from_min_size(pos2(x0 + (unit + gap_px) * col as f32, top + 280.0 + gap_px + (row_h + gap_px) * row as f32), vec2(unit, row_h)));
+            }
+        }
+        bottom = rects.iter().map(|r| r.bottom()).fold(top, f32::max);
+        for (i, d) in devices.iter().enumerate() {
+            let thumb = self.thumb(&ctx, &d.code);
+            self.quick_card(ui, p, rects[i], d, i == 0, thumb.as_ref(), acts);
+        }
+        // «Añadir equipo».
+        let r = rects[n - 1];
+        let resp = ui.interact(r, ui.scope_id().with("anadir-equipo"), Sense::click());
+        let fill = if resp.hovered() { p.peer_slot.lerp_to_gamma(p.on_peer, 0.06) } else { p.peer_slot };
+        ui.painter().rect_filled(r, CornerRadius::same(20), fill);
+        ui::focus_ring(ui, p, &resp, r, 20.0);
+        ui::icon(ui.painter(), Icon::Plus, Rect::from_center_size(r.center() - vec2(0.0, 14.0), vec2(22.0, 22.0)), p.on_peer);
+        ui.painter().text(r.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, "Añadir equipo", font(15.0, Weight::Semibold), p.on_peer);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
             self.adding = Some((String::new(), String::new()));
         }
-        gap(ui, 12.0);
-        if let Some((code, name)) = &mut self.adding {
-            let mut save = false;
-            let mut cancel = false;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui::field(ui, p, code, vec2(150.0, 44.0), font(15.0, Weight::Medium), "Código", true, false, 12.0);
-                ui::field(ui, p, name, vec2((w - 150.0 - 24.0 - 200.0).max(120.0), 44.0), font(15.0, Weight::Medium), "Nombre (Mamá, Trabajo...)", true, false, 12.0);
-                let valid = parse_code(code).is_some() && !name.trim().is_empty();
-                save = Button::new("Guardar", Variant::Primary).enabled(valid).show(ui, p).clicked();
-                cancel = Button::new("Cancelar", Variant::Quiet).show(ui, p).clicked();
-            });
-            gap(ui, 12.0);
-            if save {
-                if let Some(c) = parse_code(code) {
-                    let n: String = name.trim().chars().take(40).collect();
-                    self.store.add_device(&c, &n);
-                    self.presence_at = None;
+        bottom
+    }
+
+    fn quick_card(&mut self, ui: &mut Ui, p: &Palette, rect: Rect, d: &crate::store::Device, big: bool, thumb: Option<&egui::TextureHandle>, acts: &mut Vec<Act>) {
+        let ready = self.link == Link::Ready;
+        let online = self.store.online.contains(&d.code);
+        let radius = if big { 28u8 } else { 20u8 };
+        let footer_h = if big { 102.0 } else { 74.0 };
+        let resp = ui.interact(rect, ui.scope_id().with(("tarjeta", &d.code)), Sense::click());
+        let painter = ui.painter();
+        let base = if resp.hovered() { p.brand_screen.lerp_to_gamma(p.on_brand, 0.06) } else { p.brand_screen };
+        painter.rect_filled(rect, CornerRadius::same(radius), base);
+        let img = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - footer_h));
+        let img_radius = CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 };
+        // Sin servidor o apagado: la imagen un poco más oscura, opaca (sin el azul de detrás).
+        let dim = !ready || !online;
+        match thumb {
+            Some(t) => paint_cover(ui, t, img, img_radius, if dim && self.link != Link::Connecting { Color32::from_gray(150) } else { Color32::WHITE }),
+            None => {
+                ui.painter().rect_filled(img, img_radius, p.peer_slot);
+            }
+        }
+        ui::focus_ring(ui, p, &resp, rect, radius as f32);
+        if ready {
+            let (label, bg, fg) = if online { ("Encendido", p.on_brand, p.brand_screen) } else { ("Apagado", p.brand_screen, p.on_brand_soft) };
+            let f = font(13.0, Weight::Semibold);
+            let tw = ui::text_size(ui, label, &f).x;
+            let pill = Rect::from_min_size(rect.min + vec2(if big { 20.0 } else { 12.0 }, if big { 20.0 } else { 12.0 }), vec2(tw + 24.0, 30.0));
+            ui.painter().rect_filled(pill, CornerRadius::same(15), bg);
+            ui.painter().text(pill.center(), Align2::CENTER_CENTER, label, f, fg);
+        }
+        // Pie: nombre, última conexión y los tres puntos.
+        let pad_x = if big { 28.0 } else { 18.0 };
+        let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - footer_h), rect.max);
+        let dots = Rect::from_center_size(pos2(rect.right() - if big { 38.0 } else { 30.0 }, foot.center().y), vec2(44.0, 44.0));
+        let name_w = dots.left() - 8.0 - (rect.left() + pad_x);
+        let renaming = self.renaming.as_ref().is_some_and(|(c, _)| c == &d.code);
+        let sub = match self.store.last_session(&d.code) {
+            Some(h) => format!("{}, {}", day_text(h.started), duration_text(h.seconds)),
+            None => "Aún no has entrado".into(),
+        };
+        let name_size = fit_size(ui, &d.name, Weight::Bold, if big { 34.0 } else { 20.0 }, name_w).max(13.0);
+        let (name_y, sub_y) = if big { (foot.center().y - 12.0, foot.center().y + 20.0) } else { (foot.center().y - 9.0, foot.center().y + 15.0) };
+        if renaming {
+            let fr = Rect::from_min_size(pos2(rect.left() + pad_x - 6.0, foot.center().y - 20.0), vec2(name_w + 6.0, 40.0));
+            let mut c = ui.new_child(UiBuilder::new().max_rect(fr));
+            let (code, text_now) = self.renaming.as_mut().unwrap();
+            let code = code.clone();
+            let r = ui::field_fill(&mut c, p, text_now, fr.size(), font(16.0, Weight::Semibold), "Nombre", true, false, 10.0, p.band);
+            if self.rename_focus {
+                r.request_focus();
+                self.rename_focus = false;
+            }
+            let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            if escape {
+                self.renaming = None;
+            } else if r.lost_focus() || enter {
+                let new_name = text_now.trim().to_string();
+                if !new_name.is_empty() {
+                    self.store.rename_device(&code, &new_name);
                 }
-                self.adding = None;
-            } else if cancel {
-                self.adding = None;
+                self.renaming = None;
             }
+        } else {
+            ui.painter().text(pos2(rect.left() + pad_x, name_y), Align2::LEFT_CENTER, &d.name, font(name_size, if big { Weight::Bold } else { Weight::Semibold }), p.on_brand);
+            ui.painter().text(pos2(rect.left() + pad_x, sub_y), Align2::LEFT_CENTER, &sub, font(14.0, Weight::Medium), p.on_brand_soft);
         }
-        if total == 0 && self.adding.is_none() {
-            text(ui, "Aún no hay ninguno. Los PC en los que entras se guardan aquí solos, y también puedes añadirlos con su código.", 15.0, Weight::Regular, p.sub);
-            return;
+        let dresp = ui.interact(dots, ui.scope_id().with(("puntos", &d.code)), Sense::click());
+        if dresp.hovered() {
+            ui.painter().circle_filled(dots.center(), 22.0, p.on_brand_ghost);
         }
-        let mut remove = None;
-        // Rejilla de 4 columnas con hueco 28: un «Monitor pequeño» por equipo.
-        let cols = 4usize;
-        let cell = (w - 28.0 * (cols as f32 - 1.0)) / cols as f32;
-        let screen_h = cell * 10.0 / 16.0;
-        let item_h = screen_h + 12.0 + 6.0 + 10.0 + 24.0 + 22.0;
-        let devices = self.store.devices.clone();
-        let start = ui.cursor().min;
-        for (i, d) in devices.iter().enumerate() {
-            let (col, row) = (i % cols, i / cols);
-            let origin = pos2(start.x + col as f32 * (cell + 28.0), start.y + row as f32 * (item_h + 28.0));
-            let rect = Rect::from_min_size(origin, vec2(cell, item_h));
-            let resp = ui.interact(rect, ui.scope_id().with(("equipo", &d.code)), Sense::click());
-            let online = self.store.online.contains(&d.code);
-            let asleep = ready && !online;
-            let person = theme::person(d.swatch);
-            let screen = Rect::from_min_size(origin, vec2(cell, screen_h));
-            small_monitor(ui, p, screen, if asleep { None } else { Some(person) }, resp.hovered());
-            ui::focus_ring(ui, p, &resp, screen, 10.0);
-            let name_y = screen.bottom() + 12.0 + 6.0 + 10.0;
-            let name_size = fit_size(ui, &d.name, Weight::Semibold, 16.0, cell).max(12.0);
-            ui.painter().text(pos2(screen.center().x, name_y + 12.0), Align2::CENTER_CENTER, &d.name, font(name_size, Weight::Semibold), if asleep { p.sub } else { p.ink });
-            if ready {
-                let s = if online { "Encendido".to_string() } else { "Apagado".to_string() };
-                let tw = ui::text_size(ui, &s, &font(14.0, Weight::Regular)).x;
-                let cy = name_y + 24.0 + 11.0;
-                let x0 = screen.center().x - (tw + 13.0) / 2.0;
-                ui.painter().circle_filled(pos2(x0 + 3.5, cy), 3.5, if online { p.live } else { p.off });
-                ui.painter().text(pos2(x0 + 13.0, cy), Align2::LEFT_CENTER, &s, font(14.0, Weight::Regular), p.sub);
-            }
-            // Quitar: icono en la esquina de la pantalla al pasar por encima.
-            let del = Rect::from_min_size(pos2(screen.right() - 6.0 - 30.0, screen.top() + 6.0 + 2.0), vec2(28.0, 28.0));
-            let del_resp = ui.interact(del, ui.scope_id().with(("borrar", &d.code)), Sense::click());
-            if resp.hovered() || del_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(del, CornerRadius::same(8), p.bg.gamma_multiply(if del_resp.hovered() { 1.0 } else { 0.85 }));
-                ui::icon(ui.painter(), Icon::Trash, Rect::from_center_size(del.center(), vec2(15.0, 15.0)), p.ink);
-            }
-            if del_resp.clicked() {
-                remove = Some(d.code.clone());
-            } else if resp.clicked() && self.call.is_idle() && ready {
-                acts.push(Act::Call(d.code.clone()));
-            }
+        for dy in [-6.0, 0.0, 6.0] {
+            ui.painter().circle_filled(dots.center() + vec2(0.0, dy), 2.0, p.on_brand);
         }
-        let rows = devices.len().div_ceil(cols);
-        ui.allocate_exact_size(vec2(w, rows as f32 * item_h + (rows.saturating_sub(1)) as f32 * 28.0), Sense::hover());
-        if let Some(c) = remove {
-            self.store.remove_device(&c);
-            self.notice("Equipo quitado de tus equipos.", ToastKind::Normal, Icon::Info);
+        if resp.hovered() || dresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // Depuración: REFLEX_DESK_MENU abre el menú del primer equipo al arrancar.
+        let debug_menu = std::env::var_os("REFLEX_DESK_MENU").is_some() && self.menu.is_none() && ui.ctx().cumulative_pass_nr() == 10;
+        if dresp.clicked() || debug_menu {
+            // Otro clic en los mismos puntos lo cierra.
+            let open_here = self.menu.as_ref().is_some_and(|(c, _, _)| *c == d.code);
+            self.menu = if open_here && !debug_menu { None } else { Some((d.code.clone(), dots, ui.ctx().cumulative_pass_nr())) };
+        } else if resp.clicked() && !renaming && self.call.is_idle() && ready {
+            acts.push(Act::Call(d.code.clone()));
         }
     }
 
-    fn history_column(&mut self, ui: &mut Ui, p: &Palette, w: f32) {
-        ui.label(ui::job(&[Run("Últimas conexiones", font(20.0, Weight::Semibold), p.ink)], f32::INFINITY));
-        gap(ui, 12.0);
-        if self.store.history.is_empty() {
-            text(ui, "Aún no hay ninguna. Aquí verás quién ha entrado en este PC y en qué PC has entrado tú.", 15.0, Weight::Regular, p.sub);
-            return;
-        }
-        for h in self.store.history.iter().rev().take(6) {
-            let top = ui.cursor().min;
-            let rect = Rect::from_min_size(top, vec2(w, 60.0));
-            let person = self.person_of(&h.code);
-            ui.painter().rect_filled(Rect::from_center_size(pos2(rect.left() + 5.0, rect.top() + 21.0), vec2(10.0, 10.0)), CornerRadius::same(3), person.fill);
-            let who = self.name_of(&h.code, &h.name);
-            let runs: Vec<Run> = match h.direction {
-                Direction::Outgoing => vec![Run("Tú", font(15.0, Weight::Semibold), p.ink), Run(" entraste en ", font(15.0, Weight::Regular), p.sub), Run(&who, font(15.0, Weight::Semibold), p.ink)],
-                Direction::Incoming => vec![Run(&who, font(15.0, Weight::Semibold), p.ink), Run(" entró en ", font(15.0, Weight::Regular), p.sub), Run("este PC", font(15.0, Weight::Semibold), p.ink)],
+    /// Menú de los tres puntos de una tarjeta.
+    fn device_menu(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
+        let Some((code, dots, opened)) = self.menu.clone() else { return };
+        let ctx = ui.ctx().clone();
+        let screen = ctx.content_rect();
+        // Un globo que sale de los tres puntos: el «tallo» rodea los puntos y el menú
+        // se apoya en él, hacia arriba si cabe y, si no, hacia abajo.
+        let stem = Rect::from_center_size(dots.center(), vec2(44.0, 44.0));
+        let up = stem.top() - MENU_H >= screen.top() + 8.0;
+        let x = (stem.right() - MENU_W).max(screen.left() + 8.0);
+        let menu = if up { Rect::from_min_size(pos2(x, stem.top() - MENU_H), vec2(MENU_W, MENU_H)) } else { Rect::from_min_size(pos2(x, stem.bottom()), vec2(MENU_W, MENU_H)) };
+        let mut chosen = None;
+        let area = egui::Area::new(ui.scope_id().with("menu-equipo")).order(egui::Order::Foreground).fixed_pos(menu.min).show(&ctx, |ui| {
+            let painter = ui.painter().clone().with_clip_rect(screen);
+            let shadow = egui::epaint::Shadow { offset: [0, 12], blur: 32, spread: 0, color: p.shadow };
+            painter.add(shadow.as_shape(menu, CornerRadius::same(20)));
+            painter.add(shadow.as_shape(stem, CornerRadius::same(22)));
+            let (menu_r, stem_r) = if up {
+                (CornerRadius { nw: 20, ne: 20, sw: 20, se: 0 }, CornerRadius { nw: 0, ne: 0, sw: 22, se: 22 })
+            } else {
+                (CornerRadius { nw: 20, ne: 0, sw: 20, se: 20 }, CornerRadius { nw: 22, ne: 22, sw: 0, se: 0 })
             };
-            // El texto puede saltar de línea en ventanas estrechas: la fila crece.
-            let size = ui::paint_runs(ui, pos2(rect.left() + 24.0, rect.top() + 10.0), &runs, w - 24.0 - 100.0);
-            let date_y = rect.top() + 10.0 + size.y + 1.0;
-            ui.painter().text(pos2(rect.left() + 24.0, date_y), Align2::LEFT_TOP, when_text(h.started), font(13.0, Weight::Regular), p.sub);
-            ui.painter().text(pos2(rect.right(), rect.top() + 21.0), Align2::RIGHT_CENTER, duration_text(h.seconds), font(15.0, Weight::Regular), p.ink);
-            let row_h = (date_y + 18.0 + 10.0 - rect.top()).max(60.0);
-            ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+            painter.rect_filled(menu, menu_r, p.band);
+            painter.rect_filled(stem, stem_r, p.band);
+            // Curva hacia dentro donde el tallo se une al menú, para que parezca una sola pieza.
+            let f = 12.0;
+            let (corner, sign) = if up { (pos2(stem.left(), stem.top()), 1.0) } else { (pos2(stem.left(), stem.bottom()), -1.0) };
+            let center = corner + vec2(-f, sign * f);
+            let mut pts = vec![corner];
+            for i in 0..=12 {
+                let a = std::f32::consts::FRAC_PI_2 * i as f32 / 12.0;
+                pts.push(center + vec2(f * a.cos(), -sign * f * a.sin()));
+            }
+            painter.add(egui::Shape::convex_polygon(pts, p.band, egui::Stroke::NONE));
+            for dy in [-6.0, 0.0, 6.0] {
+                painter.circle_filled(dots.center() + vec2(0.0, dy), 2.0, p.ink);
+            }
+            let items: [(&str, Icon, Color32); 3] = [("Conectar", Icon::Monitor, p.ink), ("Cambiar nombre", Icon::Pencil, p.ink), ("Olvidar equipo", Icon::Trash, p.danger)];
+            for (i, (label, ic, color)) in items.iter().enumerate() {
+                let r = Rect::from_min_size(menu.min + vec2(8.0, 8.0 + 44.0 * i as f32), vec2(MENU_W - 16.0, 44.0));
+                let resp = ui.interact(r, ui.scope_id().with(("item", i)), Sense::click());
+                if resp.hovered() {
+                    painter.rect_filled(r, CornerRadius::same(12), p.well);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                ui::icon(&painter, *ic, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(18.0, 18.0)), *color);
+                painter.text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, *label, font(15.0, Weight::Medium), *color);
+                if resp.clicked() {
+                    chosen = Some(i);
+                }
+            }
+            ui.allocate_rect(menu, Sense::hover());
+        });
+        let outside = ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !stem.contains(p)));
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        match chosen {
+            Some(0) => {
+                if self.call.is_idle() && self.link == Link::Ready {
+                    acts.push(Act::Call(code.clone()));
+                }
+                self.menu = None;
+            }
+            Some(1) => {
+                let name = self.store.device(&code).map(|d| d.name.clone()).unwrap_or_default();
+                self.renaming = Some((code.clone(), name));
+                self.rename_focus = true;
+                self.menu = None;
+            }
+            Some(_) => {
+                self.store.remove_device(&code);
+                self.thumbs.remove(&code);
+                self.notice("Equipo olvidado.", ToastKind::Normal, Icon::Info);
+                self.menu = None;
+            }
+            None if escape || (outside && ctx.cumulative_pass_nr() > opened) => self.menu = None,
+            None => {}
+        }
+    }
+
+    /// «Añadir equipo»: ventana con su código y el nombre que le pones.
+    fn add_dialog(&mut self, ui: &mut Ui, p: &Palette) {
+        let Some((mut code, mut name)) = self.adding.take() else { return };
+        let ctx = ui.ctx().clone();
+        let screen = ctx.content_rect();
+        let mut close = false;
+        egui::Area::new(ui.scope_id().with("velo-anadir")).order(egui::Order::Middle).fixed_pos(screen.min).show(&ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(r, 0.0, p.scrim);
+            if resp.clicked() {
+                close = true;
+            }
+        });
+        let w = 440.0f32.min(screen.width() - 40.0);
+        let mut save = false;
+        egui::Area::new(ui.scope_id().with("anadir-equipo")).order(egui::Order::Foreground).fixed_pos(pos2(screen.center().x - w / 2.0, screen.center().y - 170.0)).show(&ctx, |ui| {
+            let top = ui.cursor().min;
+            let bg = ui.painter().add(egui::Shape::Noop);
+            let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(top + vec2(28.0, 28.0), vec2(w - 56.0, 600.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+            c.spacing_mut().item_spacing = vec2(10.0, 0.0);
+            let iw = w - 56.0;
+            text(&mut c, "Añadir equipo", 22.0, Weight::Semibold, p.ink);
+            gap(&mut c, 18.0);
+            text(&mut c, "Su código", 14.0, Weight::Medium, p.sub);
+            gap(&mut c, 6.0);
+            let r = ui::field(&mut c, p, &mut code, vec2(iw, 48.0), font(20.0, Weight::Semibold), "000 000 000", true, false, 14.0);
+            if r.changed() {
+                ui::group_code(c.ctx(), &r, &mut code);
+            }
+            gap(&mut c, 14.0);
+            text(&mut c, "Nombre", 14.0, Weight::Medium, p.sub);
+            gap(&mut c, 6.0);
+            ui::field(&mut c, p, &mut name, vec2(iw, 48.0), font(16.0, Weight::Medium), "Mamá, Trabajo...", true, false, 14.0);
+            gap(&mut c, 24.0);
+            let valid = parse_code(&code).is_some() && !name.trim().is_empty();
+            c.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                save = Button::new("Guardar", Variant::Primary).enabled(valid).show(ui, p).clicked();
+                if Button::new("Cancelar", Variant::Quiet).show(ui, p).clicked() {
+                    close = true;
+                }
+            });
+            let rect = Rect::from_min_max(top, pos2(top.x + w, c.min_rect().bottom() + 28.0));
+            ui.painter().set(bg, egui::Shape::rect_filled(rect, CornerRadius::same(28), p.band));
+            ui.allocate_rect(rect, Sense::hover());
+            if valid && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save = true;
+            }
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if save {
+            if let Some(c) = parse_code(&code) {
+                let n: String = name.trim().chars().take(40).collect();
+                self.store.add_device(&c, &n);
+                self.presence_at = None;
+            }
+        } else if !close {
+            self.adding = Some((code, name));
         }
     }
 }
@@ -1022,6 +1227,13 @@ impl DeskApp {
         let since = *since;
         {
             let shown = viewer.shown.lock().unwrap();
+            // Última imagen para la tarjeta de conexiones rápidas: a los 3 s y cada 30 s.
+            if let Some(f) = &shown.frame {
+                if self.store.settings.save_screens && since.elapsed() > Duration::from_secs(3) && self.shot_at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
+                    self.shot_at = Some(Instant::now());
+                    save_screen(remote.code.clone(), f.width, f.height, f.pixels.clone(), self.shots_tx.clone());
+                }
+            }
             if let Some(f) = &shown.frame {
                 if self.remote_tex.as_ref().map(|(_, s)| *s) != Some(shown.seq) {
                     let img = egui::ColorImage::from_rgba_unmultiplied([f.width, f.height], &f.pixels);
@@ -1036,7 +1248,6 @@ impl DeskApp {
             }
         }
         let name = self.name_of(&remote.code, &remote.name);
-        let person = self.person_of(&remote.code);
         let remote_perms = self.call.io.as_ref().and_then(|io| io.remote_perms());
         let control = remote_perms.is_some_and(|r| r.control);
         let mut ctrl_alt_del = false;
@@ -1045,58 +1256,57 @@ impl DeskApp {
         let full = self.fullscreen;
 
         if !full {
-            egui::Panel::top("barra-sesion").exact_size(60.0).frame(egui::Frame::new().fill(p.band)).show(ui, |ui| {
+            egui::Panel::top("barra-sesion").exact_size(64.0).frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
                 let r = ui.max_rect();
-                // Pareja: este PC, tiempo, el otro PC.
                 let cy = r.center().y;
-                let mut x = r.left() + 16.0;
-                ui::small_screen(ui, p, Rect::from_min_size(pos2(x, cy - 11.0), vec2(32.0, 22.0)), p.brand_screen);
-                x += 42.0;
-                let f = font(14.0, Weight::Semibold);
-                ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, "Este PC", f.clone(), p.ink);
-                x += ui::text_size(ui, "Este PC", &f).x + 10.0;
-                ui.painter().rect_filled(Rect::from_min_size(pos2(x, cy - 1.5), vec2(22.0, 3.0)), CornerRadius::same(2), p.ice);
-                x += 30.0;
+                let mut x = r.left() + 12.0;
+                // Miniatura de su pantalla, nombre y tiempo.
+                let th = Rect::from_min_size(pos2(x, cy - 20.0), vec2(64.0, 40.0));
+                match &self.remote_tex {
+                    Some((tex, _)) => paint_cover(ui, tex, th, CornerRadius::same(10), Color32::WHITE),
+                    None => {
+                        ui.painter().rect_filled(th, CornerRadius::same(10), p.peer_slot);
+                    }
+                }
+                x += 64.0 + 12.0;
+                let f = font(20.0, Weight::Semibold);
+                ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, &name, f.clone(), p.on_peer);
+                x += ui::text_size(ui, &name, &f).x + 12.0;
                 let t = since.elapsed().as_secs();
-                let time = format!("{}:{:02}", t / 60, t % 60);
+                let time = if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) };
                 let tf = font(13.0, Weight::Medium);
-                ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, &time, tf.clone(), p.live);
-                x += ui::text_size(ui, &time, &tf).x + 8.0;
-                ui.painter().rect_filled(Rect::from_min_size(pos2(x, cy - 1.5), vec2(22.0, 3.0)), CornerRadius::same(2), p.ice);
-                x += 32.0;
-                ui::small_screen(ui, p, Rect::from_min_size(pos2(x, cy - 11.0), vec2(32.0, 22.0)), person.fill);
-                x += 42.0;
-                ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, &name, f.clone(), p.ink);
-                x += ui::text_size(ui, &name, &f).x + 16.0;
+                ui.painter().text(pos2(x, cy + 1.0), Align2::LEFT_CENTER, &time, tf.clone(), p.on_peer);
+                x += ui::text_size(ui, &time, &tf).x + 16.0;
 
                 // Controles a la derecha.
-                let mut right = r.right() - 138.0 - 16.0;
-                let cut_b = Button::new("Cortar", Variant::Danger).icon(Icon::Unplug).height(40.0);
+                let mut right = r.right() - 138.0 - 12.0;
+                let cut_b = Button::new("Cortar", Variant::Danger).height(42.0);
                 right -= cut_b.size(ui).x;
-                if cut_b.show_at(ui, p, pos2(right, cy - 20.0)).clicked() {
+                if cut_b.show_at(ui, p, pos2(right, cy - 21.0)).clicked() {
                     cut = true;
                 }
-                right -= 8.0 + 40.0;
-                let fr = Rect::from_min_size(pos2(right, cy - 20.0), vec2(40.0, 40.0));
+                right -= 8.0 + 44.0;
+                let fr = Rect::from_min_size(pos2(right, cy - 22.0), vec2(44.0, 44.0));
                 let fresp = ui.interact(fr, ui.scope_id().with("completa"), Sense::click());
-                ui::paint_icon_button(ui, p, Icon::Maximize, fr, &fresp, 18.0, p.ink, 10.0);
+                ui::paint_icon_button(ui, p, Icon::Maximize, fr, &fresp, 18.0, p.on_peer, 22.0);
                 if fresp.clicked() {
                     toggle_full = true;
                 }
-                let cad = Button::new("Ctrl+Alt+Supr", Variant::Quiet).height(40.0).enabled(control);
+                let cad = Button::new("Ctrl+Alt+Supr", Variant::Quiet).height(42.0).enabled(control);
                 right -= 8.0 + cad.size(ui).x;
-                if cad.show_at(ui, p, pos2(right, cy - 20.0)).clicked() {
+                if cad.show_at(ui, p, pos2(right, cy - 21.0)).clicked() {
                     ctrl_alt_del = true;
                 }
                 ui::drag_area(ui, Rect::from_min_max(pos2(x, r.top()), pos2(right - 8.0, r.bottom())));
-                if let Some(a) = ui::window_buttons(ui, p, r.right(), r.top() + 8.0) {
+                if let Some(a) = ui::window_buttons(ui, p, r.right(), r.top() + 10.0) {
                     ui::apply_window_action(ui.ctx(), a);
                 }
             });
         }
 
         let mut image_rect = None;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(Color32::from_rgb(0x05, 0x06, 0x0C))).show(ui, |ui| {
+        let mut over_bar = false;
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(if full { Color32::BLACK } else { p.well })).show(ui, |ui| {
             let area = ui.max_rect();
             match &self.remote_tex {
                 Some((tex, _)) => {
@@ -1107,8 +1317,8 @@ impl DeskApp {
                     image_rect = Some(rect);
                 }
                 None => {
-                    ui::spinner(ui, area.center() - vec2(0.0, 16.0), 24.0, Color32::from_rgb(0xA9, 0xBF, 0xFF));
-                    ui.painter().text(area.center() + vec2(0.0, 12.0), Align2::CENTER_TOP, format!("Esperando la imagen de {name}"), font(15.0, Weight::Medium), Color32::from_rgb(0xD5, 0xDA, 0xE8));
+                    ui::spinner(ui, area.center() - vec2(0.0, 16.0), 24.0, p.on_peer);
+                    ui.painter().text(area.center() + vec2(0.0, 12.0), Align2::CENTER_TOP, format!("Esperando la imagen de {name}"), font(15.0, Weight::Medium), p.on_peer);
                 }
             }
             // Avisos sobre la imagen.
@@ -1118,31 +1328,40 @@ impl DeskApp {
                 }
             }
             if remote_perms.is_some() && !control {
-                let msg = format!("Solo puedes ver. {name} no te ha dejado usar su ratón y su teclado.");
+                let msg = "Solo puedes ver. No te han dejado usar el ratón ni el teclado.".to_string();
                 ui::toast(ui, p, area.center().x, area.bottom() - 72.0 - 45.0, ToastKind::Normal, Icon::Eye, &msg, None);
             }
             if full {
                 // En pantalla completa: arriba, al acercar el ratón, salir y cortar.
                 let hover = ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| h.y < area.top() + 60.0);
                 if hover {
-                    let r = Rect::from_center_size(pos2(area.center().x, area.top() + 26.0), vec2(260.0, 40.0));
-                    ui::card(ui, p, r, 20.0);
-                    let exit = Rect::from_min_size(r.min + vec2(6.0, 4.0), vec2(32.0, 32.0));
+                    // El ancho sale de lo que lleva dentro: con un nombre largo no se monta.
+                    let nf = font(14.0, Weight::Semibold);
+                    let cut_r = Button::new("Cortar", Variant::Danger).icon(Icon::Unplug).height(36.0);
+                    let cw = cut_r.size(ui).x;
+                    let nw = ui::text_size(ui, &name, &nf).x.min(360.0);
+                    let w = 6.0 + 36.0 + 10.0 + nw + 20.0 + cw + 6.0;
+                    let r = Rect::from_center_size(pos2(area.center().x, area.top() + 30.0), vec2(w, 48.0));
+                    ui::card(ui, p, r, 24.0);
+                    let exit = Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 18.0), vec2(36.0, 36.0));
                     let eresp = ui.interact(exit, ui.scope_id().with("salir-completa"), Sense::click());
-                    ui::paint_icon_button(ui, p, Icon::Minimize, exit, &eresp, 16.0, p.ink, 8.0);
+                    ui::paint_icon_button(ui, p, Icon::Minimize, exit, &eresp, 16.0, p.ink, 18.0);
                     if eresp.clicked() {
                         toggle_full = true;
                     }
-                    ui.painter().text(pos2(exit.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &name, font(13.0, Weight::Semibold), p.ink);
-                    let cut_r = Button::new("Cortar", Variant::Danger).icon(Icon::Unplug).height(32.0);
-                    let cw = cut_r.size(ui).x;
-                    if cut_r.show_at(ui, p, pos2(r.right() - 4.0 - cw, r.top() + 4.0)).clicked() {
+                    let name_rect = Rect::from_min_size(pos2(exit.right() + 10.0, r.top()), vec2(nw, r.height()));
+                    ui.painter().with_clip_rect(name_rect).text(pos2(name_rect.left(), r.center().y), Align2::LEFT_CENTER, &name, nf, p.ink);
+                    if cut_r.show_at(ui, p, pos2(r.right() - 6.0 - cw, r.center().y - 18.0)).clicked() {
                         cut = true;
+                    }
+                    // Los clics en la barra son para la barra, no para el otro PC.
+                    if ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| r.contains(h)) {
+                        over_bar = true;
                     }
                 }
             }
         });
-        drive_remote_input(&mut self.remote_input, &self.call, &ctx, image_rect, ctrl_alt_del);
+        drive_remote_input(&mut self.remote_input, &self.call, &ctx, if over_bar { None } else { image_rect }, ctrl_alt_del);
         if toggle_full {
             self.fullscreen = !self.fullscreen;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -1235,47 +1454,33 @@ impl DeskApp {
     }
 
     fn panel_view(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
-        let State::Live { remote, since, .. } = &self.call.state else { return };
-        let remote = remote.clone();
+        let State::Live { since, .. } = &self.call.state else { return };
         let since = *since;
-        let name = self.name_of(&remote.code, &remote.name);
-        let person = self.person_of(&remote.code);
         let mut perms = self.call.perms;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.band)).show(ui, |ui| {
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
             let r = ui.max_rect();
-            ui::drag_area(ui, Rect::from_min_size(r.min, vec2(r.width() - 56.0, 48.0)));
-            let x = r.left() + 20.0;
-            let w = r.width() - 40.0;
+            ui::drag_area(ui, Rect::from_min_size(r.min, vec2(r.width() - 56.0, 52.0)));
+            let x = r.left() + 24.0;
+            let w = r.width() - 48.0;
             // Cabecera.
-            ui::logo(ui.painter(), Rect::from_min_size(pos2(x, r.top() + 17.0), vec2(18.0, 18.0)));
-            ui.painter().text(pos2(x + 26.0, r.top() + 26.0), Align2::LEFT_CENTER, "Reflex Desk", font(13.0, Weight::Semibold), p.ink);
-            let small = Rect::from_min_size(pos2(r.right() - 20.0 - 32.0, r.top() + 10.0), vec2(32.0, 32.0));
+            ui.painter().text(pos2(x, r.top() + 30.0), Align2::LEFT_CENTER, "Reflex Desk", font(13.0, Weight::Medium), p.on_peer);
+            let small = Rect::from_min_size(pos2(r.right() - 24.0 - 32.0 + 6.0, r.top() + 14.0), vec2(32.0, 32.0));
             let sresp = ui.interact(small, ui.scope_id().with("encoger"), Sense::click());
-            ui::paint_icon_button(ui, p, Icon::Shrink, small, &sresp, 16.0, p.sub, 8.0);
+            ui::paint_icon_button(ui, p, Icon::Shrink, small, &sresp, 16.0, p.on_peer, 16.0);
             if sresp.clicked() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
-            // Quién.
-            let who_top = r.top() + 56.0;
-            let scr = Rect::from_min_size(pos2(x, who_top), vec2(64.0, 42.0));
-            ui.painter().rect_filled(scr, CornerRadius::same(7), p.bezel);
-            ui.painter().rect_filled(scr.shrink(3.0), CornerRadius::same(4), person.fill);
-            ui.painter().text(scr.center(), Align2::CENTER_CENTER, initial_of(&name).to_string(), font(20.0, Weight::Bold), person.ink);
-            let title = if perms.control { format!("{name} está controlando tu PC") } else { format!("{name} está viendo tu pantalla") };
-            let size = ui::paint_runs(ui, pos2(scr.right() + 14.0, who_top - 2.0), &[Run(&title, font(16.0, Weight::Semibold), p.ink)], w - 78.0);
             let elapsed = since.elapsed().as_secs();
-            let started = chrono::Local::now() - chrono::Duration::seconds(elapsed as i64);
-            let ago = if elapsed < 60 { "hace un momento".to_string() } else { format!("hace {}", duration_text(elapsed)) };
-            ui.painter().text(pos2(scr.right() + 14.0, who_top + size.y + 2.0), Align2::LEFT_TOP, format!("Desde las {}, {ago}", started.format("%H:%M")), font(14.0, Weight::Regular), p.sub);
+            let title = if elapsed < 60 { "Conectado hace un momento".to_string() } else { format!("Conectado desde hace {}", duration_text(elapsed)) };
+            ui.painter().text(pos2(x, r.top() + 74.0), Align2::LEFT_CENTER, title, font(22.0, Weight::Semibold), p.on_peer);
             // Interruptores.
-            let sw_top = who_top + 42.0f32.max(size.y + 22.0) + 14.0;
-            let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, sw_top), vec2(w, 100.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+            let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 104.0), vec2(w, 100.0))).layout(egui::Layout::top_down(egui::Align::Min)));
             child.spacing_mut().item_spacing.y = 4.0;
             ui::switch_row(&mut child, p, &mut perms.control, "Puede usar tu ratón y teclado", false, w);
             ui::switch_row(&mut child, p, &mut perms.clipboard, "Puede usar tu portapapeles", false, w);
             // Cortar.
-            let cut = Button::new("Cortar", Variant::Danger).icon(Icon::Unplug).wide(w);
-            if cut.show_at(ui, p, pos2(x, r.bottom() - 20.0 - 50.0)).clicked() {
+            let cut = Button::new("Cortar", Variant::Danger).wide(w);
+            if cut.show_at(ui, p, pos2(x, r.bottom() - 24.0 - 50.0)).clicked() {
                 acts.push(Act::HangUp);
             }
         });
@@ -1287,10 +1492,9 @@ impl DeskApp {
 
     /// Marco de color alrededor de la pantalla que se ve, con una pestaña arriba. No
     /// coge clics y está siempre encima.
-    fn control_frame(&mut self, ctx: &egui::Context) {
+    fn control_frame(&mut self, ctx: &egui::Context, p: &Palette) {
         let State::Live { remote, .. } = &self.call.state else { return };
         let name = self.name_of(&remote.code, &remote.name);
-        let person = self.person_of(&remote.code);
         let control = self.call.perms.control;
         let ppp = ctx.pixels_per_point();
         let (pos, size) = match &self.sent_monitor {
@@ -1308,24 +1512,42 @@ impl DeskApp {
             .with_active(false)
             .with_position(pos)
             .with_inner_size(size);
-        let tab = if control { format!("{name} está en tu PC") } else { format!("{name} está viendo tu pantalla") };
+        let tab = if control { format!("{name} controla tu PC") } else { format!("{name} ve tu pantalla") };
         // Diferido y no inmediato: eframe no siempre puede crear una ventana inmediata
         // (si el fotograma no sale del bucle de eventos), y entonces egui se cae con
         // «the user callback was never called».
-        let font_tab = font(14.0, Weight::Semibold);
+        let font_tab = font(16.0, Weight::Semibold);
+        let (fill, ink) = (p.brand_screen, p.on_brand);
         ctx.show_viewport_deferred(egui::ViewportId::from_hash_of("reflex-desk-marco"), builder, move |ui, _| {
+            hide_from_capture("Reflex Desk: marco");
             egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
                 let r = ui.ctx().content_rect();
                 let painter = ui.painter();
-                painter.rect_stroke(r, 0.0, egui::Stroke::new(8.0, person.fill), egui::StrokeKind::Inside);
+                painter.rect_stroke(r, 0.0, egui::Stroke::new(8.0, fill), egui::StrokeKind::Inside);
                 let f = font_tab.clone();
                 let tw = ui::text_size(ui, &tab, &f).x;
-                let t = Rect::from_min_size(pos2(r.center().x - (tw + 32.0) / 2.0, r.top()), vec2(tw + 32.0, 31.0));
-                painter.rect_filled(t, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, person.fill);
-                painter.text(t.center() + vec2(0.0, 1.0), Align2::CENTER_CENTER, &tab, f, person.ink);
+                let t = Rect::from_min_size(pos2(r.center().x - (tw + 48.0) / 2.0, r.top()), vec2(tw + 48.0, 40.0));
+                painter.rect_filled(t, CornerRadius { nw: 0, ne: 0, sw: 20, se: 20 }, fill);
+                painter.text(t.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, &tab, f, ink);
             });
         });
     }
+}
+
+/// Deja una ventana fuera de las capturas de pantalla (Windows 10 2004 o posterior):
+/// el marco se ve en este PC, pero no sale en la imagen que recibe el otro.
+fn hide_from_capture(title: &str) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if !hwnd.is_null() {
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = title;
 }
 
 // ---------------------------------------------------------------------------
@@ -1354,14 +1576,17 @@ impl DeskApp {
     fn settings_content(&mut self, ui: &mut Ui, p: &Palette, w: f32, two_cols: bool) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
-            let (r, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
-            ui.painter().circle_filled(r.center(), 20.0, if resp.hovered() { p.hover } else { p.band });
-            ui::focus_ring(ui, p, &resp, r, 20.0);
-            ui::icon(ui.painter(), Icon::ArrowLeft, Rect::from_center_size(r.center(), vec2(18.0, 18.0)), p.ink);
+            let (r, resp) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
+            ui.painter().circle_filled(r.center(), 22.0, if resp.hovered() { p.peer_slot.lerp_to_gamma(p.on_peer, 0.08) } else { p.peer_slot });
+            ui::focus_ring(ui, p, &resp, r, 22.0);
+            ui::icon(ui.painter(), Icon::ArrowLeft, Rect::from_center_size(r.center(), vec2(18.0, 18.0)), p.on_peer);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             if resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.view = View::Home;
             }
-            ui.label(ui::job(&[Run("Ajustes", font(34.0, Weight::Bold), p.ink)], f32::INFINITY));
+            ui.label(ui::job(&[Run("Ajustes", font(34.0, Weight::Bold), p.on_peer)], f32::INFINITY));
         });
         gap(ui, 24.0);
         let panel_w = if two_cols { w - 280.0 - 48.0 } else { w };
@@ -1369,14 +1594,15 @@ impl DeskApp {
         let mut changed = false;
         let mut go_new_code = false;
         let mut copied = false;
+        let mut screens_off = false;
         let s = &mut self.store.settings;
 
         section(ui, p, "Este PC", "Así te ven los demás cuando les pides entrar o te tienen guardado.", two_cols, panel_w, false, |ui| {
             row(ui, panel_w, |ui| {
-                text(ui, "Nombre", 14.0, Weight::Medium, p.sub);
+                text(ui, "Nombre", 14.0, Weight::Medium, p.on_peer);
                 gap(ui, 6.0);
                 let mut name = if s.pc_name.is_empty() { crate::store::windows_pc_name() } else { s.pc_name.clone() };
-                let resp = ui::field(ui, p, &mut name, vec2(420.0f32.min(panel_w - 48.0), 44.0), font(15.0, Weight::Medium), "", true, false, 12.0);
+                let resp = ui::field(ui, p, &mut name, vec2(420.0f32.min(panel_w - 56.0), 44.0), font(15.0, Weight::Medium), "", true, false, 12.0);
                 if resp.changed() {
                     s.pc_name = name.chars().take(40).collect();
                 }
@@ -1386,27 +1612,40 @@ impl DeskApp {
                 gap(ui, 6.0);
                 text(ui, "Lo ve quien te llama y quien te tiene guardado.", 13.0, Weight::Regular, p.sub);
             });
-            setting_row(ui, p, panel_w, "Tu código", &format_code(&code), |ui| {
-                if Button::new("Código nuevo", Variant::Quiet).show(ui, p).clicked() {
-                    go_new_code = true;
-                }
-            });
+            let top = ui.cursor().min;
+            ui.painter().text(top + vec2(0.0, 14.0), Align2::LEFT_TOP, "Tu código", font(15.0, Weight::Medium), p.on_peer);
+            ui.painter().text(top + vec2(0.0, 36.0), Align2::LEFT_TOP, format_code(&code), font(22.0, Weight::Bold), p.on_peer);
+            let b = Button::new("Código nuevo", Variant::Quiet);
+            let bw = b.size(ui).x;
+            if b.show_at(ui, p, pos2(top.x + panel_w - 56.0 - bw, top.y + 20.0)).clicked() {
+                go_new_code = true;
+            }
+            ui.allocate_exact_size(vec2(panel_w - 56.0, 72.0), Sense::hover());
         });
 
         section(ui, p, "Cuando alguien quiera entrar", "Nunca entra nadie sin que lo aceptes en ese momento.", two_cols, panel_w, true, |ui| {
             use crate::store::AcceptMode as A;
-            if ui::radio(ui, p, s.accept == A::AskAlways, "Preguntarme siempre", "Ves quién es y decides. Si no contestas en 30 segundos, se rechaza sola.", panel_w - 48.0).clicked() {
+            if ui::radio(ui, p, s.accept == A::AskAlways, "Preguntarme siempre", "Ves quién es y decides. Si no contestas en 30 segundos, se rechaza sola.", panel_w - 56.0).clicked() {
                 s.accept = A::AskAlways;
                 changed = true;
             }
             gap(ui, 8.0);
-            if ui::radio(ui, p, s.accept == A::Never, "No aceptar conexiones", "Nadie puede pedirte entrar hasta que lo vuelvas a cambiar.", panel_w - 48.0).clicked() {
+            if ui::radio(ui, p, s.accept == A::Never, "No aceptar conexiones", "Nadie puede pedirte entrar hasta que lo vuelvas a cambiar.", panel_w - 56.0).clicked() {
                 s.accept = A::Never;
                 changed = true;
             }
         });
 
-        section(ui, p, "Imagen", "Cómo se ve el PC de los demás.", two_cols, panel_w, false, |ui| {
+        section(ui, p, "Conexiones rápidas", "Los equipos que aparecen en el inicio.", two_cols, panel_w, false, |ui| {
+            setting_row(ui, p, panel_w, "Guardar la última imagen de cada pantalla", "Se queda solo en este PC. Si lo desactivas, las tarjetas van sin imagen.", |ui| {
+                if ui::switch(ui, p, &mut s.save_screens, false, true).changed() {
+                    screens_off = !s.save_screens;
+                    changed = true;
+                }
+            });
+        });
+
+        section(ui, p, "Imagen", "Cómo ves el PC de los demás.", two_cols, panel_w, false, |ui| {
             setting_row(ui, p, panel_w, "Usar la tarjeta gráfica para la imagen", "Desactívalo si la imagen se ve con fallos o rayas.", |ui| {
                 if ui::switch(ui, p, &mut s.use_gpu, false, true).changed() {
                     changed = true;
@@ -1460,6 +1699,10 @@ impl DeskApp {
         if changed {
             self.store.save_settings();
         }
+        if screens_off {
+            crate::store::forget_screens();
+            self.thumbs.clear();
+        }
         if go_new_code {
             self.confirm_new_code = true;
             self.view = View::Home;
@@ -1478,21 +1721,21 @@ fn section(ui: &mut Ui, p: &Palette, title: &str, help: &str, two_cols: bool, pa
     let head_w = if two_cols { 280.0 } else { panel_w };
     let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(start, vec2(head_w, 400.0))).layout(egui::Layout::top_down(egui::Align::Min)));
     c.spacing_mut().item_spacing.y = 0.0;
-    c.label(ui::job(&[Run(title, font(20.0, Weight::Semibold), p.ink)], head_w));
+    c.label(ui::job(&[Run(title, font(20.0, Weight::Semibold), p.on_peer)], head_w));
     if !help.is_empty() {
         gap(&mut c, 6.0);
-        c.label(ui::job(&[Run(help, font(14.0, Weight::Regular), p.sub)], head_w));
+        c.label(ui::job(&[Run(help, font(14.0, Weight::Regular), p.on_peer)], head_w));
     }
     let head_h = c.min_rect().height();
     let (panel_x, panel_top) = if two_cols { (start.x + 280.0 + 48.0, start.y) } else { (start.x, start.y + head_h + 16.0) };
     let bg = ui.painter().add(egui::Shape::Noop);
-    let pad = if padded { vec2(24.0, 24.0) } else { vec2(24.0, 8.0) };
+    let pad = if padded { vec2(28.0, 24.0) } else { vec2(28.0, 8.0) };
     let inner = Rect::from_min_size(pos2(panel_x + pad.x, panel_top + pad.y), vec2(panel_w - pad.x * 2.0, 2000.0));
     let mut c = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     c.spacing_mut().item_spacing.y = 0.0;
     add(&mut c);
     let panel = Rect::from_min_max(pos2(panel_x, panel_top), pos2(panel_x + panel_w, c.min_rect().bottom() + pad.y));
-    ui.painter().set(bg, egui::Shape::rect_filled(panel, CornerRadius::same(18), p.band));
+    ui.painter().set(bg, egui::Shape::rect_filled(panel, CornerRadius::same(28), p.band));
     let bottom = panel.bottom().max(start.y + head_h);
     ui.allocate_rect(Rect::from_min_max(start, pos2(start.x + 1.0, bottom)), Sense::hover());
 }
@@ -1500,20 +1743,20 @@ fn section(ui: &mut Ui, p: &Palette, title: &str, help: &str, two_cols: bool, pa
 /// Fila de ajuste libre (alto mínimo 68, relleno vertical 12).
 fn row(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui)) {
     let top = ui.cursor().min;
-    let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(top.x, top.y + 12.0), vec2(w - 48.0, 400.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+    let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(top.x, top.y + 12.0), vec2(w - 56.0, 400.0))).layout(egui::Layout::top_down(egui::Align::Min)));
     c.spacing_mut().item_spacing.y = 0.0;
     add(&mut c);
     let h = (c.min_rect().height() + 24.0).max(68.0);
-    ui.allocate_exact_size(vec2(w - 48.0, h), Sense::hover());
+    ui.allocate_exact_size(vec2(w - 56.0, h), Sense::hover());
 }
 
 /// Fila de ajuste con título y nota a la izquierda y el control a la derecha.
 fn setting_row(ui: &mut Ui, p: &Palette, w: f32, title: &str, note: &str, control: impl FnOnce(&mut Ui)) {
-    let inner_w = w - 48.0;
+    let inner_w = w - 56.0;
     let top = ui.cursor().min;
     let text_w = (inner_w - 320.0).max(180.0);
     // Se mide el texto antes para centrarlo en vertical con el control.
-    let title_job = ui::job(&[Run(title, font(15.0, Weight::Medium), p.ink)], text_w);
+    let title_job = ui::job(&[Run(title, font(15.0, Weight::Medium), p.on_peer)], text_w);
     let note_job = ui::job(&[Run(note, font(14.0, Weight::Regular), p.sub)], text_w);
     let (title_h, note_h) = ui.fonts_mut(|f| (f.layout_job(title_job.clone()).size().y, f.layout_job(note_job.clone()).size().y));
     let text_h = title_h + if note.is_empty() { 0.0 } else { 2.0 + note_h };
@@ -1535,6 +1778,44 @@ fn setting_row(ui: &mut Ui, p: &Palette, w: f32, title: &str, note: &str, contro
 // Avisos y textos.
 
 impl DeskApp {
+    /// Actualizaciones. El exe suelto y el portable se actualizan solos, pero nunca con
+    /// una llamada en marcha; el instalado pregunta, porque Windows pide permiso.
+    fn update_view(&mut self, ui: &mut Ui, p: &Palette) {
+        use crate::update::Stage;
+        let ctx = ui.ctx().clone();
+        let stage = self.updater.stage();
+        let idle = self.call.is_idle();
+        let r = ctx.content_rect();
+        let (x, y) = (r.center().x, r.bottom() - 32.0 - 45.0 - 57.0 * self.notices.len() as f32);
+        match &stage {
+            Stage::Available(rel) if idle && rel.installs_silently() => self.updater.install(&ctx),
+            Stage::Available(rel) if idle => {
+                let text = format!("Hay una versión nueva. Reflex Desk {}.", rel.version);
+                let action = if rel.can_install() { "Actualizar" } else { "Descargar" };
+                if ui::toast(ui, p, x, y, ToastKind::Normal, Icon::Info, &text, Some(action)) {
+                    if rel.can_install() {
+                        self.updater.install(&ctx);
+                    } else {
+                        ctx.open_url(egui::OpenUrl::new_tab(&rel.page));
+                        self.updater.dismiss();
+                    }
+                }
+            }
+            Stage::Downloading { version, progress } => {
+                let text = format!("Actualizando a la {version}. {:.0} %, se volverá a abrir sola.", progress * 100.0);
+                ui::toast(ui, p, x, y, ToastKind::Normal, Icon::Info, &text, None);
+            }
+            Stage::Restarting => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Stage::Failed { error, .. } => {
+                let text = format!("No se pudo actualizar. {error}");
+                if ui::toast(ui, p, x, y, ToastKind::Error, Icon::TriangleAlert, &text, Some("Cerrar")) {
+                    self.updater.dismiss();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn paint_notices(&mut self, ui: &mut Ui, p: &Palette) {
         let now = Instant::now();
         self.notices.retain(|n| n.until > now);
@@ -1647,3 +1928,7 @@ fn set_autostart(on: bool) {
         crate::logs::log(format!("Arranque con Windows: {e}"));
     }
 }
+
+/// Menú de los tres puntos de las conexiones rápidas.
+const MENU_W: f32 = 232.0;
+const MENU_H: f32 = 8.0 + 44.0 * 3.0 + 8.0;

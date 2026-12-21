@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+  <!-- Reflex Desk: una pantalla con el cursor de quien entra desde otro PC -->
+  <rect width="160" height="160" rx="36" fill="#001489"/>
+  <rect x="24" y="34" width="112" height="76" rx="14" fill="#A9BFFF"/>
+  <rect x="72" y="110" width="16" height="12" fill="#A9BFFF"/>
+  <rect x="54" y="120" width="52" height="10" rx="5" fill="#A9BFFF"/>
+  <path d="M66 48 L66 96 L77 85 L86 103 L95 99 L86 81 L101 81 Z" fill="#FFFFFF" stroke="#001489" stroke-width="4" stroke-linejoin="round"/>
+</svg>
