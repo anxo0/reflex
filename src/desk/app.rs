@@ -1309,12 +1309,16 @@ impl DeskApp {
             .with_position(pos)
             .with_inner_size(size);
         let tab = if control { format!("{name} está en tu PC") } else { format!("{name} está viendo tu pantalla") };
-        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("reflex-desk-marco"), builder, move |ui, _| {
+        // Diferido y no inmediato: eframe no siempre puede crear una ventana inmediata
+        // (si el fotograma no sale del bucle de eventos), y entonces egui se cae con
+        // «the user callback was never called».
+        let font_tab = font(14.0, Weight::Semibold);
+        ctx.show_viewport_deferred(egui::ViewportId::from_hash_of("reflex-desk-marco"), builder, move |ui, _| {
             egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
                 let r = ui.ctx().content_rect();
                 let painter = ui.painter();
                 painter.rect_stroke(r, 0.0, egui::Stroke::new(8.0, person.fill), egui::StrokeKind::Inside);
-                let f = font(14.0, Weight::Semibold);
+                let f = font_tab.clone();
                 let tw = ui::text_size(ui, &tab, &f).x;
                 let t = Rect::from_min_size(pos2(r.center().x - (tw + 32.0) / 2.0, r.top()), vec2(tw + 32.0, 31.0));
                 painter.rect_filled(t, CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, person.fill);
