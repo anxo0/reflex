@@ -64,6 +64,8 @@ pub struct DeskApp {
     pending_admin: Option<Arc<crate::admin::AdminLink>>,
     /// En el panel flotante, los ajustes rápidos a la vista en vez de los permisos.
     quick_settings: bool,
+    /// Lo que mide de alto el panel ahora: crece con más de tres pantallas.
+    panel_h: f32,
     /// Pantallas de este PC, para la petición, y cuándo se miraron.
     my_screens: (Vec<crate::capture::Monitor>, Option<Instant>),
     /// Las que se han quitado en la petición: no se van a enseñar.
@@ -179,6 +181,7 @@ impl DeskApp {
             ask_admin: false,
             pending_admin: None,
             quick_settings: false,
+            panel_h: PANEL_SIZE.y,
             my_screens: (Vec::new(), None),
             hidden_screens: Default::default(),
             request_h: 0.0,
@@ -399,6 +402,9 @@ impl DeskApp {
                     self.notice(n, ToastKind::Warn, Icon::TriangleAlert);
                 }
             }
+        }
+        if let Some((gone, now)) = self.call.io.as_ref().and_then(|io| io.take_lost_screen()) {
+            self.notice(format!("Ya no puedes ver la pantalla {gone}. Ahora estás en la {now}."), ToastKind::Normal, Icon::EyeOff);
         }
         // Los finales normales se cuentan con un aviso; los fallos, en la pantalla.
         if let Some(o) = &self.call.outcome {
@@ -983,7 +989,9 @@ impl DeskApp {
             let secs = self.call.seconds_left().unwrap_or(0);
             let mut perms = self.perms;
             if self.my_screens.1.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
-                self.my_screens = (crate::capture::monitors(), Some(Instant::now()));
+                let mut list = crate::capture::monitors();
+                list.extend(debug_screens(list.len()));
+                self.my_screens = (list, Some(Instant::now()));
                 let list = &self.my_screens.0;
                 self.hidden_screens.retain(|n| list.iter().any(|m| m.name == *n));
                 if list.iter().all(|m| self.hidden_screens.contains(&m.name)) {
@@ -1000,7 +1008,8 @@ impl DeskApp {
             let out = egui::ScrollArea::vertical().scroll_bar_visibility(bar).auto_shrink(false).show(&mut area, |ui| {
             let at = Rect::from_min_size(ui.min_rect().min, panel.size());
             let h = centered(ui, at, "peticion", |ui| {
-                let w = ui.available_width().min(460.0);
+                let w = ui.available_width().min(480.0);
+                let small = full.height() < 720.0;
                 let Some(trust) = trust else {
                     status(ui, None, "Conectando los dos PC", p.on_brand_soft);
                     gap(ui, 10.0);
@@ -1026,26 +1035,44 @@ impl DeskApp {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (r, _) = ui.allocate_exact_size(vec2(18.0, 22.0), Sense::hover());
                     ui::icon(ui.painter(), ic, Rect::from_center_size(r.center(), vec2(18.0, 18.0)), color);
-                    let tw = if trust == Trust::KeyChanged { Weight::Medium } else { Weight::Regular };
-                    ui.add(egui::Label::new(ui::job(&[Run(msg, font(15.0, tw), p.on_brand)], w - 26.0)).wrap());
+                    let (tw, ink) = match trust {
+                        Trust::Known => (Weight::Regular, p.on_brand_soft),
+                        Trust::Unknown => (Weight::Medium, p.warn_on_brand),
+                        Trust::KeyChanged => (Weight::Medium, p.on_brand),
+                    };
+                    ui.add(egui::Label::new(ui::job(&[Run(msg, font(15.0, tw), ink)], w - 26.0)).wrap());
                 });
-                gap(ui, 16.0);
-                ui::switch_row(ui, p, &mut perms.control, "Puede usar tu ratón y teclado", true, w, true);
-                gap(ui, 4.0);
-                ui::switch_row(ui, p, &mut perms.clipboard, "Puede usar tu portapapeles", true, w, true);
-                gap(ui, 4.0);
-                ui::switch_row(ui, p, &mut perms.audio, "Puede escuchar el audio de tu PC", true, w, true);
-                gap(ui, 4.0);
+                gap(ui, if small { 14.0 } else { 20.0 });
+                // Lo de siempre en un bloque; lo de administrador, aparte.
+                let row = if small { 38.0 } else { 46.0 };
+                ui::ask_group(ui, p, w, row, &mut [
+                    ui::Ask { on: &mut perms.control, icon: Icon::Cursor, text: "Puede usar tu ratón y teclado", note: "", enabled: true },
+                    ui::Ask { on: &mut perms.clipboard, icon: Icon::Clipboard, text: "Puede usar tu portapapeles", note: "", enabled: true },
+                    ui::Ask { on: &mut perms.audio, icon: Icon::Volume, text: "Puede escuchar el audio de tu PC", note: "", enabled: true },
+                ]);
+                gap(ui, 8.0);
                 *ask_admin &= perms.control;
-                ui::switch_row(ui, p, ask_admin, "Puede usar ventanas de administrador", true, w, perms.control);
-                ui.horizontal(|ui| {
-                    ui.add_space(52.0);
-                    let note = if perms.control { "Al aceptar, Windows te pedirá confirmarlo" } else { "Necesita el ratón y el teclado" };
-                    ui.label(ui::job(&[Run(note, font(13.0, Weight::Regular), p.on_brand_soft)], w - 52.0));
-                });
+                let note = if perms.control { "Al aceptar, Windows te pedirá confirmarlo" } else { "Necesita el ratón y el teclado" };
+                ui::ask_group(ui, p, w, if small { 50.0 } else { 60.0 }, &mut [ui::Ask { on: ask_admin, icon: Icon::Shield, text: "Puede usar ventanas de administrador", note, enabled: perms.control }]);
                 if my_screens.len() > 1 {
-                    gap(ui, 14.0);
-                    share_screens(ui, p, my_screens, hidden, w, if full.height() < 720.0 { 44.0 } else { 60.0 });
+                    gap(ui, if small { 12.0 } else { 18.0 });
+                    // Hasta tres, colocadas como en Windows; con más, en línea.
+                    let n = my_screens.len();
+                    let tile = if small { 40.0 } else { 58.0 };
+                    let rects = if n <= 3 {
+                        desk_rects(my_screens, w, tile)
+                    } else {
+                        let cols = n.min(6);
+                        row_rects(n, cols, vec2(((w + 6.0) / cols as f32 - 6.0).min(104.0), tile))
+                    };
+                    let shown = |m: &crate::capture::Monitor| !hidden.contains(&m.name);
+                    let last = my_screens.iter().filter(|m| shown(m)).count() == 1;
+                    let tiles: Vec<_> = my_screens.iter().enumerate().map(|(i, m)| share_tile(i + 1, m, shown(m), false, last)).collect();
+                    if let Some(m) = share_tiles(ui, p, &tiles, &rects, w, true, false).map(|i| &my_screens[i]) {
+                        if !hidden.remove(&m.name) {
+                            hidden.insert(m.name.clone());
+                        }
+                    }
                 }
                 gap(ui, 20.0);
                 ui.horizontal(|ui| {
@@ -1530,38 +1557,38 @@ impl DeskApp {
                 }
                 let t = ui.ctx().animate_bool_with_time_and_easing(key, near, 0.22, egui::emath::easing::cubic_out);
                 if t > 0.0 {
-                    let nf = font(14.0, Weight::Semibold);
-                    let cut_r = Button::new("Cortar", Variant::Danger).height(36.0);
+                    let nf = font(15.0, Weight::Semibold);
+                    let cut_r = Button::new("Cortar", Variant::Danger).height(40.0);
                     let cw = cut_r.size(ui).x;
-                    let sw = screens.as_ref().map(|s| screen_picker_width(s) + 10.0).unwrap_or(0.0);
+                    let sw = screens.as_ref().map(|s| screen_picker_width(s) + 8.0).unwrap_or(0.0);
                     let nw = ui::text_size(ui, &name, &nf).x.min(320.0);
-                    let w = 6.0 + 36.0 + 10.0 + nw + 12.0 + 36.0 + 10.0 + sw + cw + 6.0;
+                    let w = 6.0 + 40.0 + 8.0 + nw + 12.0 + 40.0 + 8.0 + sw + 4.0 + cw + 6.0;
                     // Baja desde fuera de la pantalla y aparece a la vez.
-                    let y = area.top() - 40.0 + 70.0 * t;
-                    let r = Rect::from_center_size(pos2(area.center().x, y), vec2(w, 48.0));
+                    let y = area.top() - 38.0 + 70.0 * t;
+                    let r = Rect::from_center_size(pos2(area.center().x, y), vec2(w, 52.0));
                     let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("isla-capa"));
                     let mut bar = ui.new_child(UiBuilder::new().layer_id(layer).max_rect(r));
                     bar.set_opacity(t);
-                    ui::card(&mut bar, p, r, 24.0);
-                    let exit = Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 18.0), vec2(36.0, 36.0));
+                    ui::card(&mut bar, p, r, 26.0);
+                    let exit = Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 20.0), vec2(40.0, 40.0));
                     let eresp = bar.interact(exit, bar.scope_id().with("salir-completa"), Sense::click());
-                    ui::paint_icon_button(&mut bar, p, Icon::Minimize, exit, &eresp, 16.0, p.ink, 18.0);
+                    ui::paint_icon_button(&mut bar, p, Icon::Minimize, exit, &eresp, 18.0, p.ink, 20.0);
                     if eresp.clicked() {
                         toggle_full = true;
                     }
-                    let name_rect = Rect::from_min_size(pos2(exit.right() + 10.0, r.top()), vec2(nw, r.height()));
+                    let name_rect = Rect::from_min_size(pos2(exit.right() + 8.0, r.top()), vec2(nw, r.height()));
                     bar.painter().with_clip_rect(name_rect).text(pos2(name_rect.left(), r.center().y), Align2::LEFT_CENTER, &name, nf, p.ink);
-                    let sb = Rect::from_min_size(pos2(name_rect.right() + 12.0, r.center().y - 18.0), vec2(36.0, 36.0));
+                    let sb = Rect::from_min_size(pos2(name_rect.right() + 12.0, r.center().y - 20.0), vec2(40.0, 40.0));
                     if sound_button(&mut bar, p, sb, &sound, p.ink) {
                         toggle_sound = true;
                     }
                     if let Some(sc) = &screens {
-                        let x = sb.right() + 10.0;
+                        let x = sb.right() + 8.0;
                         if let Some(i) = screen_picker(&mut bar, p, pos2(x, r.center().y - 18.0), sc, true) {
                             choose = Some(i);
                         }
                     }
-                    if cut_r.show_at(&mut bar, p, pos2(r.right() - 6.0 - cw, r.center().y - 18.0)).clicked() {
+                    if cut_r.show_at(&mut bar, p, pos2(r.right() - 6.0 - cw, r.center().y - 20.0)).clicked() {
                         cut = true;
                     }
                     // Los clics en la barra son para la barra, no para el otro PC.
@@ -1679,64 +1706,106 @@ fn debug_hidden_screens() -> std::collections::HashSet<String> {
     crate::capture::monitors().into_iter().enumerate().filter(|(i, _)| i + 1 != only).map(|(_, m)| m.name).collect()
 }
 
+/// Las pantallas que salen en los ajustes rápidos.
+fn panel_screens(io: &crate::session_io::Shared) -> Vec<(usize, crate::capture::Monitor, bool)> {
+    let mut list = io.shared_screens();
+    for m in debug_screens(list.len()) {
+        list.push((list.len() + 1, m, list.len() % 2 == 0));
+    }
+    list
+}
+
+/// Solo en depuración: con `REFLEX_DESK_PANTALLAS=6`, las que faltan hasta 6, fingidas.
+fn debug_screens(have: usize) -> Vec<crate::capture::Monitor> {
+    let n = std::env::var("REFLEX_DESK_PANTALLAS").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    (have..n).map(|i| crate::capture::Monitor { name: format!("fingida {}", i + 1), left: 1920 * (i as i32 - 1), top: 300, width: 1920, height: 1080, primary: false }).collect()
+}
+
 /// Qué pantallas de este PC se van a ver, dicho en una frase.
 fn share_text(on: &[usize], total: usize) -> String {
     match on {
         _ if on.len() == total => "Puede ver todas tus pantallas".into(),
         [n] => format!("Solo puede ver la pantalla {n}"),
+        _ if total > 4 => format!("Puede ver {} de tus {total} pantallas", on.len()),
         [rest @ .., last] => format!("Puede ver las pantallas {} y {last}", rest.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")),
         [] => String::new(),
     }
 }
 
-/// Las pantallas de este PC, colocadas como están en la mesa: se pulsa cada una para
-/// dejar verla o no. Siempre queda al menos una.
-fn share_screens(ui: &mut Ui, p: &Palette, screens: &[crate::capture::Monitor], hidden: &mut std::collections::HashSet<String>, width: f32, tile: f32) {
-    let on: Vec<usize> = screens.iter().enumerate().filter(|(_, m)| !hidden.contains(&m.name)).map(|(i, _)| i + 1).collect();
-    ui.label(ui::job(&[Run(&share_text(&on, screens.len()), font(15.0, Weight::Medium), p.on_brand)], width));
-    gap(ui, 10.0);
+/// Una pantalla de este PC en el selector de las que se enseñan.
+struct ShareTile {
+    n: usize,
+    hint: String,
+    shown: bool,
+    /// Si el otro PC la está viendo.
+    seen: bool,
+}
+
+fn share_tile(n: usize, m: &crate::capture::Monitor, shown: bool, seen: bool, last: bool) -> ShareTile {
+    let hint = if shown && last {
+        "Tiene que ver al menos una".to_string()
+    } else {
+        format!("{} la pantalla {n}{} ({}x{})", if shown { "No enseñar" } else { "Enseñar" }, if m.primary { ", la principal" } else { "" }, m.width, m.height)
+    };
+    ShareTile { n, hint, shown, seen }
+}
+
+/// `n` pantallas en filas de `cols`, cada una de `tile` y a 6 de la siguiente.
+fn row_rects(n: usize, cols: usize, tile: egui::Vec2) -> Vec<Rect> {
+    (0..n).map(|i| Rect::from_min_size(pos2((i % cols) as f32 * (tile.x + 6.0), (i / cols) as f32 * (tile.y + 6.0)), tile)).collect()
+}
+
+/// Las pantallas colocadas como en Windows: una más alta que otra, a su lado o encima.
+/// La más alta mide `tile`.
+fn desk_rects(screens: &[crate::capture::Monitor], width: f32, tile: f32) -> Vec<Rect> {
     let left = screens.iter().map(|m| m.left).min().unwrap_or(0);
     let top = screens.iter().map(|m| m.top).min().unwrap_or(0);
     let right = screens.iter().map(|m| m.left + m.width as i32).max().unwrap_or(1);
     let bottom = screens.iter().map(|m| m.top + m.height as i32).max().unwrap_or(1);
     let (tw, th) = ((right - left).max(1) as f32, (bottom - top).max(1) as f32);
     let tallest = screens.iter().map(|m| m.height).max().unwrap_or(1).max(1) as f32;
-    let scale = (width / tw).min(tile * 2.0 / th).min(tile / tallest);
-    let (area, _) = ui.allocate_exact_size(vec2(width, th * scale), Sense::hover());
-    for (i, m) in screens.iter().enumerate() {
-        let min = area.min + vec2((m.left - left) as f32, (m.top - top) as f32) * scale;
-        let r = Rect::from_min_size(min, vec2(m.width as f32, m.height as f32) * scale).shrink(2.0);
-        let shown = !hidden.contains(&m.name);
-        let last = shown && on.len() == 1;
-        let hint = if last {
-            "Tiene que ver al menos una".to_string()
-        } else {
-            format!("{} la pantalla {}{} ({}x{})", if shown { "No enseñar" } else { "Enseñar" }, i + 1, if m.primary { ", la principal" } else { "" }, m.width, m.height)
-        };
-        let resp = ui.interact(r, ui.scope_id().with(("compartir", i)), Sense::click()).on_hover_text(hint);
-        let t = ui.ctx().animate_bool_with_time(resp.id.with("on"), shown, 0.15);
-        let mut fill = p.switch_off.gamma_multiply(0.0).lerp_to_gamma(p.switch_on, t);
-        if resp.hovered() && !shown {
-            fill = p.switch_off;
-        }
-        ui.painter().rect_filled(r, CornerRadius::same(6), fill);
-        if !shown {
-            ui.painter().rect_stroke(r, CornerRadius::same(6), egui::Stroke::new(1.5, p.on_brand_soft), egui::StrokeKind::Inside);
-        }
-        let ink = if shown { p.brand_screen } else { p.on_brand_soft };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, (i + 1).to_string(), font(20.0, Weight::Semibold), ink);
-        ui::focus_ring(ui, p, &resp, r, 6.0);
-        if resp.hovered() && !last {
+    let scale = ((width + 4.0) / tw).min((tile + 4.0) * 2.0 / th).min((tile + 4.0) / tallest);
+    let rect = |m: &crate::capture::Monitor| {
+        let min = pos2((m.left - left) as f32, (m.top - top) as f32) * scale;
+        Rect::from_min_size(min, vec2(m.width as f32, m.height as f32) * scale - vec2(4.0, 4.0))
+    };
+    screens.iter().map(rect).collect()
+}
+
+/// Las pantallas de este PC, cada una en su sitio de `rects`, con la frase que lo resume:
+/// se pulsa cada una para dejar verla o no. Siempre queda al menos una. `locked`: ahora
+/// no se pueden dar más. Devuelve la que se pulse.
+fn share_tiles(ui: &mut Ui, p: &Palette, tiles: &[ShareTile], rects: &[Rect], width: f32, on_brand: bool, locked: bool) -> Option<usize> {
+    let on: Vec<usize> = tiles.iter().filter(|t| t.shown).map(|t| t.n).collect();
+    let ink = if on_brand { p.on_brand } else { p.on_peer };
+    ui.label(ui::job(&[Run(&share_text(&on, tiles.len()), font(15.0, Weight::Semibold), ink)], width));
+    gap(ui, 10.0);
+    let (area, _) = ui.allocate_exact_size(vec2(width, rects.iter().map(|r| r.bottom()).fold(0.0, f32::max)), Sense::hover());
+    let mut picked = None;
+    for (i, (t, r)) in tiles.iter().zip(rects).enumerate() {
+        let r = r.translate(area.min.to_vec2());
+        let fixed = (t.shown && on.len() == 1) || (!t.shown && locked);
+        let resp = ui.interact(r, ui.scope_id().with(("compartir", t.n)), if fixed { Sense::hover() } else { Sense::click() }).on_hover_text(&t.hint);
+        let k = ui.ctx().animate_bool_with_time(resp.id.with("on"), t.shown, 0.15);
+        let (off, lit) = if on_brand { ((p.on_brand_ghost, p.on_brand), (p.switch_on, theme::ON_GREEN)) } else { ((p.peer_slot, p.on_peer), (p.action, p.plug_btn_ink)) };
+        let mut fill = off.0.lerp_to_gamma(lit.0, k);
+        let text = if t.shown { lit.1 } else { off.1 };
+        if !fixed && resp.hovered() {
+            fill = fill.lerp_to_gamma(text, 0.08);
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if resp.clicked() && !last {
-            if shown {
-                hidden.insert(m.name.clone());
-            } else {
-                hidden.remove(&m.name);
-            }
+        ui.painter().rect_filled(r, CornerRadius::same(10), fill);
+        let c = r.center() - vec2(0.0, if t.seen { 8.0 } else { 0.0 });
+        ui.painter().text(c, Align2::CENTER_CENTER, t.n.to_string(), font(20.0, Weight::Bold), text);
+        if t.seen {
+            ui.painter().text(c + vec2(0.0, 21.0), Align2::CENTER_CENTER, "La ve ahora", font(13.0, Weight::Medium), text);
+        }
+        ui::focus_ring(ui, p, &resp, r, 10.0);
+        if resp.clicked() {
+            picked = Some(i);
         }
     }
+    picked
 }
 
 /// Ancho del selector de pantallas.
@@ -1813,6 +1882,7 @@ impl DeskApp {
                 // mide no vale para volver.
                 let size = info.inner_rect.map(|r| r.size()).filter(|s| s.x >= WINDOW_MIN.x - 1.0 && s.y >= WINDOW_MIN.y - 1.0).unwrap_or(vec2(1280.0, 860.0));
                 self.restoring = None;
+                self.panel_h = PANEL_SIZE.y;
                 self.quick_settings = cfg!(debug_assertions) && std::env::var("REFLEX_DESK_VISTA").is_ok_and(|v| v == "rapidos");
                 self.panel = Some(SavedWindow { size, pos: info.outer_rect.map(|r| r.min), maximized: info.maximized.unwrap_or(false) });
                 let monitor = info.monitor_size.unwrap_or(vec2(1920.0, 1080.0));
@@ -1871,7 +1941,26 @@ impl DeskApp {
         self.restoring = Some((size, since, Instant::now()));
     }
 
+    /// En los ajustes rápidos, el panel crece hacia arriba si las pantallas ocupan más de
+    /// una fila, y al salir vuelve a su alto.
+    fn fit_panel(&mut self, ctx: &egui::Context) {
+        use egui::ViewportCommand as C;
+        let n = self.call.io.as_ref().filter(|_| self.quick_settings).map(|io| panel_screens(io).len()).unwrap_or(0);
+        let rows = if n > 3 { n.div_ceil(if n == 4 { 2 } else { 3 }) } else { 1 };
+        let h = PANEL_SIZE.y + 64.0 * (rows - 1) as f32;
+        if h == self.panel_h {
+            return;
+        }
+        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else { return };
+        let up = h - self.panel_h;
+        self.panel_h = h;
+        ctx.send_viewport_cmd(C::MinInnerSize(vec2(PANEL_SIZE.x, h)));
+        ctx.send_viewport_cmd(C::InnerSize(vec2(PANEL_SIZE.x, h)));
+        ctx.send_viewport_cmd(C::OuterPosition(outer.min - vec2(0.0, up)));
+    }
+
     fn panel_view(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
+        self.fit_panel(ui.ctx());
         let State::Live { since, .. } = &self.call.state else { return };
         let since = *since;
         let mut perms = self.call.perms;
@@ -1934,8 +2023,33 @@ impl DeskApp {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
-    /// Lo que se quiere tocar sin salir de la conexión: el marco y el tema.
+    /// Lo que se quiere tocar sin salir de la conexión: las pantallas, el marco y el tema.
     fn quick_settings_view(&mut self, ui: &mut Ui, p: &Palette, area: Rect) {
+        let mut area = area;
+        // Qué pantallas ve el otro PC. Dar más, como el permiso de administrador, no
+        // puede hacerlo un clic suyo; quitarlas, sí.
+        if let Some(io) = self.call.io.clone() {
+            let list = panel_screens(&io);
+            if list.len() > 1 {
+                let now = io.monitor();
+                let last = list.iter().filter(|(_, _, on)| *on).count() == 1;
+                let tiles: Vec<_> = list.iter().map(|(n, m, on)| share_tile(*n, m, *on, now.as_ref() == Some(m), last)).collect();
+                let locked = crate::input_inject::remote_click_recent();
+                // Cuatro van de dos en dos; las demás, de tres en tres.
+                let cols = if list.len() == 4 { 2 } else { 3 };
+                let rects = row_rects(list.len(), cols, vec2((area.width() + 6.0) / cols as f32 - 6.0, 58.0));
+                let mut c = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+                c.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                if let Some((_, m, on)) = share_tiles(&mut c, p, &tiles, &rects, area.width(), false, locked).map(|i| &list[i]) {
+                    io.share_screen(&m.name, !on);
+                    ui.ctx().request_repaint();
+                }
+                if locked {
+                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                }
+                area.min.y = c.min_rect().bottom() + 14.0;
+            }
+        }
         let s = &mut self.store.settings;
         let before = (s.show_frame, s.theme);
         let row = Rect::from_min_size(area.min + vec2(0.0, 4.0), vec2(area.width(), 44.0));
@@ -2616,5 +2730,36 @@ mod autostart_tests {
         let exe = exe.file_name().unwrap().to_string_lossy();
         assert!(on.is_some_and(|v| v.contains(&format!("{exe}\" --inicio"))));
         assert!(read().is_none());
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    fn mon(left: i32, top: i32, width: u32, height: u32) -> crate::capture::Monitor {
+        crate::capture::Monitor { name: format!("{left},{top}"), left, top, width, height, primary: left == 0 && top == 0 }
+    }
+
+    #[test]
+    fn hasta_tres_pantallas_van_como_en_windows() {
+        // La de la izquierda, un poco más alta; la de la derecha, en vertical.
+        let r = desk_rects(&[mon(0, 0, 1920, 1080), mon(-1920, -169, 1920, 1080), mon(1920, -400, 1080, 1920)], 480.0, 58.0);
+        assert!(r[1].right() < r[0].left() && r[0].right() < r[2].left());
+        assert!(r[1].top() < r[0].top() && r[2].top() < r[1].top());
+        assert!((r[2].height() - 58.0).abs() < 0.1 && r[2].width() < r[2].height());
+        // Una encima de otra, y todo dentro del ancho aunque sean muy anchas.
+        let r = desk_rects(&[mon(0, 0, 1920, 1080), mon(0, -1080, 1920, 1080)], 480.0, 58.0);
+        assert!(r[1].bottom() < r[0].top());
+        let r = desk_rects(&[mon(0, 0, 5120, 1440), mon(5120, 0, 5120, 1440), mon(-5120, 0, 5120, 1440)], 360.0, 58.0);
+        assert!(r.iter().all(|r| r.left() >= 0.0 && r.right() <= 360.5));
+    }
+
+    #[test]
+    fn la_frase_dice_que_pantallas_se_ven() {
+        assert_eq!(share_text(&[1, 2, 3], 3), "Puede ver todas tus pantallas");
+        assert_eq!(share_text(&[1, 3], 3), "Puede ver las pantallas 1 y 3");
+        assert_eq!(share_text(&[2], 6), "Solo puede ver la pantalla 2");
+        assert_eq!(share_text(&[1, 2, 5], 5), "Puede ver 3 de tus 5 pantallas");
     }
 }

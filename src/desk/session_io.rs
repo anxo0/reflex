@@ -48,6 +48,8 @@ pub struct Shared {
     switching: Mutex<()>,
     /// Que ayuda: las pantallas del otro PC y cuál se ve.
     screens: Mutex<Option<Screens>>,
+    /// Que ayuda: la pantalla que se veía y ya no se puede ver, y en la que está ahora.
+    lost_screen: Mutex<Option<(usize, usize)>>,
     /// Ayudado: la copia con permisos de administrador, si se han dado.
     admin: Mutex<Option<std::sync::Arc<crate::admin::AdminLink>>>,
 }
@@ -279,6 +281,23 @@ impl Shared {
         self.screens.lock().unwrap().clone()
     }
 
+    /// Que ayuda: apunta la lista que manda el otro PC. Si la que se veía ya no está, se
+    /// deja dicho para avisar.
+    fn update_screens(&self, new: Screens) {
+        let mut g = self.screens.lock().unwrap();
+        if let Some(old) = g.as_ref().filter(|o| o.current < o.list.len()) {
+            let gone = old.number(old.current);
+            if !new.list.is_empty() && (0..new.list.len()).all(|i| new.number(i) != gone) {
+                *self.lost_screen.lock().unwrap() = Some((gone, new.number(new.current)));
+            }
+        }
+        *g = Some(new);
+    }
+
+    pub fn take_lost_screen(&self) -> Option<(usize, usize)> {
+        self.lost_screen.lock().unwrap().take()
+    }
+
     /// Que ayuda: si se quiere oír el sonido del otro PC.
     pub fn listening(&self) -> bool {
         !self.mute.load(Ordering::Relaxed)
@@ -500,7 +519,7 @@ impl DataHook for SessionIo {
                 if let Some(s) = decode_screens(data) {
                     // Con las pantallas fingidas de depuración no se pisan.
                     if !(cfg!(debug_assertions) && std::env::var_os("REFLEX_DESK_PANTALLAS").is_some()) {
-                        *self.shared.screens.lock().unwrap() = Some(s);
+                        self.shared.update_screens(s);
                     }
                     return true;
                 }
@@ -639,6 +658,25 @@ mod tests {
         assert!(!shared.share_screen_in(all.clone(), "no existe", true));
         assert!(shared.share_screen_in(all.clone(), "Z", true) && shared.share_screen_in(all.clone(), "B", true));
         assert_eq!(*shared.allowed.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn se_avisa_solo_si_quitan_la_que_se_ve() {
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false });
+        let list = |ns: &[usize], current: usize| Screens { list: ns.iter().map(|n| ScreenInfo { width: 1, height: 1, primary: *n == 1, n: *n }).collect(), current };
+        shared.update_screens(list(&[1, 2, 3], 1));
+        assert_eq!(shared.take_lost_screen(), None);
+        // Quitan otra: se sigue en la 2 y no se dice nada.
+        shared.update_screens(list(&[1, 2], 1));
+        assert_eq!(shared.take_lost_screen(), None);
+        // Quitan la que se ve: se dice una vez, y la lista que se repite no lo repite.
+        shared.update_screens(list(&[1], 0));
+        shared.update_screens(list(&[1], 0));
+        assert_eq!((shared.take_lost_screen(), shared.take_lost_screen()), (Some((2, 1)), None));
+        // Cambiar de pantalla no es perderla.
+        shared.update_screens(list(&[1, 2], 0));
+        shared.update_screens(list(&[1, 2], 1));
+        assert_eq!(shared.take_lost_screen(), None);
     }
 
     #[test]

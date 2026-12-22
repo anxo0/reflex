@@ -26,6 +26,7 @@ pub enum Icon {
     Clock,
     WifiOff,
     Eye,
+    EyeOff,
     ArrowLeft,
     ArrowUpRight,
     Check,
@@ -178,6 +179,14 @@ pub fn icon(painter: &egui::Painter, ic: Icon, rect: Rect, color: Color32) {
             closed(pts);
             circle(12.0, 12.0, 3.0);
         }
+        Icon::EyeOff => {
+            line(arcp(12.0, 15.75, 10.75, 263.2, 337.6));
+            line(arcp(12.0, 8.25, 10.75, 22.4, 37.8));
+            line(arcp(12.0, 8.25, 10.75, 59.4, 157.6));
+            line(arcp(12.0, 15.75, 10.75, 202.4, 239.3));
+            line(arcp(11.96, 12.04, 3.0, 45.0, 225.0));
+            line(vec![p(2.0, 2.0), p(22.0, 22.0)]);
+        }
         Icon::ArrowLeft => {
             line(vec![p(19.0, 12.0), p(5.0, 12.0)]);
             line(vec![p(12.0, 19.0), p(5.0, 12.0), p(12.0, 5.0)]);
@@ -324,7 +333,7 @@ pub struct Button<'a> {
 
 impl<'a> Button<'a> {
     pub fn new(text: &'a str, variant: Variant) -> Self {
-        let height = if variant == Variant::Primary { 44.0 } else { 42.0 };
+        let height = if matches!(variant, Variant::Primary | Variant::OnBrand) { 44.0 } else { 42.0 };
         Self { text, variant, icon: None, height, width: None, enabled: true }
     }
     pub fn icon(mut self, i: Icon) -> Self {
@@ -356,13 +365,13 @@ impl<'a> Button<'a> {
     }
 
     fn font(&self) -> FontId {
-        let size = if self.variant == Variant::Primary || self.width.is_some() { 15.0 } else { 14.0 };
+        let size = if matches!(self.variant, Variant::Primary | Variant::OnBrand) || self.width.is_some() { 15.0 } else { 14.0 };
         let w = Weight::Semibold;
         font(size, w)
     }
 
     pub fn size(&self, ui: &Ui) -> Vec2 {
-        let pad = if self.variant == Variant::Primary { 26.0 } else { 20.0 };
+        let pad = if matches!(self.variant, Variant::Primary | Variant::OnBrand) { 26.0 } else { 20.0 };
         let tw = text_size(ui, self.text, &self.font()).x;
         let iw = if self.icon.is_some() { 17.0 + 8.0 } else { 0.0 };
         vec2(self.width.unwrap_or(tw + iw + pad * 2.0), self.height)
@@ -391,7 +400,7 @@ impl<'a> Button<'a> {
         } else if resp.hovered() {
             bg = match self.variant {
                 Variant::Primary => p.action.lerp_to_gamma(p.bg, 0.14),
-                Variant::Ghost => p.on_brand.gamma_multiply(0.22),
+                Variant::Ghost => bg.lerp_to_gamma(p.on_brand, 0.1),
                 Variant::Quiet => p.peer_slot.lerp_to_gamma(p.on_peer, 0.1),
                 _ => bg.gamma_multiply(0.92),
             };
@@ -524,6 +533,46 @@ pub fn switch_row(ui: &mut Ui, p: &Palette, on: &mut bool, text: &str, on_brand:
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+/// Una fila de «Permisos al entrar».
+pub struct Ask<'a> {
+    pub on: &'a mut bool,
+    pub icon: Icon,
+    pub text: &'a str,
+    /// Segunda línea, más pequeña (vacía: no hay).
+    pub note: &'a str,
+    pub enabled: bool,
+}
+
+/// Bloque sobre azul con un permiso por fila: icono, texto e interruptor a la derecha.
+/// Toda la fila se pulsa.
+pub fn ask_group(ui: &mut Ui, p: &Palette, width: f32, row: f32, asks: &mut [Ask<'_>]) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, row * asks.len() as f32 + 8.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(20), p.on_brand_ghost);
+    for (i, a) in asks.iter_mut().enumerate() {
+        let r = Rect::from_min_size(rect.min + vec2(16.0, 4.0 + row * i as f32), vec2(width - 32.0, row));
+        let resp = ui.interact(r, ui.scope_id().with(("permiso", a.text)), if a.enabled { Sense::click() } else { Sense::hover() });
+        if resp.clicked() {
+            *a.on = !*a.on;
+        }
+        let cy = r.center().y;
+        let ink = if a.enabled { p.on_brand } else { p.on_brand.gamma_multiply(0.6) };
+        icon(ui.painter(), a.icon, Rect::from_center_size(pos2(r.left() + 10.0, cy), vec2(20.0, 20.0)), ink);
+        let x = r.left() + 32.0;
+        let up = if a.note.is_empty() { 0.0 } else { 9.0 };
+        // En la ventana más estrecha, la letra baja lo justo para no pisar el interruptor.
+        let room = r.right() - 40.0 - 8.0 - x;
+        let size = (15.0 * room / text_size(ui, a.text, &font(15.0, Weight::Medium)).x).clamp(12.0, 15.0);
+        ui.painter().text(pos2(x, cy - up), Align2::LEFT_CENTER, a.text, font(size, Weight::Medium), ink);
+        if up > 0.0 {
+            ui.painter().text(pos2(x, cy + 10.0), Align2::LEFT_CENTER, a.note, font(13.0, Weight::Regular), ink);
+        }
+        paint_switch(ui, p, Rect::from_min_size(pos2(r.right() - 40.0, cy - 12.0), vec2(40.0, 24.0)), *a.on, true, a.enabled, &resp);
+        if a.enabled && resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
 }
 
 /// «Opción»: círculo de 20 con título y nota.

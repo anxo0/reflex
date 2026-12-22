@@ -164,6 +164,9 @@ pub const DARK: Palette = Palette {
     shadow: rgba(0, 0, 0, 0.5),
 };
 
+/// Texto sobre el verde de lo que se enseña, igual en todos los temas.
+pub const ON_GREEN: Color32 = hex(0x001489);
+
 /// Gris mate, sin tinte azul: entre el claro y el oscuro.
 pub const GRAPHITE: Palette = Palette {
     dark: true,
@@ -172,7 +175,7 @@ pub const GRAPHITE: Palette = Palette {
     on_peer: hex(0xD9DBE0),
     action: hex(0x3A5AD9),
     plug_btn_ink: hex(0xF1F3FA),
-    ok_on_brand: hex(0x8CF0B5),
+    ok_on_brand: hex(0xA8F5C8),
     band: hex(0x36393F),
     hover: hex(0x43464D),
     screen: hex(0x36393F),
@@ -185,7 +188,7 @@ pub const GRAPHITE: Palette = Palette {
     brand_screen: hex(0x3A5AD9),
     on_brand: hex(0xF1F3FA),
     on_brand_soft: hex(0xDCE4FF),
-    on_brand_ghost: rgba(255, 255, 255, 0.14),
+    on_brand_ghost: rgba(15, 16, 18, 0.24),
     ice: hex(0x8FA3FF),
     switch_on: hex(0x6EE7A0),
     switch_off: rgba(255, 255, 255, 0.22),
@@ -194,9 +197,9 @@ pub const GRAPHITE: Palette = Palette {
     off: hex(0x666A74),
     danger: hex(0xF0948C),
     on_danger: hex(0x2A0605),
-    danger_on_brand: hex(0xFFB4AE),
+    danger_on_brand: hex(0xFFE3E0),
     warn: hex(0xE8C27A),
-    warn_on_brand: hex(0xFFD58A),
+    warn_on_brand: hex(0xFFE3A8),
     track_off: hex(0x666A74),
     knob_on: hex(0x2B2D31),
     knob_off: hex(0x2B2D31),
