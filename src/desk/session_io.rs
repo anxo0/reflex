@@ -160,6 +160,18 @@ impl Shared {
 
     /// Que ayuda: las pantallas del otro PC, si ya las ha mandado.
     pub fn screens(&self) -> Option<Screens> {
+        // Solo en depuración: `REFLEX_DESK_PANTALLAS=3` finge que el otro PC tiene 3,
+        // para ver el selector en un PC con un solo monitor.
+        if cfg!(debug_assertions) {
+            if let Some(n) = std::env::var("REFLEX_DESK_PANTALLAS").ok().and_then(|v| v.parse::<usize>().ok()) {
+                let mut g = self.screens.lock().unwrap();
+                let s = g.get_or_insert_with(|| Screens { list: Vec::new(), current: 0 });
+                if s.list.len() != n {
+                    s.list = (0..n).map(|i| ScreenInfo { width: 1920, height: 1080, primary: i == 0 }).collect();
+                }
+                return Some(s.clone());
+            }
+        }
         self.screens.lock().unwrap().clone()
     }
 
@@ -377,7 +389,10 @@ impl DataHook for SessionIo {
                     return true;
                 }
                 if let Some(s) = decode_screens(data) {
-                    *self.shared.screens.lock().unwrap() = Some(s);
+                    // Con las pantallas fingidas de depuración no se pisan.
+                    if !(cfg!(debug_assertions) && std::env::var_os("REFLEX_DESK_PANTALLAS").is_some()) {
+                        *self.shared.screens.lock().unwrap() = Some(s);
+                    }
                     return true;
                 }
                 if let Some(n) = InputNotice::decode(data) {

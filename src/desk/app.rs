@@ -1319,7 +1319,7 @@ impl DeskApp {
                 }
                 if let Some(sc) = &screens {
                     right -= 8.0 + screen_picker_width(sc);
-                    if let Some(i) = screen_picker(ui, p, pos2(right, cy - 21.0), sc, false) {
+                    if let Some(i) = screen_picker(ui, p, pos2(right, cy - 18.0), sc, false) {
                         choose = Some(i);
                     }
                 }
@@ -1512,31 +1512,52 @@ fn sound_button(ui: &mut Ui, p: &Palette, r: Rect, sound: &(bool, bool), ink: Co
 
 /// Ancho del selector de pantallas.
 fn screen_picker_width(s: &crate::session_io::Screens) -> f32 {
-    34.0 + s.list.len() as f32 * 40.0
+    s.list.len() as f32 * SCREEN_BUTTON
 }
 
-/// Botones «1», «2»... con la pantalla que se ve marcada. Devuelve la que se pulse.
+/// Ancho de cada monitor del selector (con su margen para el clic).
+const SCREEN_BUTTON: f32 = 28.0;
+
+/// Un monitor pequeño por pantalla del otro PC, del tamaño de los demás iconos de la
+/// barra y con su número dentro. La que se ve lleva el color de la marca y una raya
+/// debajo. Devuelve la que se pulse.
 fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Screens, light: bool) -> Option<usize> {
-    let w = screen_picker_width(s);
-    let r = Rect::from_min_size(at, vec2(w, 36.0));
-    ui.painter().rect_filled(r, CornerRadius::same(18), if light { p.well } else { p.peer_slot });
-    // Icono de pantalla delante, para que se entienda qué son los números.
-    let ink_dim = if light { p.sub } else { p.on_peer };
-    ui::icon(ui.painter(), Icon::Monitor, Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(16.0, 16.0)), ink_dim);
+    let ink = if light { p.ink } else { p.on_peer };
+    // El color sale del tema, no de la barra: el hielo solo se lee sobre fondo oscuro.
+    let accent = if p.dark { p.ice } else { p.brand };
+    let idle = ink;
     let mut picked = None;
     for (i, info) in s.list.iter().enumerate() {
-        let b = Rect::from_min_size(pos2(r.left() + 32.0 + i as f32 * 40.0, r.top() + 2.0), vec2(40.0, 32.0));
+        let b = Rect::from_min_size(pos2(at.x + i as f32 * SCREEN_BUTTON, at.y), vec2(SCREEN_BUTTON, 36.0));
         let resp = ui.interact(b, ui.scope_id().with(("pantalla", i)), Sense::click()).on_hover_text(format!(
-            "Pantalla {}{}: {}x{}",
+            "Ver la pantalla {}{} ({}x{})",
             i + 1,
-            if info.primary { " (principal)" } else { "" },
+            if info.primary { ", la principal" } else { "" },
             info.width,
             info.height
         ));
         let on = i == s.current;
-        let (fill, ink) = if on { (p.brand, p.on_brand) } else if resp.hovered() { (p.hover, if light { p.ink } else { p.on_peer }) } else { (Color32::TRANSPARENT, if light { p.ink } else { p.on_peer }) };
-        ui.painter().rect_filled(b, CornerRadius::same(16), fill);
-        ui.painter().text(b.center(), Align2::CENTER_CENTER, (i + 1).to_string(), font(14.0, Weight::Semibold), ink);
+        let painter = ui.painter();
+        if resp.hovered() && !on {
+            painter.rect_filled(b.shrink(2.0), CornerRadius::same(8), p.hover);
+        }
+        let color = if on { accent } else if resp.hovered() { ink } else { idle };
+        let stroke = egui::Stroke::new(1.2, color);
+        // Monitor mínimo centrado en el botón: pantalla de 16x12 y, debajo, una rayita de pie.
+        let c = b.center().round();
+        let screen = Rect::from_min_size(pos2(c.x - 8.0, c.y - 7.0), vec2(16.0, 12.0));
+        painter.rect_stroke(screen, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
+        painter.line_segment([pos2(c.x - 4.0, screen.bottom() + 2.5), pos2(c.x + 4.0, screen.bottom() + 2.5)], stroke);
+        painter.text(screen.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, (i + 1).to_string(), font(9.0, Weight::Semibold), color);
+        // La que se ve: raya debajo, como una pestaña elegida.
+        let t = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.15);
+        if t > 0.0 {
+            let w = 14.0 * t;
+            painter.rect_filled(Rect::from_center_size(pos2(c.x, c.y + 11.0), vec2(w, 2.0)), CornerRadius::same(1), accent);
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if resp.clicked() && !on {
             picked = Some(i);
         }
@@ -1625,9 +1646,10 @@ impl DeskApp {
                     _ => ("Dar permisos", "Ventanas de administrador"),
                 };
                 ui.painter().text(pos2(x, y + 21.0), Align2::LEFT_CENTER, hint, font(14.0, Weight::Regular), p.on_peer);
+                let shield = if state == Some(AdminState::Active) { Icon::ShieldCheck } else { Icon::Shield };
                 // Si el otro PC acaba de hacer clic, el clic podría ser suyo: no cuenta.
                 let remote_busy = crate::input_inject::remote_click_recent();
-                let b = Button::new(label, Variant::Quiet).height(42.0).enabled(state != Some(AdminState::Asking) && !remote_busy);
+                let b = Button::new(label, Variant::Quiet).icon(shield).height(42.0).enabled(state != Some(AdminState::Asking) && !remote_busy);
                 let bw = b.size(ui).x;
                 if b.show_at(ui, p, pos2(x + w - bw, y)).clicked() {
                     if state == Some(AdminState::Active) {
