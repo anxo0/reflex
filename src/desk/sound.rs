@@ -424,6 +424,11 @@ where
             let _ = tx.send(stereo);
         },
         move |e| {
+            // Un hueco suelto en el audio no es un fallo: el dispositivo sigue ahí. Con
+            // reabrirlo, el sonido se cortaba varias veces por segundo.
+            if e.kind() == cpal::ErrorKind::Xrun {
+                return;
+            }
             log(format!("Sonido: error en la captura: {e}"));
             broken.store(true, Ordering::Relaxed);
         },
@@ -614,6 +619,11 @@ where
             shared.jitter.lock().unwrap().fill(data);
         },
         move |e| {
+            // Un hueco suelto en el audio no es un fallo: el dispositivo sigue ahí. Con
+            // reabrirlo, el sonido se cortaba varias veces por segundo.
+            if e.kind() == cpal::ErrorKind::Xrun {
+                return;
+            }
             log(format!("Sonido: error en la reproducción: {e}"));
             broken.store(true, Ordering::Relaxed);
         },

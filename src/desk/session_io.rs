@@ -153,6 +153,7 @@ impl Shared {
         }
         crate::logs::log(format!("Vídeo: se cambia a la pantalla {} ({}x{})", i + 1, m.width, m.height));
         self.set_monitor(Some(m.clone()));
+        crate::app::place_frame(&m);
         if let Some(h) = self.video_switch.lock().unwrap().as_ref() {
             *h.lock().unwrap() = Some(m);
         }
@@ -435,6 +436,9 @@ impl DataHook for SessionIo {
             }
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
+            if let Some(m) = self.shared.monitor() {
+                reply.push((Channel::Ctl, encode_screens(&local_screens(&m))));
+            }
         } else if self.announced_at.elapsed() >= Duration::from_secs(2) {
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));

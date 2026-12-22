@@ -390,6 +390,8 @@ impl Call {
                 let media = match role {
                     Role::Helped => {
                         let mons = crate::capture::monitors();
+                        let list: Vec<String> = mons.iter().map(|m| format!("{} {}x{} en {},{}", m.name, m.width, m.height, m.left, m.top)).collect();
+                        crate::logs::log(format!("Pantallas: {} ({} con DXGI): {}", mons.len(), crate::capture::dxgi_monitors().len(), list.join("; ")));
                         let monitor = mons.iter().find(|m| m.primary).or(mons.first()).cloned();
                         match monitor {
                             Some(m) => {

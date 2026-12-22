@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE};
 use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetCursorPos, GetWindowRect, WindowFromPoint, GA_ROOT,
+    ClipCursor, GetAncestor, GetClipCursor, GetCursorPos, GetWindowRect, WindowFromPoint, GA_ROOT,
     GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
 };
@@ -140,6 +140,11 @@ pub struct Injector {
     /// Última ventana en primer plano que se comprobó, y si se avisó por ella.
     checked_window: isize,
     self_elevated: bool,
+    /// Último sitio al que se mandó el puntero y cuándo, para ver si se queda ahí.
+    sent: Option<((i32, i32), Instant)>,
+    /// Veces seguidas que el puntero no estaba donde se dejó.
+    strayed: u32,
+    strayed_logged: Option<Instant>,
 }
 
 impl Default for Injector {
@@ -151,7 +156,7 @@ impl Default for Injector {
 impl Injector {
     /// Empieza con el control permitido.
     pub fn new() -> Self {
-        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false) }
+        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), sent: None, strayed: 0, strayed_logged: None }
     }
 
     /// Permiso de control. Al quitarlo se suelta todo y se ignora lo que llegue.
@@ -183,6 +188,8 @@ impl Injector {
                 self.last_seq = Some(seq);
                 let (px, py) = norm_to_pixel(x, y, monitor);
                 note_point(px, py);
+                self.check_stray(monitor);
+                self.sent = Some(((px, py), Instant::now()));
                 let (ax, ay) = pixel_to_absolute(px, py, &VirtualDesk::current());
                 send(&[mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)]);
                 None
@@ -226,6 +233,50 @@ impl Injector {
             }
             // Sin un servicio de Windows no se puede abrir la pantalla segura.
             InputEvent::CtrlAltDel => Some(InputNotice::CtrlAltDelUnavailable),
+        }
+    }
+
+    /// Mira si el puntero sigue donde se dejó. Si otro programa se lo lleva una y otra vez
+    /// (por ejemplo un juego que lo encierra en su ventana), queda en el registro quién
+    /// está delante, y se quita el encierro si no deja llegar a donde se pide.
+    fn check_stray(&mut self, monitor: &Monitor) {
+        let Some(((x, y), at)) = self.sent else { return };
+        let waited = at.elapsed();
+        // Windows tarda un poco en aplicarlo; y si pasó mucho, pudo moverlo la persona.
+        if waited < Duration::from_millis(12) || waited > Duration::from_millis(500) {
+            return;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut pt) } == 0 || ((pt.x - x).abs() <= 40 && (pt.y - y).abs() <= 40) {
+            self.strayed = 0;
+            return;
+        }
+        self.strayed += 1;
+        if self.strayed < 5 {
+            return;
+        }
+        let mut clip = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let clipped = unsafe { GetClipCursor(&mut clip) } != 0 && !((clip.left..clip.right).contains(&x) && (clip.top..clip.bottom).contains(&y));
+        if self.strayed_logged.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            self.strayed_logged = Some(Instant::now());
+            let hwnd = unsafe { GetForegroundWindow() };
+            crate::logs::log(format!(
+                "Ratón: se manda a {x},{y} y está en {},{} (zona permitida {},{} a {},{}; pantalla {} en {},{}; delante: {}{})",
+                pt.x,
+                pt.y,
+                clip.left,
+                clip.top,
+                clip.right,
+                clip.bottom,
+                monitor.name,
+                monitor.left,
+                monitor.top,
+                window_exe(hwnd),
+                if window_is_elevated(hwnd) { ", de administrador" } else { "" }
+            ));
+        }
+        if clipped {
+            unsafe { ClipCursor(std::ptr::null()) };
         }
     }
 
@@ -333,7 +384,8 @@ fn on_protected_panel() -> bool {
             }
         }
         let hwnd = GetAncestor(WindowFromPoint(pt), GA_ROOT);
-        if hwnd.is_null() {
+        // El marco no cuenta: los clics lo atraviesan.
+        if hwnd.is_null() || hwnd == crate::app::frame_window() {
             return false;
         }
         let mut pid = 0u32;
@@ -399,6 +451,27 @@ fn send(inputs: &[INPUT]) {
     let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
     if (sent as usize) < inputs.len() {
         crate::logs::log(format!("Reflex Desk: SendInput solo aplicó {sent} de {} eventos: {}", inputs.len(), std::io::Error::last_os_error()));
+    }
+}
+
+/// Nombre del programa de una ventana (solo el archivo, sin la ruta ni el título).
+fn window_exe(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+    let unknown = "desconocido".to_string();
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return unknown;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 {
+            return unknown;
+        }
+        String::from_utf16_lossy(&buf[..len as usize]).rsplit('\\').next().unwrap_or_default().to_string()
     }
 }
 

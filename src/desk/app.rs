@@ -376,6 +376,12 @@ impl DeskApp {
     /// `REFLEX_DESK_ACEPTAR=<segundos>` acepta una petición pasados esos segundos y
     /// `REFLEX_DESK_CORTAR=<segundos>` corta una sesión pasados esos segundos.
     fn debug_helpers(&mut self) {
+        // `REFLEX_DESK_ELEGIR=1`: a los 5 s de sesión pide la pantalla 2 del otro PC.
+        if let (State::Live { role: Role::Helper, since, .. }, Some(i)) = (&self.call.state, std::env::var("REFLEX_DESK_ELEGIR").ok().and_then(|v| v.parse::<usize>().ok())) {
+            if since.elapsed() > Duration::from_secs(5) && self.call.io.as_ref().and_then(|io| io.screens()).is_some_and(|s| s.current != i && s.list.len() > i) {
+                self.call.choose_screen(i);
+            }
+        }
         if !cfg!(debug_assertions) {
             return;
         }
@@ -1699,7 +1705,7 @@ impl DeskApp {
             None => (pos2(0.0, 0.0), ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1920.0, 1080.0))),
         };
         let builder = egui::ViewportBuilder::default()
-            .with_title("Reflex Desk: marco")
+            .with_title(FRAME_TITLE)
             .with_decorations(false)
             .with_transparent(true)
             .with_mouse_passthrough(true)
@@ -1712,7 +1718,8 @@ impl DeskApp {
             // en píxeles físicos dentro de la ventana, con SetWindowPos.
             .with_position(*self.frame_origin.get_or_insert(pos))
             .with_inner_size(*self.frame_size.get_or_insert(size));
-        let phys = self.sent_monitor.as_ref().map(|m| (m.left, m.top, m.width as i32, m.height as i32));
+        let io = self.call.io.clone();
+        let sent = self.sent_monitor.clone();
         let tab = if control { format!("{name} controla tu PC") } else { format!("{name} ve tu pantalla") };
         // Diferido y no inmediato: eframe no siempre puede crear una ventana inmediata
         // (si el fotograma no sale del bucle de eventos), y entonces egui se cae con
@@ -1720,9 +1727,9 @@ impl DeskApp {
         let font_tab = font(16.0, Weight::Semibold);
         let (fill, ink) = (p.brand_screen, p.on_brand);
         ctx.show_viewport_deferred(egui::ViewportId::from_hash_of("reflex-desk-marco"), builder, move |ui, _| {
-            hide_from_capture("Reflex Desk: marco");
-            if let Some((x, y, w, h)) = phys {
-                place_window("Reflex Desk: marco", x, y, w, h);
+            // La pantalla se mira aquí y no al crear la ventana: puede haber cambiado.
+            if let Some(m) = io.as_ref().and_then(|io| io.monitor()).or_else(|| sent.clone()) {
+                place_frame(&m);
             }
             egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
                 let r = ui.ctx().content_rect();
@@ -1754,42 +1761,48 @@ fn no_window_border(cc: &eframe::CreationContext<'_>) {
     }
 }
 
-/// Pone una ventana nuestra (por su título) en un rectángulo de píxeles físicos, encima
-/// de todo y sin activarla. Solo la mueve si no está ya ahí.
-fn place_window(title: &str, x: i32, y: i32, w: i32, h: i32) {
-    #[cfg(windows)]
+/// Título del marco que rodea la pantalla que se envía (así se encuentra su ventana).
+pub const FRAME_TITLE: &str = "Reflex Desk: marco";
+
+/// La ventana del marco, si existe.
+pub fn frame_window() -> windows_sys::Win32::Foundation::HWND {
+    let wide: Vec<u16> = FRAME_TITLE.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), wide.as_ptr()) }
+}
+
+/// Pone el marco alrededor de `m`, en píxeles físicos, encima de todo y sin activarlo.
+/// Se puede llamar desde cualquier hilo. Solo toca lo que no esté ya como debe, porque
+/// repetirlo hace parpadear el puntero en algunos programas que capturan la pantalla.
+pub fn place_frame(m: &crate::capture::Monitor) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let hwnd = frame_window();
+    if hwnd.is_null() {
+        return;
+    }
     unsafe {
-        use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE};
-        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
-        if hwnd.is_null() {
-            return;
+        // Los clics tienen que atravesarlo siempre: tapa la pantalla entera.
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let through = (WS_EX_TRANSPARENT | WS_EX_LAYERED) as isize;
+        if ex & through != through {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | through);
+        }
+        // Fuera de las capturas (Windows 10 2004 o posterior): se ve en este PC, pero no
+        // sale en la imagen que recibe el otro.
+        let mut affinity = 0u32;
+        if GetWindowDisplayAffinity(hwnd, &mut affinity) == 0 || affinity != WDA_EXCLUDEFROMCAPTURE {
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
         let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         GetWindowRect(hwnd, &mut r);
-        if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (x, y, w, h) {
-            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+        let (w, h) = (m.width as i32, m.height as i32);
+        if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (m.left, m.top, w, h) {
+            SetWindowPos(hwnd, HWND_TOPMOST, m.left, m.top, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
     }
-    #[cfg(not(windows))]
-    let _ = (title, x, y, w, h);
-}
-
-/// Deja una ventana fuera de las capturas de pantalla (Windows 10 2004 o posterior):
-/// el marco se ve en este PC, pero no sale en la imagen que recibe el otro.
-fn hide_from_capture(title: &str) {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
-        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
-        if !hwnd.is_null() {
-            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = title;
 }
 
 // ---------------------------------------------------------------------------

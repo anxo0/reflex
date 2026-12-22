@@ -10,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{HMODULE, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
@@ -22,10 +22,10 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-    GetDC, GetDIBits, GetObjectW, HBITMAP, HDC, ReleaseDC, SRCCOPY, SelectObject, BITMAP,
+    EnumDisplayMonitors, GetDC, GetDIBits, GetMonitorInfoW, GetObjectW, HMONITOR, MONITORINFO, MONITORINFOEXW, HBITMAP, HDC, ReleaseDC, SRCCOPY, SelectObject, BITMAP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetIconInfo, HCURSOR, ICONINFO};
-use windows::core::Interface as _;
+use windows::core::{BOOL, Interface as _};
 
 /// Un monitor del PC ayudado.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -47,8 +47,38 @@ pub struct Frame {
     pub bgra: Vec<u8>,
 }
 
-/// Lista los monitores con sus adaptadores.
+/// Las pantallas del escritorio, primero la principal. Se le preguntan a Windows y no a
+/// las tarjetas gráficas (DXGI), que no siempre dicen todas: las que DXGI no conozca se
+/// capturan con GDI.
 pub fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn each(h: HMONITOR, _: HDC, _: *mut RECT, out: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(out.0 as *mut Vec<Monitor>) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(h, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO) }.as_bool() {
+            let r = info.monitorInfo.rcMonitor;
+            out.push(Monitor {
+                name: String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0').to_string(),
+                left: r.left,
+                top: r.top,
+                width: (r.right - r.left) as u32,
+                height: (r.bottom - r.top) as u32,
+                primary: r.left == 0 && r.top == 0,
+            });
+        }
+        true.into()
+    }
+    let mut out: Vec<Monitor> = Vec::new();
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut Vec<Monitor> as isize)) };
+    if out.is_empty() {
+        return dxgi_monitors();
+    }
+    out.sort_by_key(|m| (!m.primary, m.left, m.top));
+    out
+}
+
+/// Las pantallas que conocen las tarjetas gráficas.
+pub fn dxgi_monitors() -> Vec<Monitor> {
     let mut out = Vec::new();
     unsafe {
         let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return out };
