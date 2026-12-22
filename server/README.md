@@ -61,7 +61,7 @@ ponerlo en marcha en Cloudflare y dejarnos lo necesario para que la app lo use.
 
 3. Comprobar que responde: abrir `https://reflex-desk.<subdominio>.workers.dev/` en el
    navegador tiene que mostrar «Reflex Desk: servidor de presencia y señalización.»
-4. Probarlo con la app real (rama `reflex-desk`), apuntándola a tu servidor:
+4. Probarlo con la app real, apuntándola a tu servidor:
 
    ```powershell
    $env:REFLEX_DESK_SERVER = "wss://reflex-desk.<subdominio>.workers.dev"
