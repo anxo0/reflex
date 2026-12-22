@@ -117,6 +117,8 @@ pub struct Call {
     pub outcome: Option<Outcome>,
     /// Permisos que da este PC cuando le ayudan (se pueden cambiar en plena sesión).
     pub perms: Permissions,
+    /// Pantallas de este PC que se dejan ver (`None`: todas).
+    screens: Option<Vec<String>>,
     /// Sesiones que han terminado y aún no se han apuntado en el historial.
     pub finished: Vec<Finished>,
     /// Ratón, teclado, portapapeles y avisos de la sesión en marcha.
@@ -137,7 +139,7 @@ pub struct Context<'a> {
 
 impl Call {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true, audio: true }, finished: Vec::new(), io: None, wake }
+        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true, audio: true }, screens: None, finished: Vec::new(), io: None, wake }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -164,10 +166,12 @@ impl Call {
         }
     }
 
-    /// Este PC deja entrar al que llama.
-    pub fn accept(&mut self, cx: &Context<'_>, perms: Permissions) {
+    /// Este PC deja entrar al que llama. `screens`: las pantallas que puede ver, por su
+    /// nombre (`None`: todas).
+    pub fn accept(&mut self, cx: &Context<'_>, perms: Permissions, screens: Option<Vec<String>>) {
         let State::Incoming { remote, offer, .. } = std::mem::replace(&mut self.state, State::Idle) else { return };
         self.perms = perms;
+        self.screens = screens;
         let peers = Peers { identity: cx.identity, my_name: cx.my_name, remote_code: &remote.code };
         match crate::rtc::answer(peers, &offer, &remote.pubkey, true, self.waker()) {
             Ok((session, data)) => {
@@ -397,12 +401,20 @@ impl Call {
             if let State::Connecting { remote, role, session } = std::mem::replace(&mut self.state, State::Idle) {
                 crate::logs::log(format!("Sesión en marcha con {} ({role:?})", remote.code));
                 let mut sent_monitor = None;
+                let shared = crate::session_io::Shared::new(self.perms);
+                if role == Role::Helped {
+                    shared.set_allowed(self.screens.clone());
+                }
                 let media = match role {
                     Role::Helped => {
                         let mons = crate::capture::monitors();
                         let list: Vec<String> = mons.iter().map(|m| format!("{} {}x{} en {},{}", m.name, m.width, m.height, m.left, m.top)).collect();
                         crate::logs::log(format!("Pantallas: {} ({} con DXGI): {}", mons.len(), crate::capture::dxgi_monitors().len(), list.join("; ")));
-                        let monitor = mons.iter().find(|m| m.primary).or(mons.first()).cloned();
+                        let mine: Vec<_> = shared.allowed_monitors().into_iter().map(|(_, m)| m).collect();
+                        if mine.len() < mons.len() {
+                            crate::logs::log(format!("Pantallas: se comparten {} de {}", mine.len(), mons.len()));
+                        }
+                        let monitor = mine.iter().find(|m| m.primary).or(mine.first()).cloned();
                         match monitor {
                             Some(m) => {
                                 sent_monitor = Some(m.clone());
@@ -420,7 +432,6 @@ impl Call {
                         Media::Viewing(crate::stream::Viewer::start(move || w()))
                     }
                 };
-                let shared = crate::session_io::Shared::new(self.perms);
                 shared.set_monitor(sent_monitor);
                 if let Media::Sending(s) = &media {
                     shared.set_video_switch(s.switch_handle());
@@ -568,7 +579,7 @@ mod tests {
         }
         {
             let id = idb.lock().unwrap();
-            b.accept(&Context { identity: &id, signal: &sb, my_name: "Mamá", refuse_all: false, trust: &never }, Permissions { control: true, clipboard: false, audio: false });
+            b.accept(&Context { identity: &id, signal: &sb, my_name: "Mamá", refuse_all: false, trust: &never }, Permissions { control: true, clipboard: false, audio: false }, None);
         }
         wait(&mut a, &mut b, "sesión en marcha", &|a, b| matches!(a.state, State::Live { .. }) && matches!(b.state, State::Live { .. }));
         // Los permisos del ayudado (b) llegan al que ayuda por el gancho de la sesión.

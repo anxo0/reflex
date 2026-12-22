@@ -56,7 +56,6 @@ pub struct Palette {
     pub toast_ink: Color32,
     pub toast_action: Color32,
     pub toast_ok: Color32,
-    pub toast_error: Color32,
     pub toast_warn: Color32,
     pub shadow: Color32,
 }
@@ -111,7 +110,6 @@ pub const LIGHT: Palette = Palette {
     toast_ink: hex(0xFFFFFF),
     toast_action: hex(0xA9BFFF),
     toast_ok: hex(0x8CF0B5),
-    toast_error: hex(0xFFB4AE),
     toast_warn: hex(0xFFD58A),
     shadow: rgba(11, 14, 26, 0.16),
 };
@@ -158,7 +156,6 @@ pub const DARK: Palette = Palette {
     toast_ink: hex(0x001489),
     toast_action: hex(0x001489),
     toast_ok: hex(0x1D7A46),
-    toast_error: hex(0xB3261E),
     toast_warn: hex(0x8A5A00),
     shadow: rgba(0, 0, 0, 0.5),
 };

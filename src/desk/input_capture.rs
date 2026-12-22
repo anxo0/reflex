@@ -253,10 +253,26 @@ pub fn attach_window(hwnd: isize) {
 }
 
 static LOGGED_WINDOW_KEY: AtomicBool = AtomicBool::new(false);
+/// Si la última pulsación que llegó a la ventana se mandó al otro PC y no siguió adelante.
+static KEY_TAKEN: AtomicBool = AtomicBool::new(false);
+/// Si winit ha visto una pulsación y puede recibir su tilde.
+static DEAD_CHAR_OK: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn window_proc(hwnd: windows_sys::Win32::Foundation::HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
     use windows_sys::Win32::UI::Shell::DefSubclassProc;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP};
+    // Windows manda la letra o la tilde de una tecla detrás de su pulsación. Si nos quedamos
+    // la pulsación, hay que quedarse también lo demás: a winit le llegaría una tilde sin su
+    // tecla y cierra la app (`unwrap` en su `WM_DEADCHAR`).
+    match msg {
+        WM_CHAR | WM_SYSCHAR if KEY_TAKEN.load(Ordering::Relaxed) => return 0,
+        WM_DEADCHAR | WM_SYSDEADCHAR if !DEAD_CHAR_OK.swap(false, Ordering::Relaxed) => return 0,
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            KEY_TAKEN.store(false, Ordering::Relaxed);
+            DEAD_CHAR_OK.store(true, Ordering::Relaxed);
+        }
+        _ => {}
+    }
     if matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) {
         let shared = HOOK.lock().ok().and_then(|s| s.clone());
         if let Some(shared) = shared.filter(|s| s.active.load(Ordering::Acquire)) {
@@ -268,6 +284,8 @@ unsafe extern "system" fn window_proc(hwnd: windows_sys::Win32::Foundation::HWND
                     if !LOGGED_WINDOW_KEY.swap(true, Ordering::Relaxed) {
                         crate::logs::log("Teclado: primera tecla mandada desde la ventana");
                     }
+                    KEY_TAKEN.store(true, Ordering::Relaxed);
+                    DEAD_CHAR_OK.store(false, Ordering::Relaxed);
                     shared.pressed.lock().unwrap().insert(key);
                     (shared.sink)(InputEvent::Key { sc: key.0, extended: key.1, down: true });
                     return 0;
@@ -570,6 +588,54 @@ mod tests {
 mod hook_tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+    /// Una tilde mientras se controla otro PC: la pulsación se manda y la ventana no puede
+    /// recibir después el `WM_DEADCHAR` suelto, porque winit cierra la app.
+    #[test]
+    fn dead_key_does_not_reach_winit_without_its_key() {
+        use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SendMessageW, HWND_MESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN};
+        static SEEN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+        // Hace de winit: se pone antes que la nuestra, así que recibe lo que dejamos pasar.
+        unsafe extern "system" fn below(h: windows_sys::Win32::Foundation::HWND, msg: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+            if matches!(msg, WM_KEYDOWN | WM_CHAR | WM_DEADCHAR) {
+                SEEN.lock().unwrap().push(msg);
+            }
+            unsafe { DefSubclassProc(h, msg, w, l) }
+        }
+        static SENT: AtomicUsize = AtomicUsize::new(0);
+        let shared = Arc::new(Shared {
+            active: AtomicBool::new(true),
+            window: AtomicIsize::new(0),
+            pressed: Mutex::new(HashSet::new()),
+            sink: Box::new(|_| {
+                SENT.fetch_add(1, Ordering::SeqCst);
+            }),
+        });
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        unsafe {
+            let hwnd = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            assert!(!hwnd.is_null());
+            SetWindowSubclass(hwnd, Some(below), 1, 0);
+            attach_window(hwnd as isize);
+            let press = |tail: u32| {
+                SendMessageW(hwnd, WM_KEYDOWN, 0xDE, 0x28 << 16);
+                SendMessageW(hwnd, tail, 0xB4, 0x28 << 16);
+            };
+            *HOOK.lock().unwrap() = Some(shared.clone());
+            press(WM_DEADCHAR);
+            press(WM_CHAR);
+            assert_eq!(SENT.load(Ordering::SeqCst), 2);
+            assert!(SEEN.lock().unwrap().is_empty(), "a winit le llegó algo de una tecla mandada al otro PC");
+            // Sin controlar nada, todo sigue su camino: se puede escribir en la app.
+            shared.active.store(false, Ordering::SeqCst);
+            press(WM_DEADCHAR);
+            press(WM_CHAR);
+            *HOOK.lock().unwrap() = None;
+            assert_eq!(*SEEN.lock().unwrap(), [WM_KEYDOWN, WM_DEADCHAR, WM_KEYDOWN, WM_CHAR]);
+            DestroyWindow(hwnd);
+        }
+    }
+
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_F24};
 
     /// Pone el gancho, lo activa contra la ventana de delante y pulsa F24 (que no hace

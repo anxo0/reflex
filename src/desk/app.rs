@@ -31,7 +31,7 @@ enum View {
     Settings,
 }
 
-/// Aviso pasajero (toast) abajo en el centro.
+/// Aviso pasajero: en el pie de la ventana, o en el borde de abajo durante una sesión.
 struct Notice {
     text: String,
     kind: ToastKind,
@@ -58,11 +58,19 @@ pub struct DeskApp {
     last_called: Option<String>,
     /// Permisos marcados en la petición entrante.
     perms: Permissions,
+    /// Pantallas de este PC, para la petición, y cuándo se miraron.
+    my_screens: (Vec<crate::capture::Monitor>, Option<Instant>),
+    /// Las que se han quitado en la petición: no se van a enseñar.
+    hidden_screens: std::collections::HashSet<String>,
+    /// Lo que ocupó la petición la última vez que se pintó.
+    request_h: f32,
     /// «¿Quieres un código nuevo?» a la vista.
     confirm_new_code: bool,
     /// Formulario «Añadir» de tus equipos.
     adding: Option<(String, String)>,
     notices: Vec<Notice>,
+    /// Cuándo se copió el código: el botón lo dice un momento.
+    copied_at: Option<Instant>,
     updater: crate::update::Updater,
     /// Cuándo se abrió la app (para fingir una descarga en depuración).
     started: Instant,
@@ -71,6 +79,8 @@ pub struct DeskApp {
     remote_input: RemoteInput,
     /// Mientras alguien está en este PC, la ventana es el panel flotante.
     panel: Option<SavedWindow>,
+    /// Tras el panel: tamaño que debe recuperar la ventana, desde cuándo y último intento.
+    restoring: Option<(egui::Vec2, Instant, Instant)>,
     /// Monitor que se envía (para el marco).
     sent_monitor: Option<crate::capture::Monitor>,
     /// Viendo otro PC a pantalla completa.
@@ -154,15 +164,20 @@ impl DeskApp {
             code_input: String::new(),
             last_called: None,
             perms,
+            my_screens: (Vec::new(), None),
+            hidden_screens: Default::default(),
+            request_h: 0.0,
             confirm_new_code: false,
             adding: None,
-            notices: Vec::new(),
+            notices: debug_notice(),
+            copied_at: None,
             updater: crate::update::Updater::start(cc.egui_ctx.clone()),
             started: Instant::now(),
             remote_tex: None,
             presence_at: None,
             remote_input: RemoteInput::default(),
             panel: None,
+            restoring: None,
             sent_monitor: None,
             fullscreen: false,
             was_maximized: false,
@@ -226,16 +241,20 @@ impl eframe::App for DeskApp {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        let p = self.palette(&ctx);
-        theme::apply(&ctx, &p);
+    /// Lo que tiene que seguir aunque la ventana esté minimizada: eframe no llama a `ui`
+    /// en ese caso, y las peticiones de conexión no se atendían hasta abrirla.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if crate::instance::take_show_request() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        self.pump(ctx);
+    }
 
-        self.pump(&ctx);
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let p = self.palette(&ctx);
+        theme::apply(&ctx, &p);
         while let Ok(code) = self.shots_rx.try_recv() {
             self.thumbs.remove(&code);
         }
@@ -244,6 +263,7 @@ impl eframe::App for DeskApp {
         let helped_live = matches!(self.call.state, State::Live { role: Role::Helped, .. });
         let viewing = matches!(self.call.state, State::Live { role: Role::Helper, .. });
         self.set_panel_mode(&ctx, helped_live);
+        self.check_restored(&ctx);
 
         if helped_live {
             self.panel_view(ui, &p, &mut acts);
@@ -272,7 +292,6 @@ impl eframe::App for DeskApp {
         if !helped_live {
             ui::resize_edges(ui);
         }
-        self.paint_notices(ui, &p);
         if !helped_live && !viewing {
             self.run_update(&ctx);
         }
@@ -315,6 +334,8 @@ impl DeskApp {
             if was_idle && matches!(self.call.state, State::Incoming { .. }) {
                 // Alguien quiere entrar: la ventana se pone delante.
                 self.view = View::Home;
+                self.my_screens.1 = None;
+                self.hidden_screens = debug_hidden_screens();
                 self.perms = Permissions { control: true, clipboard: self.store.settings.clipboard_default, audio: true };
                 if let State::Incoming { trust: Trust::KeyChanged, .. } = self.call.state {
                     self.perms = Permissions { control: false, clipboard: false, audio: false };
@@ -328,7 +349,7 @@ impl DeskApp {
         let _ = self.call.poll_session();
         if !was_live {
             if let State::Live { role: Role::Helped, .. } = self.call.state {
-                self.sent_monitor = crate::capture::monitors().into_iter().next();
+                self.sent_monitor = self.call.io.as_ref().and_then(|io| io.monitor());
             }
         }
         self.call.tick(&cx);
@@ -338,7 +359,7 @@ impl DeskApp {
 
         if let Some(io) = &self.call.io {
             for n in io.take_notices() {
-                if n.contains("administrador") {
+                if n == crate::input::InputNotice::ElevatedWindow.message() {
                     self.session_warning = Some(n);
                 } else {
                     self.notice(n, ToastKind::Warn, Icon::TriangleAlert);
@@ -400,7 +421,11 @@ impl DeskApp {
         if let Some(secs) = std::env::var("REFLEX_DESK_ACEPTAR").ok().and_then(|s| s.parse::<u64>().ok()) {
             if let State::Incoming { since, .. } = &self.call.state {
                 if since.elapsed() >= Duration::from_secs(secs) {
-                    let perms = self.perms;
+                    let mut perms = self.perms;
+                    // `REFLEX_DESK_SOLO_VER`: acepta sin control ni sonido, para no molestar.
+                    if std::env::var_os("REFLEX_DESK_SOLO_VER").is_some() {
+                        perms = Permissions { control: false, clipboard: false, audio: false };
+                    }
                     self.apply(vec![Act::Accept(perms)]);
                 }
             }
@@ -433,7 +458,11 @@ impl DeskApp {
                     self.last_called = Some(code.clone());
                     self.call.call(&cx, &code);
                 }
-                Act::Accept(perms) => self.call.accept(&cx, perms),
+                Act::Accept(perms) => {
+                    // Sin quitar ninguna, también valen las que se conecten después.
+                    let names: Vec<String> = crate::capture::monitors().into_iter().map(|m| m.name).filter(|n| !self.hidden_screens.contains(n)).collect();
+                    self.call.accept(&cx, perms, (!self.hidden_screens.is_empty()).then_some(names));
+                }
                 Act::Reject => self.call.reject(&cx),
                 Act::HangUp => {
                     if let Some(sink) = self.call.input_sink() {
@@ -527,11 +556,12 @@ fn paint_cover(ui: &Ui, tex: &egui::TextureHandle, rect: Rect, radius: CornerRad
 
 /// Tarjeta grande de dos partes: a la izquierda la última imagen de su pantalla (o
 /// su código si no hay), a la derecha el panel azul. Devuelve el hueco del panel.
-fn split_card(ui: &mut Ui, p: &Palette, rect: Rect, thumb: Option<&egui::TextureHandle>, code: &str, dim: bool) -> Rect {
+fn split_card(ui: &mut Ui, p: &Palette, rect: Rect, thumb: Option<&egui::TextureHandle>, code: &str, dim: bool, content: f32) -> Rect {
     let r = 28u8;
     let stacked = rect.width() < 760.0;
     let (img, panel) = if stacked {
-        let h = (rect.height() * 0.38).clamp(140.0, 320.0);
+        // La imagen cede sitio a lo que se lee: los botones tienen que verse siempre.
+        let h = (rect.height() * 0.38).clamp(140.0, 320.0).min(rect.height() - content - 40.0).max(56.0);
         (Rect::from_min_size(rect.min, vec2(rect.width(), h)), Rect::from_min_max(pos2(rect.left(), rect.top() + h), rect.max))
     } else {
         let pw = (rect.width() / 2.35).max(380.0f32.min(rect.width() * 0.6));
@@ -547,12 +577,17 @@ fn split_card(ui: &mut Ui, p: &Palette, rect: Rect, thumb: Option<&egui::Texture
             let size = (img.width() * 0.13).clamp(40.0, 96.0);
             let size = fit_size(ui, "000 000 000", Weight::Bold, size, img.width() - 48.0);
             let c = img.center();
+            if img.height() < 120.0 {
+                ui.painter().text(c, Align2::CENTER_CENTER, format!("Su código: {}", format_code(code)), font(22.0, Weight::Semibold), p.on_peer);
+            } else {
             ui.painter().text(c - vec2(0.0, size * 0.62), Align2::CENTER_BOTTOM, "Su código", font(22.0, Weight::Medium), p.on_peer);
             ui.painter().text(c + vec2(0.0, size * 0.1), Align2::CENTER_CENTER, format_code(code), font(size, Weight::Bold), p.on_peer);
+            }
         }
     }
     let pad = if panel.width() < 440.0 { 28.0 } else { 48.0 };
-    Rect::from_min_max(panel.min + vec2(pad, 28.0), panel.max - vec2(pad, 28.0))
+    let pad_y = if stacked && panel.height() < content + 56.0 { 16.0 } else { 28.0 };
+    Rect::from_min_max(panel.min + vec2(pad, pad_y), panel.max - vec2(pad, pad_y))
 }
 
 /// «Hoy», «Ayer», «El sábado» o «12 dic».
@@ -731,7 +766,11 @@ impl DeskApp {
             let mut copied = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                if Button::new("Copiar", Variant::Primary).show(ui, p).clicked() {
+                let just = self.copied_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                if just {
+                    ui.ctx().request_repaint_after(Duration::from_millis(200));
+                }
+                if Button::new(if just { "Copiado" } else { "Copiar" }, Variant::Primary).show(ui, p).clicked() {
                     ui.ctx().copy_text(format_code(&my_code));
                     copied = true;
                 }
@@ -743,7 +782,7 @@ impl DeskApp {
                 }
             });
             if copied {
-                self.notice("Código copiado.", ToastKind::Ok, Icon::Check);
+                self.copied_at = Some(Instant::now());
             }
         }
     }
@@ -795,7 +834,7 @@ impl DeskApp {
         let name = self.name_of(&code, "");
         let thumb = self.thumb(&ctx, &code);
         let off = self.call.is_idle() && matches!(self.call.outcome, Some(Outcome::Offline));
-        let panel = split_card(ui, p, rect, thumb.as_ref(), &code, off);
+        let panel = split_card(ui, p, rect, thumb.as_ref(), &code, off, 0.0);
         let title_size = (ctx.content_rect().width() * 0.035).clamp(34.0, 50.0);
         let title_size = if panel.width() < 360.0 { 30.0 } else { title_size };
         let secs = self.call.seconds_left().unwrap_or(0);
@@ -876,12 +915,28 @@ impl DeskApp {
             };
             let name = self.name_of(&remote.code, &remote.name);
             let thumb = if trust == Some(Trust::Unknown) { None } else { self.thumb(&ctx, &remote.code) };
-            let panel = split_card(ui, p, rect, thumb.as_ref(), &remote.code, false);
+            let panel = split_card(ui, p, rect, thumb.as_ref(), &remote.code, false, self.request_h);
             let title_size = (full.width() * 0.035).clamp(34.0, 50.0);
-            let title_size = if panel.width() < 360.0 { 30.0 } else { title_size };
+            let title_size = if panel.width() < 380.0 || full.height() < 720.0 { 28.0 } else { title_size };
             let secs = self.call.seconds_left().unwrap_or(0);
             let mut perms = self.perms;
-            centered(ui, panel, "peticion", |ui| {
+            if self.my_screens.1.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                self.my_screens = (crate::capture::monitors(), Some(Instant::now()));
+                let list = &self.my_screens.0;
+                self.hidden_screens.retain(|n| list.iter().any(|m| m.name == *n));
+                if list.iter().all(|m| self.hidden_screens.contains(&m.name)) {
+                    self.hidden_screens.clear();
+                }
+            }
+            let my_screens = &self.my_screens.0;
+            let hidden = &mut self.hidden_screens;
+            // Si aun así no cabe, se puede bajar con la rueda.
+            let mut area = ui.new_child(UiBuilder::new().max_rect(panel));
+            let fits = self.request_h <= panel.height() + 0.5;
+            let bar = if fits { egui::scroll_area::ScrollBarVisibility::AlwaysHidden } else { egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded };
+            let out = egui::ScrollArea::vertical().scroll_bar_visibility(bar).auto_shrink(false).show(&mut area, |ui| {
+            let at = Rect::from_min_size(ui.min_rect().min, panel.size());
+            let h = centered(ui, at, "peticion", |ui| {
                 let w = ui.available_width().min(460.0);
                 let Some(trust) = trust else {
                     status(ui, None, "Conectando los dos PC", p.on_brand_soft);
@@ -909,7 +964,7 @@ impl DeskApp {
                     let (r, _) = ui.allocate_exact_size(vec2(18.0, 22.0), Sense::hover());
                     ui::icon(ui.painter(), ic, Rect::from_center_size(r.center(), vec2(18.0, 18.0)), color);
                     let tw = if trust == Trust::KeyChanged { Weight::Medium } else { Weight::Regular };
-                    ui.label(ui::job(&[Run(msg, font(15.0, tw), p.on_brand)], w - 26.0));
+                    ui.add(egui::Label::new(ui::job(&[Run(msg, font(15.0, tw), p.on_brand)], w - 26.0)).wrap());
                 });
                 gap(ui, 16.0);
                 ui::switch_row(ui, p, &mut perms.control, "Puede usar tu ratón y teclado", true, w);
@@ -917,6 +972,10 @@ impl DeskApp {
                 ui::switch_row(ui, p, &mut perms.clipboard, "Puede usar tu portapapeles", true, w);
                 gap(ui, 4.0);
                 ui::switch_row(ui, p, &mut perms.audio, "Puede escuchar el audio de tu PC", true, w);
+                if my_screens.len() > 1 {
+                    gap(ui, 14.0);
+                    share_screens(ui, p, my_screens, hidden, w, if full.height() < 720.0 { 44.0 } else { 60.0 });
+                }
                 gap(ui, 20.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
@@ -937,6 +996,10 @@ impl DeskApp {
                     }
                 });
             });
+            ui.advance_cursor_after_rect(Rect::from_min_size(at.min, vec2(at.width(), h.max(at.height()))));
+            h
+            });
+            self.request_h = out.inner;
             self.perms = perms;
         });
     }
@@ -1363,14 +1426,20 @@ impl DeskApp {
                 }
             }
             // Avisos sobre la imagen.
+            // Un solo aviso a la vez, el más importante, pegado al borde de abajo.
+            let now = Instant::now();
+            self.notices.retain(|n| n.until > now);
             if let Some(w) = self.session_warning.clone() {
-                if ui::toast(ui, p, area.center().x, area.top() + 20.0, ToastKind::Warn, Icon::TriangleAlert, &w, Some("Entendido")) {
+                if ui::edge_tab(ui, p, area, ToastKind::Warn, Icon::TriangleAlert, &w, true) {
                     self.session_warning = None;
                 }
-            }
-            if remote_perms.is_some() && !control {
-                let msg = "Solo puedes ver. No te han dejado usar el ratón ni el teclado.".to_string();
-                ui::toast(ui, p, area.center().x, area.bottom() - 72.0 - 45.0, ToastKind::Normal, Icon::Eye, &msg, None);
+            } else if let Some(n) = self.notices.last() {
+                ui.ctx().request_repaint_after(n.until - now);
+                if ui::edge_tab(ui, p, area, n.kind, n.icon, &n.text, true) {
+                    self.notices.pop();
+                }
+            } else if remote_perms.is_some() && !control {
+                ui::edge_tab(ui, p, area, ToastKind::Normal, Icon::Eye, "Solo puedes ver. No te han dejado usar el ratón ni el teclado.", false);
             }
             if full {
                 // En pantalla completa: arriba, al acercar el ratón, una isla que baja con
@@ -1525,6 +1594,80 @@ fn sound_button(ui: &mut Ui, p: &Palette, r: Rect, sound: &(bool, bool), ink: Co
     allowed && resp.clicked()
 }
 
+/// Solo en depuración: `REFLEX_DESK_AVISO=<texto>` abre con ese aviso puesto un minuto.
+fn debug_notice() -> Vec<Notice> {
+    let text = std::env::var("REFLEX_DESK_AVISO").ok().filter(|_| cfg!(debug_assertions));
+    text.map(|text| Notice { text, kind: ToastKind::Warn, icon: Icon::WifiOff, until: Instant::now() + Duration::from_secs(60) }).into_iter().collect()
+}
+
+/// Solo en depuración: `REFLEX_DESK_COMPARTIR=2` quita en la petición todas las
+/// pantallas menos la 2.
+fn debug_hidden_screens() -> std::collections::HashSet<String> {
+    let only = std::env::var("REFLEX_DESK_COMPARTIR").ok().filter(|_| cfg!(debug_assertions)).and_then(|v| v.parse::<usize>().ok());
+    let Some(only) = only else { return Default::default() };
+    crate::capture::monitors().into_iter().enumerate().filter(|(i, _)| i + 1 != only).map(|(_, m)| m.name).collect()
+}
+
+/// Qué pantallas de este PC se van a ver, dicho en una frase.
+fn share_text(on: &[usize], total: usize) -> String {
+    match on {
+        _ if on.len() == total => "Puede ver todas tus pantallas".into(),
+        [n] => format!("Solo puede ver la pantalla {n}"),
+        [rest @ .., last] => format!("Puede ver las pantallas {} y {last}", rest.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")),
+        [] => String::new(),
+    }
+}
+
+/// Las pantallas de este PC, colocadas como están en la mesa: se pulsa cada una para
+/// dejar verla o no. Siempre queda al menos una.
+fn share_screens(ui: &mut Ui, p: &Palette, screens: &[crate::capture::Monitor], hidden: &mut std::collections::HashSet<String>, width: f32, tile: f32) {
+    let on: Vec<usize> = screens.iter().enumerate().filter(|(_, m)| !hidden.contains(&m.name)).map(|(i, _)| i + 1).collect();
+    ui.label(ui::job(&[Run(&share_text(&on, screens.len()), font(15.0, Weight::Medium), p.on_brand)], width));
+    gap(ui, 10.0);
+    let left = screens.iter().map(|m| m.left).min().unwrap_or(0);
+    let top = screens.iter().map(|m| m.top).min().unwrap_or(0);
+    let right = screens.iter().map(|m| m.left + m.width as i32).max().unwrap_or(1);
+    let bottom = screens.iter().map(|m| m.top + m.height as i32).max().unwrap_or(1);
+    let (tw, th) = ((right - left).max(1) as f32, (bottom - top).max(1) as f32);
+    let tallest = screens.iter().map(|m| m.height).max().unwrap_or(1).max(1) as f32;
+    let scale = (width / tw).min(tile * 2.0 / th).min(tile / tallest);
+    let (area, _) = ui.allocate_exact_size(vec2(width, th * scale), Sense::hover());
+    for (i, m) in screens.iter().enumerate() {
+        let min = area.min + vec2((m.left - left) as f32, (m.top - top) as f32) * scale;
+        let r = Rect::from_min_size(min, vec2(m.width as f32, m.height as f32) * scale).shrink(2.0);
+        let shown = !hidden.contains(&m.name);
+        let last = shown && on.len() == 1;
+        let hint = if last {
+            "Tiene que ver al menos una".to_string()
+        } else {
+            format!("{} la pantalla {}{} ({}x{})", if shown { "No enseñar" } else { "Enseñar" }, i + 1, if m.primary { ", la principal" } else { "" }, m.width, m.height)
+        };
+        let resp = ui.interact(r, ui.scope_id().with(("compartir", i)), Sense::click()).on_hover_text(hint);
+        let t = ui.ctx().animate_bool_with_time(resp.id.with("on"), shown, 0.15);
+        let mut fill = p.switch_off.gamma_multiply(0.0).lerp_to_gamma(p.switch_on, t);
+        if resp.hovered() && !shown {
+            fill = p.switch_off;
+        }
+        ui.painter().rect_filled(r, CornerRadius::same(6), fill);
+        if !shown {
+            ui.painter().rect_stroke(r, CornerRadius::same(6), egui::Stroke::new(1.5, p.on_brand_soft), egui::StrokeKind::Inside);
+        }
+        let ink = if shown { p.brand_screen } else { p.on_brand_soft };
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, (i + 1).to_string(), font(20.0, Weight::Semibold), ink);
+        ui::focus_ring(ui, p, &resp, r, 6.0);
+        if resp.hovered() && !last {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() && !last {
+            if shown {
+                hidden.insert(m.name.clone());
+            } else {
+                hidden.remove(&m.name);
+            }
+        }
+    }
+}
+
 /// Ancho del selector de pantallas.
 fn screen_picker_width(s: &crate::session_io::Screens) -> f32 {
     s.list.len() as f32 * SCREEN_BUTTON
@@ -1546,7 +1689,7 @@ fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Scre
         let b = Rect::from_min_size(pos2(at.x + i as f32 * SCREEN_BUTTON, at.y), vec2(SCREEN_BUTTON, 36.0));
         let resp = ui.interact(b, ui.scope_id().with(("pantalla", i)), Sense::click()).on_hover_text(format!(
             "Ver la pantalla {}{} ({}x{})",
-            i + 1,
+            s.number(i),
             if info.primary { ", la principal" } else { "" },
             info.width,
             info.height
@@ -1563,7 +1706,7 @@ fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Scre
         let screen = Rect::from_min_size(pos2(c.x - 8.0, c.y - 7.0), vec2(16.0, 12.0));
         painter.rect_stroke(screen, CornerRadius::same(1), stroke, egui::StrokeKind::Middle);
         painter.line_segment([pos2(c.x - 4.0, screen.bottom() + 2.5), pos2(c.x + 4.0, screen.bottom() + 2.5)], stroke);
-        painter.text(screen.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, (i + 1).to_string(), font(9.0, Weight::Semibold), color);
+        painter.text(screen.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, s.number(i).to_string(), font(9.0, Weight::Semibold), color);
         // La que se ve: raya debajo, como una pestaña elegida.
         let t = ui.ctx().animate_bool_with_time(resp.id.with("on"), on, 0.15);
         if t > 0.0 {
@@ -1584,6 +1727,8 @@ fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Scre
 // Tu PC en una conexión: panel flotante y marco.
 
 const PANEL_SIZE: egui::Vec2 = egui::Vec2::new(372.0, 400.0);
+/// Tamaño mínimo de la ventana normal.
+pub const WINDOW_MIN: egui::Vec2 = egui::Vec2::new(480.0, 600.0);
 
 impl DeskApp {
     /// Pasa la ventana a panel flotante (siempre encima, abajo a la derecha) mientras
@@ -1593,7 +1738,10 @@ impl DeskApp {
         match (on, self.panel.is_some()) {
             (true, false) => {
                 let info = ctx.input(|i| i.viewport().clone());
-                let size = info.inner_rect.map(|r| r.size()).unwrap_or(vec2(1280.0, 860.0));
+                // Si la ventana estaba minimizada o aún con el tamaño de otro panel, lo que
+                // mide no vale para volver.
+                let size = info.inner_rect.map(|r| r.size()).filter(|s| s.x >= WINDOW_MIN.x - 1.0 && s.y >= WINDOW_MIN.y - 1.0).unwrap_or(vec2(1280.0, 860.0));
+                self.restoring = None;
                 self.panel = Some(SavedWindow { size, pos: info.outer_rect.map(|r| r.min), maximized: info.maximized.unwrap_or(false) });
                 let monitor = info.monitor_size.unwrap_or(vec2(1920.0, 1080.0));
                 if info.maximized.unwrap_or(false) {
@@ -1607,8 +1755,11 @@ impl DeskApp {
             }
             (false, true) => {
                 let saved = self.panel.take().unwrap();
+                // Primero a su estado normal: maximizada no se le puede cambiar el tamaño.
+                ctx.send_viewport_cmd(C::Minimized(false));
+                ctx.send_viewport_cmd(C::Maximized(false));
                 ctx.send_viewport_cmd(C::WindowLevel(egui::WindowLevel::Normal));
-                ctx.send_viewport_cmd(C::MinInnerSize(vec2(480.0, 600.0)));
+                ctx.send_viewport_cmd(C::MinInnerSize(WINDOW_MIN));
                 ctx.send_viewport_cmd(C::InnerSize(saved.size));
                 if let Some(pos) = saved.pos {
                     ctx.send_viewport_cmd(C::OuterPosition(pos));
@@ -1618,9 +1769,34 @@ impl DeskApp {
                 }
                 ctx.send_viewport_cmd(C::Focus);
                 self.sent_monitor = None;
+                self.restoring = Some((saved.size, Instant::now(), Instant::now()));
             }
             _ => {}
         }
+    }
+
+    /// Comprueba unos segundos que la ventana ha dejado el tamaño del panel, y si no lo
+    /// vuelve a pedir: a alguien se le quedó así tras perder la conexión.
+    fn check_restored(&mut self, ctx: &egui::Context) {
+        use egui::ViewportCommand as C;
+        let Some((size, since, tried)) = self.restoring else { return };
+        if since.elapsed() > Duration::from_secs(10) {
+            self.restoring = None;
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(300));
+        if tried.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        let info = ctx.input(|i| i.viewport().clone());
+        let Some(now) = info.inner_rect.map(|r| r.size()) else { return };
+        if info.minimized == Some(true) || info.maximized == Some(true) || (now.x >= WINDOW_MIN.x - 1.0 && now.y >= WINDOW_MIN.y - 1.0) {
+            return;
+        }
+        crate::logs::log(format!("Ventana: tras la conexión mide {:.0}x{:.0} y no {:.0}x{:.0}; se vuelve a pedir", now.x, now.y, size.x, size.y));
+        ctx.send_viewport_cmd(C::MinInnerSize(WINDOW_MIN));
+        ctx.send_viewport_cmd(C::InnerSize(size));
+        self.restoring = Some((size, since, Instant::now()));
     }
 
     fn panel_view(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
@@ -2084,7 +2260,37 @@ impl DeskApp {
         egui::Panel::bottom("pie").exact_size(FOOTER_H).show_separator_line(false).frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
             let r = ui.max_rect();
             let cy = r.center().y;
-            ui.painter().text(pos2(r.left() + 16.0, cy), Align2::LEFT_CENTER, format!("Versión {}", crate::app_id::get().version), font(12.0, Weight::Regular), p.sub);
+            let now = Instant::now();
+            self.notices.retain(|n| n.until > now);
+            let narrow = r.width() < 720.0;
+            // En una ventana estrecha el aviso ocupa también el sitio de la versión.
+            if self.notices.is_empty() || !narrow {
+                ui.painter().text(pos2(r.left() + 16.0, cy), Align2::LEFT_CENTER, format!("Versión {}", crate::app_id::get().version), font(12.0, Weight::Regular), p.sub);
+            }
+            if let Some(n) = self.notices.last() {
+                ui.ctx().request_repaint_after(n.until - now);
+                let x = Rect::from_center_size(pos2(r.right() - 16.0 - 14.0, cy), vec2(28.0, 28.0));
+                let close = ui.interact(x, ui.scope_id().with("cerrar-aviso"), Sense::click()).on_hover_text("Cerrar");
+                let left = r.left() + if narrow { 16.0 } else { 120.0 };
+                let galley = egui::WidgetText::from(egui::RichText::new(&n.text).font(font(15.0, Weight::Regular)).color(p.on_peer)).into_galley(ui, Some(egui::TextWrapMode::Truncate), x.left() - 8.0 - 26.0 - left, egui::FontSelection::Default);
+                let at = pos2(x.left() - 8.0 - galley.size().x, cy - galley.size().y / 2.0);
+                let color = match n.kind {
+                    ToastKind::Warn => p.warn,
+                    _ => p.brand,
+                };
+                ui::icon(ui.painter(), n.icon, Rect::from_center_size(pos2(at.x - 17.0, cy), vec2(17.0, 17.0)), color);
+                let whole = Rect::from_min_size(at, galley.size());
+                let cut = galley.elided;
+                ui.painter().galley(at, galley, p.on_peer);
+                if cut {
+                    ui.interact(whole, ui.scope_id().with("aviso"), Sense::hover()).on_hover_text(&n.text);
+                }
+                ui::paint_icon_button(ui, p, Icon::X, x, &close, 13.0, p.on_peer, 14.0);
+                if close.clicked() {
+                    self.notices.pop();
+                }
+                return;
+            }
             let Some(line) = self.update_line() else { return };
             let area = Rect::from_min_max(pos2(r.left() + 120.0, r.top()), pos2(r.right() - 16.0, r.bottom()));
             let mut c = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)));
@@ -2123,26 +2329,6 @@ impl DeskApp {
                 }
             }
         });
-    }
-
-    fn paint_notices(&mut self, ui: &mut Ui, p: &Palette) {
-        let now = Instant::now();
-        self.notices.retain(|n| n.until > now);
-        if self.panel.is_some() {
-            return;
-        }
-        let r = ui.ctx().content_rect();
-        let mut y = r.bottom() - FOOTER_H - 12.0 - 45.0;
-        let mut close = None;
-        for (i, n) in self.notices.iter().enumerate().rev() {
-            if ui::toast(ui, p, r.center().x, y, n.kind, n.icon, &n.text, Some("Cerrar")) {
-                close = Some(i);
-            }
-            y -= 57.0;
-        }
-        if let Some(i) = close {
-            self.notices.remove(i);
-        }
     }
 }
 

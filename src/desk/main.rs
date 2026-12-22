@@ -98,7 +98,7 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Reflex Desk")
             .with_inner_size([1320.0, 920.0])
-            .with_min_inner_size([480.0, 600.0])
+            .with_min_inner_size(app::WINDOW_MIN)
             .with_decorations(false)
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/desk-icon-256.png")).expect("icono válido")),
         renderer: eframe::Renderer::Glow,

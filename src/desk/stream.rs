@@ -72,8 +72,16 @@ fn fps_for(bps: u64) -> f32 {
     }
 }
 
-/// Pantalla pedida y aún no aplicada por el bucle de vídeo.
-pub type SwitchHandle = Arc<std::sync::Mutex<Option<Monitor>>>;
+/// Lo que se le pide al bucle de vídeo.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Switch {
+    To(Monitor),
+    /// No queda ninguna pantalla que se pueda enseñar: no se captura nada.
+    Pause,
+}
+
+/// Cambio pedido y aún no aplicado por el bucle de vídeo.
+pub type SwitchHandle = Arc<std::sync::Mutex<Option<Switch>>>;
 
 fn send_loop(monitor: Monitor, prefer_dxgi: bool, stop: &AtomicBool, keyframe: &AtomicBool, estimate: &AtomicU64, switch: &SwitchHandle, out: impl Fn(Vec<u8>, u64)) {
     let mut cap = Capturer::new(monitor, prefer_dxgi);
@@ -87,14 +95,28 @@ fn send_loop(monitor: Monitor, prefer_dxgi: bool, stop: &AtomicBool, keyframe: &
     let mut stats_at = Instant::now();
     let mut encode_time = Duration::ZERO;
     let mut tried = 0u32;
+    let mut paused = false;
     while !stop.load(Ordering::Relaxed) {
         // Otra pantalla: se cambia solo la captura; el codificador sigue si mide igual,
         // y la primera imagen va como clave para que se vea al momento.
-        if let Some(m) = switch.lock().unwrap().take() {
-            cap = Capturer::new(m, prefer_dxgi);
-            crate::logs::log(format!("Vídeo: ahora se captura {}", cap.monitor().name));
-            keyframe.store(true, Ordering::Relaxed);
-            last_frame = Instant::now() - Duration::from_secs(1);
+        let asked = switch.lock().unwrap().take();
+        match asked {
+            Some(Switch::To(m)) => {
+                paused = false;
+                cap = Capturer::new(m, prefer_dxgi);
+                crate::logs::log(format!("Vídeo: ahora se captura {}", cap.monitor().name));
+                keyframe.store(true, Ordering::Relaxed);
+                last_frame = Instant::now() - Duration::from_secs(1);
+            }
+            Some(Switch::Pause) => {
+                paused = true;
+                crate::logs::log("Vídeo: en pausa, no queda ninguna pantalla compartida");
+            }
+            None => {}
+        }
+        if paused {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
         }
         let Some(frame) = cap.next(Duration::from_millis(16)) else { continue };
         // Tasa objetivo: el 85 % de lo estimado, dentro de unos márgenes.

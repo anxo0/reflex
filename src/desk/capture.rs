@@ -474,6 +474,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn los_nombres_de_las_pantallas_no_cambian() {
+        let names = || monitors().into_iter().map(|m| m.name).collect::<Vec<_>>();
+        let first = names();
+        assert_eq!(first, names());
+        assert!(first.iter().all(|n| !n.contains('\0')), "{first:?}");
+    }
+
+    #[test]
     fn captura_el_monitor_principal() {
         let ms = monitors();
         assert!(!ms.is_empty(), "sin monitores");

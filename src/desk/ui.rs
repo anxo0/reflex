@@ -733,47 +733,35 @@ pub fn small_screen(ui: &Ui, p: &Palette, rect: Rect, fill: Color32) {
 pub enum ToastKind {
     Normal,
     Ok,
-    Error,
     Warn,
 }
 
-/// «Aviso» (toast) centrado en `center_x` con su borde superior en `top`. La primera
-/// frase va en negrita. Devuelve si se pulsó la acción.
-pub fn toast(ui: &mut Ui, p: &Palette, center_x: f32, top: f32, kind: ToastKind, ic: Icon, text: &str, action: Option<&str>) -> bool {
-    let (bold, rest) = match text.find(". ") {
-        Some(i) => (&text[..=i], &text[i + 1..]),
-        None => (text, ""),
-    };
-    let action_w = action.map(|a| text_size(ui, a, &font(14.0, Weight::Semibold)).x + 16.0 + 12.0).unwrap_or(0.0);
-    let max_text = 560.0 - 16.0 - 14.0 - 18.0 - 12.0 - action_w;
-    let runs = [Run(bold, font(14.0, Weight::Semibold), p.toast_ink), Run(rest, font(14.0, Weight::Regular), p.toast_ink)];
-    let galley = ui.fonts_mut(|f| f.layout_job(job(&runs, max_text)));
-    let w = 16.0 + 18.0 + 12.0 + galley.size().x + action_w + 14.0;
-    let h = (galley.size().y + 24.0).max(45.0);
-    let rect = Rect::from_min_size(pos2(center_x - w / 2.0, top), vec2(w, h));
-    let painter = ui.painter();
-    painter.add(egui::epaint::Shadow { offset: [0, 14], blur: 36, spread: 0, color: p.shadow }.as_shape(rect, CornerRadius::same(20)));
-    painter.rect_filled(rect, CornerRadius::same(20), p.toast_bg);
-    let icolor = match kind {
+/// Aviso dentro de una sesión: una pestaña pegada al borde de abajo, como la del marco
+/// que ve la otra persona. Devuelve si se pulsó su aspa.
+pub fn edge_tab(ui: &mut Ui, p: &Palette, area: Rect, kind: ToastKind, ic: Icon, text: &str, closable: bool) -> bool {
+    let close_w = if closable { 40.0 } else { 18.0 };
+    let galley = ui.fonts_mut(|f| f.layout_job(job(&[Run(text, font(14.0, Weight::Medium), p.toast_ink)], (area.width() - 80.0 - 44.0 - close_w).clamp(120.0, 620.0))));
+    let size = vec2(44.0 + galley.size().x + close_w, (galley.size().y + 18.0).max(38.0));
+    let rect = Rect::from_min_size(pos2((area.center().x - size.x / 2.0).round(), area.bottom() - size.y), size);
+    ui.interact(rect, ui.scope_id().with("pestaña"), Sense::click());
+    ui.painter().rect_filled(rect, CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }, p.toast_bg);
+    let color = match kind {
         ToastKind::Normal => p.toast_action,
         ToastKind::Ok => p.toast_ok,
-        ToastKind::Error => p.toast_error,
         ToastKind::Warn => p.toast_warn,
     };
-    icon(painter, ic, Rect::from_center_size(pos2(rect.left() + 16.0 + 9.0, rect.center().y), vec2(18.0, 18.0)), icolor);
-    painter.galley(pos2(rect.left() + 16.0 + 18.0 + 12.0, rect.center().y - galley.size().y / 2.0), galley, p.toast_ink);
-    if let Some(a) = action {
-        let f = font(14.0, Weight::Semibold);
-        let aw = text_size(ui, a, &f).x + 16.0;
-        let ar = Rect::from_center_size(pos2(rect.right() - 14.0 - aw / 2.0, rect.center().y), vec2(aw, 30.0));
-        let resp = ui.interact(ar, ui.scope_id().with(("toast", a)), Sense::click());
-        if resp.hovered() {
-            ui.painter().rect_filled(ar, CornerRadius::same(8), p.toast_action.gamma_multiply(0.15));
-        }
-        ui.painter().text(ar.center(), Align2::CENTER_CENTER, a, f, p.toast_action);
-        return resp.clicked();
+    icon(ui.painter(), ic, Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(16.0, 16.0)), color);
+    ui.painter().galley(pos2(rect.left() + 44.0, rect.center().y - galley.size().y / 2.0), galley, p.toast_ink);
+    if !closable {
+        return false;
     }
-    false
+    let x = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(28.0, 28.0));
+    let resp = ui.interact(x, ui.scope_id().with("cerrar-pestaña"), Sense::click()).on_hover_text("Cerrar");
+    if resp.hovered() {
+        ui.painter().rect_filled(x, CornerRadius::same(14), p.toast_action.gamma_multiply(0.2));
+    }
+    icon(ui.painter(), Icon::X, Rect::from_center_size(x.center(), vec2(12.0, 12.0)), p.toast_ink);
+    resp.clicked()
 }
 
 /// Tarjeta flotante con sombra (paneles, tarjetas de aviso).

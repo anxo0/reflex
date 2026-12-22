@@ -38,6 +38,9 @@ pub struct Shared {
     monitor: Mutex<Option<Monitor>>,
     /// Ayudado: por dónde se le pide otra pantalla al hilo de vídeo.
     video_switch: Mutex<Option<crate::stream::SwitchHandle>>,
+    /// Ayudado: nombres de las pantallas que ha dejado ver (`None`: todas, también las
+    /// que se conecten después).
+    allowed: Mutex<Option<Vec<String>>>,
     /// Que ayuda: las pantallas del otro PC y cuál se ve.
     screens: Mutex<Option<Screens>>,
     /// Ayudado: la copia con permisos de administrador, si se han dado.
@@ -56,6 +59,22 @@ pub struct ScreenInfo {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+    /// Su número en ese PC, desde 1: si solo se comparte la 2, sigue siendo la 2. Las
+    /// versiones que no lo mandan (0) se numeran por orden.
+    #[serde(default)]
+    pub n: usize,
+}
+
+impl Screens {
+    /// Número que se enseña de la pantalla que está en la posición `i`.
+    pub fn number(&self, i: usize) -> usize {
+        self.list.get(i).map(|s| s.n).filter(|n| *n > 0).unwrap_or(i + 1)
+    }
+}
+
+/// De las pantallas de este PC, las que se pueden enseñar, con su número.
+fn allowed_of(all: Vec<Monitor>, allowed: Option<&[String]>) -> Vec<(usize, Monitor)> {
+    all.into_iter().enumerate().map(|(i, m)| (i + 1, m)).filter(|(_, m)| allowed.is_none_or(|a| a.contains(&m.name))).collect()
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -73,11 +92,12 @@ struct ChooseMessage {
 const SCREENS_TAG: &str = "screens";
 const CHOOSE_TAG: &str = "screen";
 
-/// Lista de pantallas de este PC, en el orden de `capture::monitors()`.
-pub fn local_screens(current: &Monitor) -> Screens {
-    let mons = crate::capture::monitors();
-    let current = mons.iter().position(|m| m == current).unwrap_or(0);
-    Screens { list: mons.iter().map(|m| ScreenInfo { width: m.width, height: m.height, primary: m.primary }).collect(), current }
+/// Lista para el otro PC: solo salen las pantallas que puede ver.
+fn screens_of(list: &[(usize, Monitor)], current: &Monitor) -> Screens {
+    Screens {
+        list: list.iter().map(|(n, m)| ScreenInfo { width: m.width, height: m.height, primary: m.primary, n: *n }).collect(),
+        current: list.iter().position(|(_, m)| m == current).unwrap_or(0),
+    }
 }
 
 pub fn encode_choose(i: usize) -> Vec<u8> {
@@ -144,18 +164,53 @@ impl Shared {
         *self.video_switch.lock().unwrap() = Some(h);
     }
 
-    /// Ayudado: el otro PC pide la pantalla `i`. Se aplica desde el hilo de red, sin
-    /// esperar a que la ventana se repinte (minimizada puede no hacerlo).
+    /// Ayudado: qué pantallas deja ver (`None`: todas).
+    pub fn set_allowed(&self, names: Option<Vec<String>>) {
+        *self.allowed.lock().unwrap() = names;
+    }
+
+    /// Ayudado: las pantallas que el otro PC puede ver ahora mismo.
+    pub fn allowed_monitors(&self) -> Vec<(usize, Monitor)> {
+        allowed_of(crate::capture::monitors(), self.allowed.lock().unwrap().as_deref())
+    }
+
+    /// Ayudado: el otro PC pide la pantalla `i` de las que puede ver. Se aplica desde el
+    /// hilo de red, sin esperar a que la ventana se repinte (minimizada puede no hacerlo).
     fn switch_screen(&self, i: usize) {
-        let Some(m) = crate::capture::monitors().get(i).cloned() else { return };
-        if self.monitor().as_ref() == Some(&m) {
-            return;
+        let Some((n, m)) = self.allowed_monitors().get(i).cloned() else { return };
+        if self.monitor().as_ref() != Some(&m) {
+            self.show(n, m);
         }
-        crate::logs::log(format!("Vídeo: se cambia a la pantalla {} ({}x{})", i + 1, m.width, m.height));
+    }
+
+    fn show(&self, n: usize, m: Monitor) {
+        crate::logs::log(format!("Vídeo: se cambia a la pantalla {n} ({}x{})", m.width, m.height));
         self.set_monitor(Some(m.clone()));
         crate::app::place_frame(&m);
+        self.switch_video(crate::stream::Switch::To(m));
+    }
+
+    fn switch_video(&self, s: crate::stream::Switch) {
         if let Some(h) = self.video_switch.lock().unwrap().as_ref() {
-            *h.lock().unwrap() = Some(m);
+            *h.lock().unwrap() = Some(s);
+        }
+    }
+
+    /// Ayudado: si la pantalla que se enseña se ha desconectado o se ha movido, se pasa a
+    /// otra permitida. En su sitio puede haber quedado una que no se quería enseñar; si
+    /// no queda ninguna permitida, no se manda imagen.
+    fn check_screen(&self) {
+        let list = self.allowed_monitors();
+        let now = self.monitor();
+        if now.as_ref().is_some_and(|m| list.iter().any(|(_, x)| x == m)) {
+            return;
+        }
+        let same = now.as_ref().and_then(|m| list.iter().find(|(_, x)| x.name == m.name));
+        if let Some((n, m)) = same.or(list.first()).cloned() {
+            self.show(n, m);
+        } else if now.is_some() && self.allowed.lock().unwrap().is_some() {
+            self.set_monitor(None);
+            self.switch_video(crate::stream::Switch::Pause);
         }
     }
 
@@ -168,7 +223,7 @@ impl Shared {
                 let mut g = self.screens.lock().unwrap();
                 let s = g.get_or_insert_with(|| Screens { list: Vec::new(), current: 0 });
                 if s.list.len() != n {
-                    s.list = (0..n).map(|i| ScreenInfo { width: 1920, height: 1080, primary: i == 0 }).collect();
+                    s.list = (0..n).map(|i| ScreenInfo { width: 1920, height: 1080, primary: i == 0, n: i + 1 }).collect();
                 }
                 return Some(s.clone());
             }
@@ -246,6 +301,7 @@ pub struct SessionIo {
     /// aviso puede salir antes de que el canal de datos esté abierto y perderse.
     announced_at: Instant,
     last_injector_tick: Instant,
+    last_screen_check: Instant,
     /// Ayudado: el sonido del PC, que se manda por `pos` si hay permiso.
     sound_out: Option<crate::sound::LoopbackCapture>,
     /// Que ayuda: lo que suena en el otro PC.
@@ -314,6 +370,7 @@ impl SessionIo {
             announced: None,
             announced_at: Instant::now(),
             last_injector_tick: Instant::now(),
+            last_screen_check: Instant::now(),
             sound_out,
             sound_in,
             listening: None,
@@ -369,7 +426,7 @@ impl DataHook for SessionIo {
                     self.shared.switch_screen(i);
                     // La lista de pantallas sale ya con la nueva marcada.
                     if let Some(m) = self.shared.monitor() {
-                        reply.push((Channel::Ctl, encode_screens(&local_screens(&m))));
+                        reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
                     }
                     return true;
                 }
@@ -414,6 +471,10 @@ impl DataHook for SessionIo {
         if self.role != Role::Helped {
             return;
         }
+        if self.last_screen_check.elapsed() >= Duration::from_millis(250) {
+            self.last_screen_check = Instant::now();
+            self.shared.check_screen();
+        }
         let p = self.perms();
         if self.announced != Some(p) {
             self.announced = Some(p);
@@ -435,14 +496,14 @@ impl DataHook for SessionIo {
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
             if let Some(m) = self.shared.monitor() {
-                reply.push((Channel::Ctl, encode_screens(&local_screens(&m))));
+                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
             }
         } else if self.announced_at.elapsed() >= Duration::from_secs(2) {
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
             // Las pantallas van con los permisos: si se conecta o quita una, llega sola.
             if let Some(m) = self.shared.monitor() {
-                reply.push((Channel::Ctl, encode_screens(&local_screens(&m))));
+                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
             }
         }
         if self.last_injector_tick.elapsed() >= Duration::from_secs(1) {
@@ -469,7 +530,7 @@ mod tests {
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
         let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), sound_out: None, sound_in: None, listening: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true, audio: true }), &mut reply));
         assert_eq!(io.perms(), Permissions { control: false, clipboard: false, audio: false });
@@ -480,9 +541,45 @@ mod tests {
     }
 
     #[test]
+    fn solo_se_enseñan_las_pantallas_elegidas() {
+        let mon = |name: &str, left: i32| Monitor { name: name.into(), left, top: 0, width: 1920, height: 1080, primary: left == 0 };
+        let all = vec![mon("A", 0), mon("B", 1920), mon("C", 3840)];
+        assert_eq!(allowed_of(all.clone(), None).len(), 3);
+        let only = allowed_of(all.clone(), Some(&["B".to_string(), "C".to_string()]));
+        let s = screens_of(&only, &all[2]);
+        // La primera no aparece, y las demás conservan su número.
+        assert_eq!((s.list.len(), s.current, s.number(0), s.number(1)), (2, 1, 2, 3));
+        // Una que se conecte después no entra en lo elegido.
+        let mut more = all.clone();
+        more.push(mon("D", 5760));
+        assert_eq!(allowed_of(more, Some(&["B".to_string()])), vec![(2, all[1].clone())]);
+        // Lo que manda una versión anterior, sin números, se numera por orden.
+        let old = decode_screens(br#"{"t":"screens","screens":{"list":[{"width":1,"height":1,"primary":true},{"width":1,"height":1,"primary":false}],"current":0}}"#).unwrap();
+        assert_eq!((old.number(0), old.number(1)), (1, 2));
+    }
+
+    #[test]
+    fn no_se_puede_pedir_una_pantalla_no_compartida() {
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false });
+        let video: crate::stream::SwitchHandle = Default::default();
+        shared.set_video_switch(video.clone());
+        shared.set_allowed(Some(vec!["no existe".into()]));
+        for i in 0..4 {
+            shared.switch_screen(i);
+        }
+        assert_eq!((shared.monitor(), video.lock().unwrap().clone()), (None, None));
+        // Si la que se enseñaba ya no se puede enseñar, se deja de mandar imagen.
+        shared.set_monitor(crate::capture::monitors().into_iter().next());
+        if shared.monitor().is_some() {
+            shared.check_screen();
+            assert_eq!((shared.monitor(), video.lock().unwrap().clone()), (None, Some(crate::stream::Switch::Pause)));
+        }
+    }
+
+    #[test]
     fn el_que_ayuda_apunta_los_permisos() {
         let shared = Shared::new(Permissions { control: true, clipboard: true, audio: true });
-        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), sound_out: None, sound_in: None, listening: None };
+        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true, audio: true }), &mut reply));
         assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true, audio: true }));
