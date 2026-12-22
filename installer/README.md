@@ -55,4 +55,4 @@ La instalación deja su registro en `%TEMP%\Setup Log *.txt` si se abre con `/LO
 
 ## Reflex Desk
 
-Reflex Desk se publica solo como `ReflexDesk.exe`: se abre sin instalar, crea su acceso en el menú Inicio y se actualiza solo. Su instalador (`desk.iss`, `piezas-desk/` y `diseno/generar_desk.py`) está guardado en la rama `desk-instalador`.
+Reflex Desk se publica solo como `ReflexDesk.exe`: se abre sin instalar, crea su acceso en el menú Inicio y se actualiza solo. No tiene instalador: el de esta carpeta es solo el de Reflex.

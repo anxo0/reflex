@@ -25,8 +25,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ClipCursor, GetAncestor, GetClipCursor, GetCursorPos, GetWindowRect, WindowFromPoint, GA_ROOT,
-    GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT, XBUTTON1, XBUTTON2,
 };
 
 use super::capture::Monitor;
@@ -419,8 +419,8 @@ fn on_protected_panel() -> bool {
             }
         }
         let hwnd = GetAncestor(WindowFromPoint(pt), GA_ROOT);
-        // El marco no cuenta: los clics lo atraviesan.
-        if hwnd.is_null() || hwnd == crate::app::frame_window() {
+        // Ni el marco ni los números cuentan: los clics los atraviesan.
+        if hwnd.is_null() || hwnd == crate::app::frame_window() || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 {
             return false;
         }
         let mut pid = 0u32;

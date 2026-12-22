@@ -1,5 +1,7 @@
 # Reflex Desk: plan de construcción
 
+> Documento de partida. El instalador y la versión portable que se mencionan aquí se descartaron: Reflex Desk es solo `ReflexDesk.exe`. Lo que hay ahora está en [docs/REFLEX_DESK.md](../../REFLEX_DESK.md).
+
 Fecha: 21 de diciembre de 2026. Estado: pendiente de aprobación. Revisado por un revisor independiente; sus 12 correcciones ya están dentro.
 
 Se basa en:

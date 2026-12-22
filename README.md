@@ -108,7 +108,7 @@ Remote desktop for Windows, in the spirit of AnyDesk, without the limits. Downlo
 - **Full screen** with a bar that slides down when you move the mouse to the top.
 - **Saved PCs** with their last picture, to connect again in one click.
 
-Reflex Desk is Windows only for now.
+Reflex Desk is Windows only for now. Where everything is, how to test it and what a port needs: [docs/REFLEX_DESK.md](docs/REFLEX_DESK.md) (Spanish).
 
 ## Building
 
@@ -141,6 +141,7 @@ Tests: `cargo test` (some use `ffmpeg`, if installed, to generate real H.264 vid
 - `src/recorder.rs`: MP4 recording.
 - `src/iphone/`: AirPlay receiver (mDNS, RTSP, pairing, FairPlay, encrypted video and AAC-ELD audio with its own decoder).
 - `src/app.rs`: user interface. `src/i18n.rs`: languages. `src/window.rs`: borderless window on Windows.
+- `src/desk/`: Reflex Desk, its own program (see [docs/REFLEX_DESK.md](docs/REFLEX_DESK.md)). `server/`: the server that puts its two PCs in touch.
 - `src/update.rs`: update check and install. `src/instance.rs`: single instance.
 
 On the phone Reflex uses the [scrcpy](https://github.com/Genymobile/scrcpy) v5.0.1 server, downloaded from its official release and checked against its SHA-256. Everything on the PC side (interface, decoding, control, audio, recording) is Reflex's own code.

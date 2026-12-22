@@ -98,6 +98,12 @@ pub struct DeskApp {
     /// Posición y tamaño con los que se creó el marco (no se cambian después).
     frame_origin: Option<Pos2>,
     frame_size: Option<egui::Vec2>,
+    /// Dónde se creó la ventana del número de cada pantalla, y lo último que se pintó.
+    numbers: std::collections::HashMap<usize, (Pos2, ScreenNumber)>,
+    /// Última vez que el ratón pasó por las pantallas de la petición.
+    numbers_hover: Option<Instant>,
+    /// Los números que tocan en este fotograma.
+    show_numbers: Vec<ScreenNumber>,
     /// Última vez que el ratón estuvo arriba, en pantalla completa (para la barra).
     island_seen: Option<Instant>,
     /// Último aviso de ventana de administrador sin cerrar (sesión).
@@ -201,6 +207,9 @@ impl DeskApp {
             was_maximized: false,
             frame_origin: None,
             frame_size: None,
+            numbers: Default::default(),
+            numbers_hover: None,
+            show_numbers: Vec::new(),
             island_seen: None,
             session_warning: None,
             thumbs: Default::default(),
@@ -271,6 +280,10 @@ impl eframe::App for DeskApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        // Con la ventana minimizada no se llama a `ui`, y los números se quedarían puestos.
+        if !self.numbers.is_empty() && ctx.input(|i| i.viewport().minimized == Some(true)) {
+            self.numbers.keys().for_each(|n| hide_overlay(&number_title(*n)));
+        }
         self.pump(ctx);
     }
 
@@ -285,6 +298,7 @@ impl eframe::App for DeskApp {
         let mut acts: Vec<Act> = Vec::new();
         let helped_live = matches!(self.call.state, State::Live { role: Role::Helped, .. });
         let viewing = matches!(self.call.state, State::Live { role: Role::Helper, .. });
+        self.show_numbers = Vec::new();
         self.set_panel_mode(&ctx, helped_live);
         self.check_restored(&ctx);
 
@@ -320,6 +334,7 @@ impl eframe::App for DeskApp {
         if !helped_live && !viewing {
             self.run_update(&ctx);
         }
+        self.screen_numbers(&ctx, &p);
         self.apply(acts);
         self.record_finished();
     }
@@ -1001,6 +1016,8 @@ impl DeskApp {
             let my_screens = &self.my_screens.0;
             let hidden = &mut self.hidden_screens;
             let ask_admin = &mut self.ask_admin;
+            let numbers = &mut self.show_numbers;
+            let numbers_hover = &mut self.numbers_hover;
             // Si aun así no cabe, se puede bajar con la rueda.
             let mut area = ui.new_child(UiBuilder::new().max_rect(panel));
             let fits = self.request_h <= panel.height() + 0.5;
@@ -1068,7 +1085,19 @@ impl DeskApp {
                     let shown = |m: &crate::capture::Monitor| !hidden.contains(&m.name);
                     let last = my_screens.iter().filter(|m| shown(m)).count() == 1;
                     let tiles: Vec<_> = my_screens.iter().enumerate().map(|(i, m)| share_tile(i + 1, m, shown(m), false, last)).collect();
-                    if let Some(m) = share_tiles(ui, p, &tiles, &rects, w, true, false).map(|i| &my_screens[i]) {
+                    let top = ui.cursor().top();
+                    let picked = share_tiles(ui, p, &tiles, &rects, w, true, false);
+                    // El número sale en cada pantalla al acercar el ratón a estas, y aguanta
+                    // un momento para que no parpadee al pasar de una a otra.
+                    let block = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+                    if ui.rect_contains_pointer(block) || (cfg!(debug_assertions) && std::env::var_os("REFLEX_DESK_NUMEROS").is_some()) {
+                        *numbers_hover = Some(Instant::now());
+                    }
+                    if numbers_hover.is_some_and(|t| t.elapsed() < Duration::from_millis(600)) {
+                        *numbers = my_screens.iter().zip(&tiles).map(|(m, t)| ScreenNumber::new(m, t)).collect();
+                        ui.ctx().request_repaint_after(Duration::from_millis(200));
+                    }
+                    if let Some(m) = picked.map(|i| &my_screens[i]) {
                         if !hidden.remove(&m.name) {
                             hidden.insert(m.name.clone());
                         }
@@ -2034,10 +2063,18 @@ impl DeskApp {
                 let now = io.monitor();
                 let last = list.iter().filter(|(_, _, on)| *on).count() == 1;
                 let tiles: Vec<_> = list.iter().map(|(n, m, on)| share_tile(*n, m, *on, now.as_ref() == Some(m), last)).collect();
+                self.show_numbers = list.iter().zip(&tiles).map(|((_, m, _), t)| ScreenNumber::new(m, t)).collect();
                 let locked = crate::input_inject::remote_click_recent();
                 // Cuatro van de dos en dos; las demás, de tres en tres.
                 let cols = if list.len() == 4 { 2 } else { 3 };
-                let rects = row_rects(list.len(), cols, vec2((area.width() + 6.0) / cols as f32 - 6.0, 58.0));
+                let mut rects = row_rects(list.len(), cols, vec2((area.width() + 6.0) / cols as f32 - 6.0, 58.0));
+                // Si la última fila no se llena, va centrada.
+                let rest = list.len() % cols;
+                if list.len() > cols && rest > 0 {
+                    let start = list.len() - rest;
+                    let shift = (area.width() - rects[start + rest - 1].right()) / 2.0;
+                    rects[start..].iter_mut().for_each(|r| *r = r.translate(vec2(shift, 0.0)));
+                }
                 let mut c = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
                 c.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 if let Some((_, m, on)) = share_tiles(&mut c, p, &tiles, &rects, area.width(), false, locked).map(|i| &list[i]) {
@@ -2120,6 +2157,59 @@ impl DeskApp {
         }
     }
 
+    /// El número de cada pantalla, en grande y abajo a la izquierda de cada una, mientras
+    /// se elige cuáles se enseñan. Como el marco: no coge clics ni sale en la imagen que
+    /// recibe el otro PC.
+    fn screen_numbers(&mut self, ctx: &egui::Context, p: &Palette) {
+        let list = std::mem::take(&mut self.show_numbers);
+        self.numbers.retain(|n, _| list.iter().any(|s| s.n == *n));
+        let ppp = ctx.pixels_per_point();
+        for s in list {
+            let id = egui::ViewportId::from_hash_of(("reflex-desk-numero", s.n));
+            let start = pos2(s.monitor.left as f32, (s.monitor.top + s.monitor.height as i32) as f32) / ppp - vec2(0.0, NUMBER_SIZE.y + 40.0);
+            // Como en el marco, la posición del builder no cambia después de crearla.
+            let entry = self.numbers.entry(s.n).or_insert_with(|| (start, s.clone()));
+            if entry.1 != s {
+                entry.1 = s.clone();
+                ctx.request_repaint_of(id);
+            }
+            // Vuelve si se escondió al minimizar: escondida, egui no la pinta.
+            if show_overlay(&number_title(s.n)) {
+                ctx.request_repaint_of(id);
+            }
+            let builder = egui::ViewportBuilder::default()
+                .with_title(number_title(s.n))
+                .with_decorations(false)
+                .with_transparent(true)
+                .with_mouse_passthrough(true)
+                .with_always_on_top()
+                .with_taskbar(false)
+                .with_resizable(false)
+                .with_active(false)
+                .with_position(entry.0)
+                .with_inner_size(NUMBER_SIZE);
+            let (fill, ink) = if s.shown { (p.action, p.plug_btn_ink) } else { (p.peer_slot, p.on_peer) };
+            ctx.show_viewport_deferred(id, builder, move |ui, _| {
+                // En píxeles físicos, con la escala de su propia pantalla.
+                let size = NUMBER_SIZE * ui.ctx().pixels_per_point();
+                let bottom = s.monitor.top + s.monitor.height as i32 - (40.0 * ui.ctx().pixels_per_point()) as i32;
+                place_overlay(&number_title(s.n), s.monitor.left, bottom - size.y as i32, size.x as i32, size.y as i32);
+                egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
+                    let r = ui.ctx().content_rect();
+                    let k = r.height() / NUMBER_SIZE.y;
+                    let card = r.shrink(40.0 * k);
+                    let radius = CornerRadius::same((28.0 * k) as u8);
+                    let shadow = egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(60) };
+                    ui.painter().add(shadow.as_shape(card, radius));
+                    ui.painter().rect_filled(card, radius, fill);
+                    let x = card.left() + 26.0 * k;
+                    ui.painter().text(pos2(x - 4.0 * k, card.top() + 84.0 * k), Align2::LEFT_CENTER, s.n.to_string(), font(120.0 * k, Weight::Bold), ink);
+                    ui.painter().text(pos2(x, card.bottom() - 33.0 * k), Align2::LEFT_CENTER, s.note, font(16.0 * k, Weight::Semibold), ink);
+                });
+            });
+        }
+    }
+
     /// Marco de color alrededor de la pantalla que se ve, con una pestaña arriba. No
     /// coge clics y está siempre encima.
     fn control_frame(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -2192,12 +2282,44 @@ fn no_window_border(cc: &eframe::CreationContext<'_>) {
     }
 }
 
+/// Lo que dice el número grande de una pantalla.
+#[derive(Clone, PartialEq)]
+struct ScreenNumber {
+    n: usize,
+    monitor: crate::capture::Monitor,
+    shown: bool,
+    note: &'static str,
+}
+
+impl ScreenNumber {
+    fn new(m: &crate::capture::Monitor, t: &ShareTile) -> Self {
+        let note = match (t.seen, t.shown) {
+            (true, _) => "La ve ahora",
+            (_, true) => "Puede verla",
+            _ => "No puede verla",
+        };
+        Self { n: t.n, monitor: m.clone(), shown: t.shown, note }
+    }
+}
+
+/// Ventana del número: la tarjeta de 200x193 y 40 alrededor para su sombra.
+const NUMBER_SIZE: egui::Vec2 = egui::Vec2::new(280.0, 273.0);
+
+fn number_title(n: usize) -> String {
+    format!("Reflex Desk: pantalla {n}")
+}
+
 /// Título del marco que rodea la pantalla que se envía (así se encuentra su ventana).
 pub const FRAME_TITLE: &str = "Reflex Desk: marco";
 
 /// La ventana del marco, si existe.
 pub fn frame_window() -> windows_sys::Win32::Foundation::HWND {
-    let wide: Vec<u16> = FRAME_TITLE.encode_utf16().chain(std::iter::once(0)).collect();
+    overlay_window(FRAME_TITLE)
+}
+
+/// La ventana de este proceso con ese título, si existe.
+fn overlay_window(title: &str) -> windows_sys::Win32::Foundation::HWND {
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), wide.as_ptr()) }
 }
 
@@ -2205,15 +2327,58 @@ pub fn frame_window() -> windows_sys::Win32::Foundation::HWND {
 /// Se puede llamar desde cualquier hilo. Solo toca lo que no esté ya como debe, porque
 /// repetirlo hace parpadear el puntero en algunos programas que capturan la pantalla.
 pub fn place_frame(m: &crate::capture::Monitor) {
+    place_overlay(FRAME_TITLE, m.left, m.top, m.width as i32, m.height as i32);
+}
+
+/// Windows 11 rodea estas ventanas, que son transparentes, con una raya fina. Se quita
+/// una vez por ventana.
+fn no_overlay_border(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW};
+    let mark: Vec<u16> = "ReflexDeskSinBorde\0".encode_utf16().collect();
+    let (none, square) = (0xFFFF_FFFEu32, DWMWCP_DONOTROUND);
+    unsafe {
+        // La marca va en la propia ventana: se va con ella.
+        if !GetPropW(hwnd, mark.as_ptr()).is_null() {
+            return;
+        }
+        SetPropW(hwnd, mark.as_ptr(), 1 as _);
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &square as *const i32 as _, 4);
+    }
+}
+
+/// Esconde una de las ventanas que van encima de la pantalla; `show_overlay` la devuelve.
+fn hide_overlay(title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_HIDE};
+    let hwnd = overlay_window(title);
+    if !hwnd.is_null() {
+        unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
+    }
+}
+
+/// Devuelve sin activarla la que `hide_overlay` escondió. Dice si estaba escondida.
+fn show_overlay(title: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindowAsync, SW_SHOWNOACTIVATE};
+    let hwnd = overlay_window(title);
+    let hidden = !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) } == 0;
+    if hidden {
+        unsafe { ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE) };
+    }
+    hidden
+}
+
+fn place_overlay(title: &str, x: i32, y: i32, w: i32, h: i32) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
+        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     };
-    let hwnd = frame_window();
+    let hwnd = overlay_window(title);
     if hwnd.is_null() {
         return;
     }
+    no_overlay_border(hwnd);
     unsafe {
         // Los clics tienen que atravesarlo siempre: tapa la pantalla entera.
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -2224,14 +2389,15 @@ pub fn place_frame(m: &crate::capture::Monitor) {
         // Fuera de las capturas (Windows 10 2004 o posterior): se ve en este PC, pero no
         // sale en la imagen que recibe el otro.
         let mut affinity = 0u32;
-        if GetWindowDisplayAffinity(hwnd, &mut affinity) == 0 || affinity != WDA_EXCLUDEFROMCAPTURE {
+        let capturable = cfg!(debug_assertions) && std::env::var_os("REFLEX_DESK_CAPTURABLE").is_some();
+        if capturable {
+        } else if GetWindowDisplayAffinity(hwnd, &mut affinity) == 0 || affinity != WDA_EXCLUDEFROMCAPTURE {
             SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         }
         let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         GetWindowRect(hwnd, &mut r);
-        let (w, h) = (m.width as i32, m.height as i32);
-        if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (m.left, m.top, w, h) {
-            SetWindowPos(hwnd, HWND_TOPMOST, m.left, m.top, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (x, y, w, h) || IsWindowVisible(hwnd) == 0 {
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW);
         }
     }
 }

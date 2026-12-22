@@ -6,19 +6,18 @@
 //!   se cierra; el instalador lo vuelve a abrir al terminar.
 //! - Portable: descarga el zip, comprueba su SHA-256 y cambia el ejecutable por el
 //!   nuevo (Windows deja renombrar un ejecutable en uso), y se reabre.
-//! - Exe suelto (ni instalado ni portable con zip): descarga `{prefijo}.exe` de la release,
-//!   comprueba su SHA-256, lo pone en lugar del actual y lo abre.
+//! - Reflex Desk, que es un exe suelto sin instalador ni portable: descarga `ReflexDesk.exe`
+//!   de la release, comprueba su SHA-256, lo pone en lugar del actual y lo abre.
 //! - Linux y macOS: abre la página de la versión para descargarla.
 //!
 //! Lo comparten Reflex y Reflex Desk, que se publican en releases separadas: Reflex con
 //! tags `v0.1.8` y Reflex Desk con `reflex-desk-v0.1.9`, cada una con su versión. Cada app mira
 //! la última release con su prefijo de tag y busca sus archivos según
 //! `app_id::get().asset_prefix`:
-//! `Reflex-{v}-setup.exe` y `Reflex-{v}-portable-win-x64.zip` para Reflex,
-//! `ReflexDesk-{v}-setup.exe` y `ReflexDesk-{v}-portable-win-x64.zip` para Reflex Desk,
-//! así que no se pisan. `app_id::set` tiene que llamarse antes de `Updater::start`.
+//! `Reflex-{v}-setup.exe` y `Reflex-{v}-portable-win-x64.zip` para Reflex, y
+//! `ReflexDesk.exe` para Reflex Desk, así que no se pisan. `app_id::set` tiene que llamarse antes de `Updater::start`.
 //!
-//! Para integrarlo en la interfaz de Reflex Desk (aún no está):
+//! Cómo lo usa la interfaz de Reflex Desk (`src/desk/app.rs`):
 //!
 //! - Al crear la app: `Updater::start(cc.egui_ctx.clone())`, como en `src/app.rs`.
 //! - Al pintar: `updater.stage()`. Con `Stage::Available(r)` se ofrece la versión
@@ -234,6 +233,8 @@ impl Install {
     fn current() -> Self {
         if !cfg!(windows) {
             Install::Other
+        } else if crate::app_id::get().asset_prefix == crate::app_id::DESK.asset_prefix {
+            Install::WindowsExe
         } else if crate::paths::is_portable() {
             Install::WindowsPortable
         } else if installed_with_setup() {
@@ -445,8 +446,6 @@ mod tests {
             assets: vec![
                 asset(&format!("Reflex-{v}-setup.exe")),
                 asset(&format!("Reflex-{v}-portable-win-x64.zip")),
-                asset(&format!("ReflexDesk-{v}-setup.exe")),
-                asset(&format!("ReflexDesk-{v}-portable-win-x64.zip")),
                 asset("ReflexDesk.exe"),
             ],
         }
@@ -477,14 +476,11 @@ mod tests {
 
     #[test]
     fn desk_picks_its_own_files() {
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, crate::app_id::DESK.asset_prefix, "v").unwrap();
-        assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-setup.exe");
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, crate::app_id::DESK.asset_prefix, "v").unwrap();
-        assert_eq!(r.asset.unwrap().name, "ReflexDesk-0.2.0-portable-win-x64.zip");
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsExe, crate::app_id::DESK.asset_prefix, "v").unwrap();
         assert!(r.installs_silently());
         assert_eq!(r.asset.unwrap().name, "ReflexDesk.exe");
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, crate::app_id::DESK.asset_prefix, "v").unwrap();
+        // El instalador de Reflex sí pide permiso.
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, "Reflex", "v").unwrap();
         assert!(!r.installs_silently());
         // Reflex no publica exe suelto: solo la página.
         assert!(!newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsExe, "Reflex", "v").unwrap().can_install());
@@ -500,12 +496,12 @@ mod tests {
         // Una release sin los archivos de Desk (por ejemplo, una antigua): se avisa, pero
         // no se descarga el de Reflex por error.
         let mut only_reflex = gh("v0.2.0", Some(D));
-        only_reflex.assets.retain(|a| !a.name.starts_with("ReflexDesk-"));
-        let r = newer_release(only_reflex, "0.1.1", Install::WindowsSetup, crate::app_id::DESK.asset_prefix, "v").unwrap();
+        only_reflex.assets.retain(|a| a.name != "ReflexDesk.exe");
+        let r = newer_release(only_reflex, "0.1.1", Install::WindowsExe, crate::app_id::DESK.asset_prefix, "v").unwrap();
         assert!(!r.can_install());
         // Y al revés: el prefijo de Reflex no encuentra los de Desk.
         let mut only_desk = gh("v0.2.0", Some(D));
-        only_desk.assets.retain(|a| a.name.starts_with("ReflexDesk-"));
+        only_desk.assets.retain(|a| a.name == "ReflexDesk.exe");
         let r = newer_release(only_desk, "0.1.1", Install::WindowsPortable, crate::app_id::REFLEX.asset_prefix, "v").unwrap();
         assert!(!r.can_install());
     }

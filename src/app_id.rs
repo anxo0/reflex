@@ -14,7 +14,7 @@ pub struct AppId {
     pub log_name: &'static str,
     /// Parte fija de los nombres del mutex y del evento de una sola instancia.
     pub instance_tag: &'static str,
-    /// Prefijo de los archivos de la release: `{prefijo}-{versión}-setup.exe`.
+    /// Prefijo de los archivos de la release: `Reflex-{versión}-setup.exe`, `ReflexDesk.exe`.
     pub asset_prefix: &'static str,
     /// Versión de esta app. Reflex usa la de Cargo.toml; Reflex Desk lleva la suya
     /// (`src/desk/VERSION`) porque se publica por separado.
