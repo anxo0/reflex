@@ -14,10 +14,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe"><img src="assets/download-reflex-desk.svg" alt="Download Reflex Desk" height="64"></a>
+  <a href="https://github.com/anxo0/reflex/releases/tag/reflex-desk-latest"><img src="assets/download-reflex-desk.svg" alt="Download Reflex Desk" height="64"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe"><img src="assets/download-windows.svg" alt="Reflex Desk for Windows 10 and 11" height="40"></a>
+  <a href="https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk-linux-x64"><img src="assets/download-ubuntu.svg" alt="Reflex Desk for Ubuntu (beta)" height="40"></a>
 </p>
 
-<p align="center"><b>Reflex Mirror</b> mirrors and controls your phone on your PC. <b>Reflex Desk</b> is a remote desktop for Windows: one <code>ReflexDesk.exe</code>, nothing to install, and it updates itself.</p>
+<p align="center"><b>Reflex Mirror</b> mirrors and controls your phone on your PC. <b>Reflex Desk</b> is a remote desktop for Windows and Ubuntu: a single file, nothing to install, and it updates itself.</p>
 
 **Free, open source, no time limits**: no accounts, no ads, no watermarks. Written in Rust.
 
@@ -113,22 +117,43 @@ Screenshots are saved to `Pictures/Reflex` and recordings to `Videos/Reflex`.
 
 ## Reflex Desk
 
-Free, open source remote desktop for Windows and an alternative to AnyDesk: connect to someone else's PC with a code, with no account and no time limit. Download `ReflexDesk.exe` from [its latest release](https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe) and open it: nothing to install. The first time it adds itself to the Start menu, and it updates itself.
+Free, open source remote desktop for Windows and Ubuntu, and an alternative to AnyDesk: connect to someone else's PC with a code, with no account and no time limit. Windows and Ubuntu PCs can connect to each other.
+
+- **Windows 10 and 11**: download [`ReflexDesk.exe`](https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe) and open it, nothing to install. The first time it adds itself to the Start menu, and it updates itself.
+- **Ubuntu (beta)**: Ubuntu 24.04 or newer with its default desktop (GNOME). Download [`ReflexDesk-linux-x64`](https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk-linux-x64), allow it to run the first time and open it:
+
+  ```sh
+  chmod +x ReflexDesk-linux-x64
+  ./ReflexDesk-linux-x64
+  ```
+
+What it does:
 
 - **Your code**: every PC has a 9-digit code. Give it to whoever will connect.
 - **Nobody gets in without you**: each connection asks first, and you decide whether they can use your mouse and keyboard and your clipboard. You can change it or cut at any time from the small panel that stays in a corner.
-- **You always know**: while someone is on your PC, a coloured frame around the screen says who. It is not sent in the image, so it does not get in their way.
+- **Your mouse comes first**: move yours and theirs stops working until yours has been still for 3 seconds.
+- **You always know**: while someone is on your PC, a coloured frame around the screen says who. It is not sent in the image, so it does not get in their way. On Ubuntu there is no frame: the desktop itself shows that the screen is being shared.
 - **Direct between the two PCs**: the image, mouse, keyboard and clipboard travel encrypted (WebRTC) from one PC to the other. The server only puts them in touch.
 - **Sharp image**: H.264 that adapts to your connection, up to 2K without scaling down.
 - **Several screens**: if the other PC has more than one, choose which one you see from the bar. The person in front decides which ones you can see, and can change it at any time.
 - **Full keyboard**: with the session window in front, every key goes to the other PC, Windows key and Alt+Tab included.
 - **Shared clipboard**: copy on one PC, paste on the other.
 - **Sound**: hear what plays on the other PC, if they allow it, and mute it from the bar.
-- **Administrator windows**: the person in front can grant administrator rights from their panel (Windows asks them first), so installers and admin tools can be used too. Their panel can never be clicked from the other PC, except to minimise it.
+- **Administrator windows** (Windows only): the person in front can grant administrator rights from their panel (Windows asks them first), so installers and admin tools can be used too. Their panel can never be clicked from the other PC, except to minimise it.
 - **Full screen** with a bar that slides down when you move the mouse to the top.
 - **Saved PCs** with their last picture, to connect again in one click.
 
-Reflex Desk is Windows only for now. Where everything is, how to test it and what a port needs: [docs/REFLEX_DESK.md](docs/REFLEX_DESK.md) (Spanish).
+### What goes through the server
+
+Reflex Desk uses a small server, hosted on Cloudflare, only to put the two PCs in touch. Its code is in [`server/`](server).
+
+- **What it does**: checks that each code belongs to its PC, says which PCs are online, passes on the connection request (with the name you show and the network addresses needed to connect) and limits abuse.
+- **What it stores**: your 9-digit code, its public key, the date it was created and usage counters. Your IP address is used while you are connected, and kept for a while when a code is created, to limit abuse.
+- **What never goes through it**: the image, sound, mouse, keyboard and clipboard. They travel encrypted, straight from one PC to the other, so the other PC can see your IP address.
+
+Reflex Mirror has no server: your phone's screen goes straight to your PC.
+
+There is no Mac version yet. Where everything is, how to test it and what a port needs: [docs/REFLEX_DESK.md](docs/REFLEX_DESK.md) (Spanish).
 
 ## Building
 

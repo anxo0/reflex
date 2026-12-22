@@ -14,7 +14,7 @@ Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` 
 | Icono y manifiesto de Windows | `assets/desk*` |
 | Módulos compartidos con Reflex | `src/app_id.rs`, `h264.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` |
 | Diseño y plan de partida | `docs/superpowers/` |
-| Compilación y releases | `.github/workflows/ci.yml` (jobs `desk-cache` y `desk`) |
+| Compilación y releases | `.github/workflows/ci.yml` (jobs `desk-cache`, `desk`, `desk-linux` y `desk-linux-publish`) |
 
 `src/iphone/`, `src/android/`, `android/` e `installer/` son de Reflex, no de Reflex Desk.
 
@@ -29,42 +29,57 @@ Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` 
 | `rtc.rs` | Conexión WebRTC directa entre los dos PC |
 | `session_io.rs` | Lo que viaja durante la sesión: permisos, ratón, teclado, pantallas compartidas |
 | `stream.rs`, `codec.rs` | Enviar y recibir la imagen; H.264 |
-| `capture.rs` | Capturar la pantalla y saber qué monitores hay |
+| `capture/` | Capturar la pantalla y saber qué monitores hay |
 | `input.rs` | Formato de los eventos de ratón y teclado |
-| `input_capture.rs` | Recoger el ratón y el teclado de quien ayuda |
-| `input_inject.rs` | Aplicarlos en el PC ayudado |
+| `input_capture/` | Recoger el ratón y el teclado de quien ayuda |
+| `input_inject/` | Aplicarlos en el PC ayudado |
+| `local_mouse/` | Saber si la persona del PC ayudado mueve su ratón, que manda sobre el de quien ayuda |
+| `overlay/` | Las ventanas que van encima de la pantalla (marco y números) |
+| `platform/` | Arranque con el PC, acceso del menú, nombre del PC y permiso del sistema |
+| `linux/` | Lo que solo usa Linux: portales del escritorio, GStreamer, teclado y ventana de Wayland |
 | `admin.rs` | Permiso de administrador (una copia elevada que solo aplica ratón y teclado) |
-| `clipboard.rs`, `sound.rs` | Portapapeles y sonido |
-| `identity.rs`, `dpapi.rs` | El código de 9 cifras y la clave del PC, cifrada |
+| `clipboard/`, `sound.rs` | Portapapeles y sonido |
+| `identity.rs`, `secret/` | El código de 9 cifras y la clave del PC (cifrada en Windows; en Linux, en un archivo que solo lee el usuario) |
 | `store.rs`, `config.rs` | Lo que se recuerda entre aperturas; servidor y tiempos fijos |
+
+En las carpetas, `mod.rs` tiene lo común y `win.rs` y `linux.rs` lo de cada sistema.
+
+## Ubuntu (beta)
+
+Está pensado para Ubuntu 24.04 o posterior con GNOME en Wayland. La pantalla, el ratón y el teclado pasan por los portales del escritorio, así que la persona tiene que confirmarlo también en el aviso de su sistema. La imagen y el sonido van por GStreamer, que se carga al usarlo.
+
+Límites conocidos:
+
+- El ratón de la persona manda cuando lo mueve, pero no si solo hace clic o usa la rueda. Fuera de GNOME no se detecta.
+- No hay marco azul en la pantalla: el aviso lo pone el propio escritorio.
+- Falta probarlo con varias pantallas, con escala y en más equipos.
 
 ## Llevarlo a Mac
 
-Hoy solo funciona en Windows. En los demás sistemas `ReflexDesk` se compila, pero solo muestra un aviso y se cierra: en `main.rs` todos los módulos llevan `#[cfg(windows)]`, y sus librerías están en `Cargo.toml` dentro de `[target.'cfg(windows)'.dependencies]`.
+En Mac `ReflexDesk` se compila, pero solo muestra un aviso y se cierra: en `main.rs` los módulos llevan `#[cfg(any(windows, target_os = "linux"))]`, y sus librerías están en `Cargo.toml` en las secciones de cada sistema.
 
-Hay que escribir la parte de Mac de estos archivos:
+Hay que añadir un `mac.rs` en estas carpetas, con las mismas funciones que `win.rs` y `linux.rs`:
 
-| Archivo | En Windows usa | En Mac haría falta |
+| Carpeta o archivo | En Windows usa | En Mac haría falta |
 |---|---|---|
-| `capture.rs` | DXGI y GDI | ScreenCaptureKit, con el permiso de grabar la pantalla |
-| `input_inject.rs` | `SendInput` | `CGEvent`, con el permiso de accesibilidad |
-| `input_capture.rs` | Gancho de teclado de Windows | Un `CGEventTap` |
-| `clipboard.rs` | Portapapeles de Windows | `NSPasteboard` |
+| `capture/` | DXGI y GDI | ScreenCaptureKit, con el permiso de grabar la pantalla |
+| `input_inject/` | `SendInput` | `CGEvent`, con el permiso de accesibilidad |
+| `input_capture/` | Gancho de teclado de Windows | Un `CGEventTap` |
+| `local_mouse/` | Gancho de ratón de Windows | Un `CGEventTap` |
+| `clipboard/` | Portapapeles de Windows | `NSPasteboard` |
 | `sound.rs` | WASAPI | ScreenCaptureKit también da el sonido |
-| `dpapi.rs` | DPAPI | El llavero |
+| `secret/` | DPAPI | El llavero |
+| `overlay/`, `platform/` | Marco, números, arranque con el PC, borde de la ventana | Lo equivalente en AppKit |
 | `admin.rs` | UAC | Nada: es algo propio de Windows |
-| `app.rs` | Marco, números, arranque con el PC, borde de la ventana | Lo equivalente en AppKit |
 
-Además, `str0m` usa ahora el cifrado de Windows (`wincrypto`) y en Mac necesita otro de los que ofrece.
+Además, `str0m` usa el cifrado de Windows (`wincrypto`) o, en Linux, `rust-crypto`; en Mac hay que elegir uno de los que ofrece.
 
 Dos cosas del protocolo que conviene tener en cuenta:
 
 - **Teclas:** viajan como códigos de tecla de Windows (scancodes, ver `input.rs`). En Mac hay que traducirlos a los suyos.
-- **Compatibilidad:** los mensajes entre los dos equipos y con el servidor tienen que seguir siendo los mismos, para que un Mac y un Windows se entiendan.
+- **Compatibilidad:** los mensajes entre los dos equipos y con el servidor tienen que seguir siendo los mismos, para que todos los sistemas se entiendan.
 
 `call.rs`, `signal.rs`, `protocol.rs`, `rtc.rs`, `input.rs`, `store.rs`, `theme.rs` y `ui.rs` no llaman a Windows directamente.
-
-Lo mejor es separar por sistema cada archivo (por ejemplo, `capture/windows.rs` y `capture/macos.rs`) sin cambiar lo que ya funciona en Windows.
 
 ## Compilar y probar
 
@@ -87,10 +102,10 @@ Para probar una llamada en un solo PC se abren dos copias con perfiles distintos
 
 ## Publicar una versión
 
-No hay instalador ni versión portable: se publica solo `ReflexDesk.exe`, que se añade al menú Inicio y se actualiza solo.
+No hay instalador ni versión portable: se publican `ReflexDesk.exe` y `ReflexDesk-linux-x64`, que se añaden al menú de aplicaciones y se actualizan solos.
 
 1. Cambia `src/desk/VERSION` y súbelo a `main`.
-2. Espera a que terminen bien los jobs de Windows y `desk-cache`.
+2. Espera a que terminen bien los jobs de Windows, `desk-cache` y `desk-linux`.
 3. Crea el tag `reflex-desk-v` seguido de la versión, por ejemplo `reflex-desk-v0.2.0`. Tiene que coincidir con `src/desk/VERSION`.
 
 El CI crea la release y actualiza `reflex-desk-latest`, de donde descarga el botón del README. Los tags `v*` son de Reflex.
