@@ -12,7 +12,7 @@ Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` 
 | Su versión | `src/desk/VERSION` |
 | El servidor que presenta a los dos PC | `server/` (con su README) |
 | Icono y manifiesto de Windows | `assets/desk*` |
-| Módulos compartidos con Reflex | `src/app_id.rs`, `h264.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` |
+| Módulos compartidos con Reflex | `src/app_id.rs`, `h264.rs`, `i18n.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` |
 | Diseño y plan de partida | `docs/superpowers/` |
 | Compilación y releases | `.github/workflows/ci.yml` (jobs `desk-cache`, `desk`, `desk-linux` y `desk-linux-publish`) |
 
@@ -43,6 +43,10 @@ Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` 
 | `store.rs`, `config.rs` | Lo que se recuerda entre aperturas; servidor y tiempos fijos |
 
 En las carpetas, `mod.rs` tiene lo común y `win.rs` y `linux.rs` lo de cada sistema.
+
+## Idiomas
+
+Está en español e inglés. Sigue el idioma del sistema (español si empieza por «es», inglés con cualquier otro) y se puede cambiar en Ajustes. Los textos van en el código, los dos juntos: `tr("español", "inglés")` o `tf!` si llevan datos (ver `src/i18n.rs`). Los títulos internos de las ventanas de `overlay/` no se traducen, porque sirven para encontrarlas.
 
 ## Ubuntu (beta)
 

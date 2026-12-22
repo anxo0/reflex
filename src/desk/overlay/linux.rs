@@ -6,6 +6,8 @@ use crate::capture::Monitor;
 
 pub fn place_frame(_: &Monitor) {}
 
+pub fn fade_overlay(_: &str, _: f32) {}
+
 pub fn hide_overlay(_: &str) {}
 
 pub fn show_overlay(_: &str) -> bool {

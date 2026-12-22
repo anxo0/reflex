@@ -231,7 +231,9 @@ jobs:
           name: Reflex Desk ${{ env.VERSION }}
           make_latest: false
           body: |
-            Reflex Desk ${{ env.VERSION }}. Descarga `ReflexDesk.exe` y ábrelo: no hace falta instalarlo. Se añade al menú Inicio y se actualiza solo.
+            **Windows 10 and 11:** download `ReflexDesk.exe` and open it, nothing to install. It adds itself to the Start menu and updates itself.
+
+            **Windows 10 y 11:** descarga `ReflexDesk.exe` y ábrelo: no hace falta instalarlo. Se añade al menú Inicio y se actualiza solo.
           files: ReflexDesk.exe
       # Release fija «reflex-desk-latest» con el último exe: el botón del README descarga
       # de ahí directamente (GitHub no tiene «la última de Desk», solo una «Latest» global,
@@ -242,11 +244,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="Siempre el último ReflexDesk.exe (ahora el $VERSION). Las versiones están en las releases reflex-desk-v*."
+          notes="Always the latest Reflex Desk (now $VERSION). Every version is in the reflex-desk-v* releases.
+
+          Siempre el último Reflex Desk (ahora el $VERSION). Las versiones están en las releases reflex-desk-v*."
           if gh release view reflex-desk-latest >/dev/null 2>&1; then
-            gh release edit reflex-desk-latest --title "Reflex Desk (última versión)" --notes "$notes" --latest=false
+            gh release edit reflex-desk-latest --title "Reflex Desk (latest)" --notes "$notes" --latest=false
           else
-            gh release create reflex-desk-latest --target "$GITHUB_SHA" --title "Reflex Desk (última versión)" --notes "$notes" --latest=false
+            gh release create reflex-desk-latest --target "$GITHUB_SHA" --title "Reflex Desk (latest)" --notes "$notes" --latest=false
           fi
           gh release upload reflex-desk-latest ReflexDesk.exe --clobber
 
@@ -299,7 +303,9 @@ jobs:
           append_body: true
           body: |
 
-            En Ubuntu 24.04 o posterior: descarga `ReflexDesk-linux-x64`, dale permiso para ejecutarse (`chmod +x ReflexDesk-linux-x64`) y ábrelo. También se actualiza solo.
+            **Ubuntu 24.04 or newer (beta):** download `ReflexDesk-linux-x64`, allow it to run (`chmod +x ReflexDesk-linux-x64`) and open it. It updates itself too.
+
+            **Ubuntu 24.04 o posterior (beta):** descarga `ReflexDesk-linux-x64`, dale permiso para ejecutarse (`chmod +x ReflexDesk-linux-x64`) y ábrelo. También se actualiza solo.
           files: ReflexDesk-linux-x64
       - name: Último ejecutable de Linux en reflex-desk-latest
         env:

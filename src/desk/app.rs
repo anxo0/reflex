@@ -112,8 +112,10 @@ pub struct DeskApp {
     /// Posición y tamaño con los que se creó el marco (no se cambian después).
     frame_origin: Option<Pos2>,
     frame_size: Option<egui::Vec2>,
+    /// Cuándo se creó el marco: no se enseña hasta que la ventana está lista.
+    frame_since: Option<Instant>,
     /// Dónde se creó la ventana del número de cada pantalla, y lo último que se pintó.
-    numbers: std::collections::HashMap<usize, (Pos2, ScreenNumber)>,
+    numbers: std::collections::HashMap<usize, (Pos2, ScreenNumber, NumberFade)>,
     /// Última vez que el ratón pasó por las pantallas de la petición.
     numbers_hover: Option<Instant>,
     /// Los números que tocan en este fotograma.
@@ -228,6 +230,7 @@ impl DeskApp {
             was_maximized: false,
             frame_origin: None,
             frame_size: None,
+            frame_since: None,
             numbers: Default::default(),
             numbers_hover: None,
             show_numbers: Vec::new(),
@@ -495,7 +498,7 @@ impl DeskApp {
             let text = match o {
                 Outcome::Ended { by_me, seconds } => Some(if *by_me { tf!("Has cortado la conexión. Ha durado {}.", "You disconnected after {}.", duration_text(*seconds)) } else { tf!("Se ha terminado la conexión. Ha durado {}.", "Session ended after {}.", duration_text(*seconds)) }),
                 Outcome::Lost { seconds } => Some(tf!("Se ha perdido la conexión. Ha durado {}.", "Connection lost after {}.", duration_text(*seconds))),
-                Outcome::Cancelled => Some(tr("Petición cancelada.", "Request cancelled.").to_string()),
+                Outcome::Cancelled => Some(tr("Petición cancelada.", "Request canceled.").to_string()),
                 _ => None,
             };
             if let Some(t) = text {
@@ -917,7 +920,7 @@ impl DeskApp {
         } else if self.confirm_new_code {
             text(ui, tr("Código nuevo", "New code"), 22.0, Weight::Semibold, p.on_peer);
             gap(ui, 10.0);
-            let title = tf!("¿Cambiar el {} por otro?", "Get a new code instead of {}?", format_code(&my_code));
+            let title = tf!("¿Cambiar el {} por otro?", "Replace {} with a new code?", format_code(&my_code));
             ui.label(ui::job(&[Run(&title, font((width * 0.035).clamp(34.0, 50.0), Weight::Bold), p.on_peer)], w));
             gap(ui, 12.0);
             ui.label(ui::job(&[Run(tr("El de ahora dejará de servir. Quien te tenga guardado tendrá que pedirte el nuevo.", "Your current code will stop working. Anyone who saved it will need the new one from you."), font(15.0, Weight::Regular), p.on_peer)], note_w));
@@ -1196,8 +1199,11 @@ impl DeskApp {
                     if ui.rect_contains_pointer(block) || (cfg!(debug_assertions) && std::env::var_os("REFLEX_DESK_NUMEROS").is_some()) {
                         *numbers_hover = Some(Instant::now());
                     }
-                    if numbers_hover.is_some_and(|t| t.elapsed() < Duration::from_millis(600)) {
-                        *numbers = my_screens.iter().zip(&tiles).map(|(m, t)| ScreenNumber::new(m, t)).collect();
+                    // Las ventanas se quedan preparadas mientras dura la petición: crearlas y
+                    // quitarlas cada vez que pasaba el ratón hacía parpadear los números.
+                    let visible = numbers_hover.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+                    *numbers = my_screens.iter().zip(&tiles).map(|(m, t)| ScreenNumber::new(m, t, visible)).collect();
+                    if visible {
                         ui.ctx().request_repaint_after(Duration::from_millis(200));
                     }
                     if let Some(m) = picked.map(|i| &my_screens[i]) {
@@ -1346,7 +1352,7 @@ impl DeskApp {
         let renaming = self.renaming.as_ref().is_some_and(|(c, _)| c == &d.code);
         let sub = match self.store.last_session(&d.code) {
             Some(h) => format!("{}, {}", day_text(h.started), duration_text(h.seconds)),
-            None => tr("Aún no has entrado", "Not connected yet").into(),
+            None => tr("Aún no has entrado", "Never connected").into(),
         };
         let name_size = fit_size(ui, &d.name, Weight::Bold, if big { 34.0 } else { 20.0 }, name_w).max(13.0);
         let (name_y, sub_y) = if big { (foot.center().y - 12.0, foot.center().y + 20.0) } else { (foot.center().y - 9.0, foot.center().y + 15.0) };
@@ -1588,27 +1594,43 @@ impl DeskApp {
                 let r = ui.max_rect();
                 let cy = r.center().y;
                 let mut x = r.left() + 12.0;
-                // Miniatura de su pantalla, nombre y tiempo.
-                let th = Rect::from_min_size(pos2(x, cy - 20.0), vec2(64.0, 40.0));
-                match &self.remote_tex {
-                    Some((tex, _)) => paint_cover(ui, tex, th, CornerRadius::same(10), Color32::WHITE),
-                    None => {
-                        ui.painter().rect_filled(th, CornerRadius::same(10), p.peer_slot);
-                    }
-                }
-                x += 64.0 + 12.0;
-                let f = font(20.0, Weight::Semibold);
-                ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, &name, f.clone(), p.on_peer);
-                x += ui::text_size(ui, &name, &f).x + 12.0;
+                let cut_b = Button::new(tr("Cortar", "Disconnect"), Variant::Danger).height(42.0);
+                // Lo que queda a la izquierda de los controles: con la ventana estrecha se
+                // recorta el nombre y, si ni así cabe, se quita la miniatura.
+                let controls = 138.0 + 12.0 + cut_b.size(ui).x + 8.0 + 44.0 + 8.0 + 42.0 + screens.as_ref().map_or(0.0, |s| 8.0 + screen_picker_width(s));
+                let free = r.right() - controls - 12.0 - x;
                 let t = since.elapsed().as_secs();
                 let time = if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) };
                 let tf = font(13.0, Weight::Medium);
-                ui.painter().text(pos2(x, cy + 1.0), Align2::LEFT_CENTER, &time, tf.clone(), p.on_peer);
-                x += ui::text_size(ui, &time, &tf).x + 16.0;
+                let time_w = ui::text_size(ui, &time, &tf).x;
+                let with_thumb = free >= 76.0 + 60.0 + 12.0 + time_w;
+                // Miniatura de su pantalla, nombre y tiempo.
+                if with_thumb {
+                    let th = Rect::from_min_size(pos2(x, cy - 20.0), vec2(64.0, 40.0));
+                    match &self.remote_tex {
+                        Some((tex, _)) => paint_cover(ui, tex, th, CornerRadius::same(10), Color32::WHITE),
+                        None => {
+                            ui.painter().rect_filled(th, CornerRadius::same(10), p.peer_slot);
+                        }
+                    }
+                    x += 64.0 + 12.0;
+                }
+                let name_w = r.right() - controls - 12.0 - x - 12.0 - time_w;
+                if name_w >= 40.0 {
+                    let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), font(20.0, Weight::Semibold), p.on_peer);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let w = galley.size().x;
+                    ui.painter().galley(pos2(x, cy - galley.size().y / 2.0), galley, p.on_peer);
+                    x += w + 12.0;
+                }
+                if x + time_w <= r.right() - controls {
+                    ui.painter().text(pos2(x, cy + 1.0), Align2::LEFT_CENTER, &time, tf, p.on_peer);
+                    x += time_w + 16.0;
+                }
 
                 // Controles a la derecha.
                 let mut right = r.right() - 138.0 - 12.0;
-                let cut_b = Button::new(tr("Cortar", "Disconnect"), Variant::Danger).height(42.0);
                 right -= cut_b.size(ui).x;
                 if cut_b.show_at(ui, p, pos2(right, cy - 21.0)).clicked() {
                     cut = true;
@@ -1883,7 +1905,7 @@ fn share_tile(n: usize, m: &crate::capture::Monitor, shown: bool, seen: bool, la
     let hint = if shown && last {
         tr("Tiene que ver al menos una", "At least one screen has to be shared").to_string()
     } else {
-        tf!("{} la pantalla {n}{} ({}x{})", "{} screen {n}{} ({}x{})", if shown { tr("No enseñar", "Stop sharing") } else { tr("Enseñar", "Share") }, if m.primary { tr(", la principal", ", main") } else { "" }, m.width, m.height)
+        tf!("{} la pantalla {n}{} ({}x{})", "{} screen {n}{} ({}x{})", if shown { tr("No enseñar", "Stop sharing") } else { tr("Enseñar", "Share") }, if m.primary { tr(", la principal", ", main display") } else { "" }, m.width, m.height)
     };
     ShareTile { n, hint, shown, seen }
 }
@@ -1968,7 +1990,7 @@ fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Scre
         let resp = ui.interact(b, ui.scope_id().with(("pantalla", i)), Sense::click()).on_hover_text(tf!(
             "Ver la pantalla {}{} ({}x{})", "View screen {}{} ({}x{})",
             s.number(i),
-            if info.primary { tr(", la principal", ", main") } else { "" },
+            if info.primary { tr(", la principal", ", main display") } else { "" },
             info.width,
             info.height
         ));
@@ -2085,6 +2107,7 @@ impl DeskApp {
                 }
                 ctx.send_viewport_cmd(C::Focus);
                 self.sent_monitor = None;
+                self.frame_since = None;
                 self.restoring = Some((saved.size, Instant::now(), Instant::now()));
             }
             _ => {}
@@ -2322,7 +2345,7 @@ impl DeskApp {
                 let now = io.monitor();
                 let last = list.iter().filter(|(_, _, on)| *on).count() == 1;
                 let tiles: Vec<_> = list.iter().map(|(n, m, on)| share_tile(*n, m, *on, now.as_ref() == Some(m), last)).collect();
-                self.show_numbers = list.iter().zip(&tiles).map(|((_, m, _), t)| ScreenNumber::new(m, t)).collect();
+                self.show_numbers = list.iter().zip(&tiles).map(|((_, m, _), t)| ScreenNumber::new(m, t, true)).collect();
                 let locked = crate::input_inject::remote_click_recent();
                 // Cuatro van de dos en dos; las demás, de tres en tres.
                 let cols = if list.len() == 4 { 2 } else { 3 };
@@ -2389,7 +2412,7 @@ impl DeskApp {
         let note = match state {
             Some(A::Asking) => tr("Acepta el aviso de Windows", "Accept the Windows prompt"),
             Some(A::Active) if control => tr("Puede usarlas", "Allowed"),
-            Some(A::Active) => tr("En pausa, sin ratón ni teclado", "Paused without mouse and keyboard"),
+            Some(A::Active) => tr("En pausa, sin ratón ni teclado", "Paused, view only"),
             Some(A::Refused) => tr("No se dio el permiso", "Permission denied"),
             _ => tr("No puede usarlas", "Not allowed"),
         };
@@ -2433,20 +2456,30 @@ impl DeskApp {
     /// se elige cuáles se enseñan. Como el marco: no coge clics ni sale en la imagen que
     /// recibe el otro PC.
     fn screen_numbers(&mut self, ctx: &egui::Context, p: &Palette) {
-        let list = std::mem::take(&mut self.show_numbers);
+        let mut list = std::mem::take(&mut self.show_numbers);
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if crate::platform::SYSTEM_ASKS {
+            list.clear(); // allí no se pueden poner ventanas encima (ver `overlay`)
+        }
         self.numbers.retain(|n, _| list.iter().any(|s| s.n == *n));
         let ppp = ctx.pixels_per_point();
         for s in list {
             let id = egui::ViewportId::from_hash_of(("reflex-desk-numero", s.n));
-            let start = pos2(s.monitor.left as f32, (s.monitor.top + s.monitor.height as i32) as f32) / ppp - vec2(0.0, NUMBER_SIZE.y + 40.0);
+            // Nace fuera de la vista: Windows la abre con un fondo blanco.
+            let start = pos2(s.monitor.left as f32, crate::overlay::birth_y(&s.monitor) as f32) / ppp;
             // Como en el marco, la posición del builder no cambia después de crearla.
-            let entry = self.numbers.entry(s.n).or_insert_with(|| (start, s.clone()));
+            let entry = self.numbers.entry(s.n).or_insert_with(|| (start, s.clone(), NumberFade::new()));
+            // Entra y sale con un fundido: la ventana sigue ahí, siempre pintada.
+            if let Some(again) = entry.2.step(s.visible) {
+                ctx.request_repaint_after(again);
+            }
+            crate::overlay::fade_overlay(&number_title(s.n), entry.2.level);
             if entry.1 != s {
                 entry.1 = s.clone();
                 ctx.request_repaint_of(id);
             }
-            // Vuelve si se escondió al minimizar: escondida, egui no la pinta.
-            if crate::overlay::show_overlay(&number_title(s.n)) {
+            // Nace oculta, y también vuelve si se escondió al minimizar: oculta, no se pinta.
+            if !minimized && crate::overlay::show_overlay(&number_title(s.n)) {
                 ctx.request_repaint_of(id);
             }
             let builder = egui::ViewportBuilder::default()
@@ -2458,6 +2491,7 @@ impl DeskApp {
                 .with_taskbar(false)
                 .with_resizable(false)
                 .with_active(false)
+                .with_visible(false)
                 .with_position(entry.0)
                 .with_inner_size(NUMBER_SIZE);
             let (fill, ink) = if s.shown { (p.action, p.plug_btn_ink) } else { (p.peer_slot, p.on_peer) };
@@ -2494,7 +2528,7 @@ impl DeskApp {
             self.sent_monitor = Some(m);
         }
         let (pos, size) = match &self.sent_monitor {
-            Some(m) => (pos2(m.left as f32 / ppp, m.top as f32 / ppp), vec2(m.width as f32 / ppp, m.height as f32 / ppp)),
+            Some(m) => (pos2(m.left as f32 / ppp, crate::overlay::birth_y(m) as f32 / ppp), vec2(m.width as f32 / ppp, m.height as f32 / ppp)),
             None => (pos2(0.0, 0.0), ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1920.0, 1080.0))),
         };
         let builder = egui::ViewportBuilder::default()
@@ -2506,11 +2540,21 @@ impl DeskApp {
             .with_taskbar(false)
             .with_resizable(false)
             .with_active(false)
+            .with_visible(false)
             // La posición del builder no cambia (si cambiara, egui movería la ventana en
             // puntos y, entre monitores con distinta escala, rebota). La de verdad se pone
             // en píxeles físicos dentro de la ventana, con SetWindowPos.
+            // Nace fuera de la vista y no se enseña hasta que está lista (ver `SETTLE`).
             .with_position(*self.frame_origin.get_or_insert(pos))
             .with_inner_size(*self.frame_size.get_or_insert(size));
+        let since = *self.frame_since.get_or_insert_with(Instant::now);
+        // La ventana nace oculta: hay que enseñarla en cuanto exista.
+        if crate::overlay::show_overlay(crate::overlay::FRAME_TITLE) {
+            ctx.request_repaint_of(egui::ViewportId::from_hash_of("reflex-desk-marco"));
+        }
+        if since.elapsed() < crate::overlay::SETTLE {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
         let io = self.call.io.clone();
         let sent = self.sent_monitor.clone();
         let tab = if control { tf!("{name} controla tu PC", "{name} is controlling your PC") } else { tf!("{name} ve tu pantalla", "{name} is viewing your screen") };
@@ -2523,6 +2567,12 @@ impl DeskApp {
             // La pantalla se mira aquí y no al crear la ventana: puede haber cambiado.
             if let Some(m) = io.as_ref().and_then(|io| io.monitor()).or_else(|| sent.clone()) {
                 crate::overlay::place_frame(&m);
+                let wait = crate::overlay::SETTLE.saturating_sub(since.elapsed());
+                if wait.is_zero() {
+                    crate::overlay::fade_overlay(crate::overlay::FRAME_TITLE, 1.0);
+                } else {
+                    ui.ctx().request_repaint_after(wait);
+                }
             }
             egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
                 let r = ui.ctx().content_rect();
@@ -2538,6 +2588,34 @@ impl DeskApp {
     }
 }
 
+/// Cuánto se ve ahora mismo el número de una pantalla.
+struct NumberFade {
+    since: Instant,
+    last: Instant,
+    level: f32,
+}
+
+impl NumberFade {
+    fn new() -> Self {
+        Self { since: Instant::now(), last: Instant::now(), level: 0.0 }
+    }
+
+    /// Avanza el fundido hacia lo que toca. Devuelve cuándo hay que seguir, si no ha acabado.
+    fn step(&mut self, visible: bool) -> Option<Duration> {
+        let wait = crate::overlay::SETTLE.saturating_sub(self.since.elapsed());
+        if !wait.is_zero() {
+            // Recién creada: se sigue mirando hasta que exista y esté lista.
+            return Some(wait.min(Duration::from_millis(30)));
+        }
+        // Tras un rato sin pintar, el fundido empieza desde el principio, sin saltos.
+        let dt = self.last.elapsed().as_secs_f32().min(0.034);
+        self.last = Instant::now();
+        let to = if visible { 1.0 } else { 0.0 };
+        self.level = if visible { self.level + dt / 0.15 } else { self.level - dt / 0.15 }.clamp(0.0, 1.0);
+        (self.level != to).then_some(Duration::ZERO)
+    }
+}
+
 /// Lo que dice el número grande de una pantalla.
 #[derive(Clone, PartialEq)]
 struct ScreenNumber {
@@ -2545,16 +2623,18 @@ struct ScreenNumber {
     monitor: crate::capture::Monitor,
     shown: bool,
     note: &'static str,
+    /// Si toca enseñarlo ahora.
+    visible: bool,
 }
 
 impl ScreenNumber {
-    fn new(m: &crate::capture::Monitor, t: &ShareTile) -> Self {
+    fn new(m: &crate::capture::Monitor, t: &ShareTile, visible: bool) -> Self {
         let note = match (t.seen, t.shown) {
             (true, _) => tr("La ve ahora", "Viewing now"),
             (_, true) => tr("Puede verla", "Shared"),
             _ => tr("No puede verla", "Not shared"),
         };
-        Self { n: t.n, monitor: m.clone(), shown: t.shown, note }
+        Self { n: t.n, monitor: m.clone(), shown: t.shown, note, visible }
     }
 }
 
@@ -2676,7 +2756,7 @@ impl DeskApp {
         });
 
         section(ui, p, tr("Conexiones rápidas", "Quick connections"), tr("Los equipos que aparecen en el inicio.", "The PCs on your home screen."), two_cols, panel_w, false, |ui| {
-            setting_row(ui, p, panel_w, tr("Guardar la última imagen de cada pantalla", "Save a preview of each PC"), tr("Se queda solo en este PC. Si lo desactivas, las tarjetas van sin imagen.", "Previews show the last thing you saw and never leave this PC."), |ui| {
+            setting_row(ui, p, panel_w, tr("Guardar la última imagen de cada pantalla", "Save a preview of each PC"), tr("Se queda solo en este PC. Si lo desactivas, las tarjetas van sin imagen.", "Stays on this PC. If you turn this off, cards won't show a preview."), |ui| {
                 if ui::switch(ui, p, &mut s.save_screens, false, true).changed() {
                     screens_off = !s.save_screens;
                     changed = true;
@@ -2885,7 +2965,7 @@ impl DeskApp {
                 UpdateLine::Downloading { version, progress } => {
                     // El porcentaje ocupa siempre lo mismo, para que el texto no baile.
                     let (num, _) = c.allocate_exact_size(vec2(42.0, 24.0), Sense::hover());
-                    c.painter().text(num.right_center(), Align2::RIGHT_CENTER, format!("{:.0} %", progress * 100.0), font(15.0, Weight::Semibold), p.on_peer);
+                    c.painter().text(num.right_center(), Align2::RIGHT_CENTER, tf!("{:.0} %", "{:.0}%", progress * 100.0), font(15.0, Weight::Semibold), p.on_peer);
                     text(&mut c, &tf!("Actualizando a la {version}", "Updating to {version}"), 15.0, Weight::Regular, p.sub);
                     let (ring, _) = c.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                     ui::progress_ring(c.painter(), ring, progress, p.brand, p.track_off);
@@ -2973,7 +3053,7 @@ pub fn outcome_text(o: &Outcome) -> String {
         Outcome::Busy => tr("Ese PC ya está en otra conexión.", "That PC is already in another session.").into(),
         Outcome::RateLimited => tr("Has hecho demasiados intentos seguidos. Espera un minuto y vuelve a probar.", "Too many attempts in a row. Wait a minute and try again.").into(),
         Outcome::Blocked => tr("Ese PC ha rechazado varias veces seguidas. Prueba más tarde.", "That PC has declined several times in a row. Try again later.").into(),
-        Outcome::Cancelled => tr("Conexión cancelada.", "Connection cancelled.").into(),
+        Outcome::Cancelled => tr("Conexión cancelada.", "Connection canceled.").into(),
         Outcome::NoRoute => tr("No se ha podido conectar directamente con ese PC. Puede que su red lo impida.", "Couldn't connect directly to that PC. Its network may be blocking the connection.").into(),
         Outcome::Tampered => tr("La identidad de ese PC no cuadra. Se ha cortado por seguridad.", "That PC's identity check failed. The connection was blocked for your safety.").into(),
         Outcome::KeyChanged { .. } => tr("La identidad de ese PC ha cambiado desde la última vez. Puede que alguien se haya quedado con su código. No se ha entrado.", "That PC's identity has changed since last time. Someone else could be using their code, so you weren't connected.").into(),

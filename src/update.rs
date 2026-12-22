@@ -390,7 +390,7 @@ fn apply(asset: &Asset, file: &Path) -> Result<()> {
     } else if asset.name.ends_with(".exe") {
         // El exe suelto: el mismo nombre en cada release, la versión la da el tag.
         let exe = std::env::current_exe()?;
-        let new = exe.with_file_name(format!("{}.nuevo", exe.file_name().context("nombre del ejecutable")?.to_string_lossy()));
+        let new = exe.with_file_name(format!("{}.nuevo", exe.file_name().context(tr("nombre del ejecutable", "couldn't read the app's file name"))?.to_string_lossy()));
         std::fs::copy(file, &new).context(tr("no se pudo copiar el ejecutable nuevo junto al actual", "couldn't copy the new version next to the current one"))?;
         swap_and_restart(&exe, &new)
     } else if asset.name.ends_with(LINUX_SUFFIX) {
@@ -424,16 +424,16 @@ fn run_installer(file: &Path) -> Result<()> {
 
 #[cfg(not(windows))]
 fn run_installer(_file: &Path) -> Result<()> {
-    bail!("solo en Windows")
+    bail!("{}", tr("solo en Windows", "Windows only"))
 }
 
 /// Cambia el ejecutable portable por el del zip y abre el nuevo.
 fn replace_portable(zip_path: &Path) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let dir = exe.parent().context("carpeta del ejecutable")?;
+    let dir = exe.parent().context(tr("carpeta del ejecutable", "couldn't find the app's folder"))?;
     let mut zip = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
-    let name = exe.file_name().context("nombre del ejecutable")?.to_string_lossy().to_string();
-    let mut entry = zip.by_name(&name).with_context(|| format!("el zip no trae {name}"))?;
+    let name = exe.file_name().context(tr("nombre del ejecutable", "couldn't read the app's file name"))?.to_string_lossy().to_string();
+    let mut entry = zip.by_name(&name).with_context(|| tf!("el zip no trae {}", "{} is missing from the downloaded zip", name))?;
     let new = dir.join(format!("{name}.nuevo"));
     std::io::copy(&mut entry, &mut std::fs::File::create(&new)?)?;
     drop(entry);
@@ -454,7 +454,7 @@ fn replace_portable(zip_path: &Path) -> Result<()> {
 /// Pone el ejecutable nuevo encima del actual de una vez: Linux deja hacerlo aunque esté en
 /// uso, y en ningún momento falta el archivo. La copia va al lado porque `rename` no cruza discos.
 fn replace_linux(exe: &Path, file: &Path) -> Result<()> {
-    let name = exe.file_name().context("nombre del ejecutable")?.to_string_lossy();
+    let name = exe.file_name().context(tr("nombre del ejecutable", "couldn't read the app's file name"))?.to_string_lossy();
     let new = exe.with_file_name(format!("{name}.nuevo"));
     let put = || -> std::io::Result<()> {
         std::fs::copy(file, &new)?;
@@ -467,8 +467,8 @@ fn replace_linux(exe: &Path, file: &Path) -> Result<()> {
 
 /// Aparta el ejecutable en uso (Windows deja renombrarlo), pone el nuevo en su sitio y lo abre.
 fn swap_and_restart(exe: &Path, new: &Path) -> Result<()> {
-    let dir = exe.parent().context("carpeta del ejecutable")?;
-    let name = exe.file_name().context("nombre del ejecutable")?.to_string_lossy().to_string();
+    let dir = exe.parent().context(tr("carpeta del ejecutable", "couldn't find the app's folder"))?;
+    let name = exe.file_name().context(tr("nombre del ejecutable", "couldn't read the app's file name"))?.to_string_lossy().to_string();
     let old = dir.join(format!("{name}.anterior"));
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).context(tr("no se pudo apartar el ejecutable actual", "couldn't move the current version out of the way"))?;
@@ -481,7 +481,7 @@ fn swap_and_restart(exe: &Path, new: &Path) -> Result<()> {
 
 /// Abre la versión nueva, que espera a que esta se cierre (ver `instance::acquire`).
 fn restart(exe: &Path) -> Result<()> {
-    let dir = exe.parent().context("carpeta del ejecutable")?;
+    let dir = exe.parent().context(tr("carpeta del ejecutable", "couldn't find the app's folder"))?;
     std::process::Command::new(exe).arg(crate::instance::AFTER_UPDATE).current_dir(dir).spawn().context(tr("no se pudo abrir la versión nueva", "couldn't open the new version"))?;
     Ok(())
 }

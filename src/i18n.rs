@@ -21,7 +21,7 @@ fn config_path() -> std::path::PathBuf {
 }
 
 fn system_is_spanish() -> bool {
-    sys_locale::get_locale().map(|l| l.to_lowercase().starts_with("es")).unwrap_or(true)
+    sys_locale::get_locale().map(|l| l.to_lowercase().starts_with("es")).unwrap_or(false)
 }
 
 /// Lee la preferencia guardada y aplica el idioma. Devuelve la preferencia.
