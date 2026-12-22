@@ -14,7 +14,9 @@
 //! tags `v0.1.8` y Reflex Desk con `reflex-desk-v0.1.9`, cada una con su versión. Cada app mira
 //! la última release con su prefijo de tag y busca sus archivos según
 //! `app_id::get().asset_prefix`:
-//! `Reflex-{v}-setup.exe` y `Reflex-{v}-portable-win-x64.zip` para Reflex, y
+//! `ReflexMirror-windows-x64-setup.exe` y `ReflexMirror-windows-x64-portable.zip` para Reflex
+//! (sin la versión, para que el README enlace siempre a la última; hasta la 0.1.7 eran
+//! `Reflex-{v}-setup.exe`, así que esas solo abren la página de la versión nueva), y
 //! `ReflexDesk.exe` para Reflex Desk, así que no se pisan. `app_id::set` tiene que llamarse antes de `Updater::start`.
 //!
 //! Cómo lo usa la interfaz de Reflex Desk (`src/desk/app.rs`):
@@ -250,7 +252,7 @@ fn installed_with_setup() -> bool {
     std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").is_file())).unwrap_or(false)
 }
 
-/// `prefix` es el de los archivos de la app en la release (`Reflex`, `ReflexDesk`).
+/// `prefix` es el de los archivos de la app en la release (`ReflexMirror`, `ReflexDesk`).
 fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str, tag_prefix: &str) -> Option<Release> {
     if gh.draft || gh.prerelease {
         return None;
@@ -260,8 +262,8 @@ fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str, t
         return None;
     }
     let wanted = match install {
-        Install::WindowsSetup => Some(format!("{prefix}-{version}-setup.exe")),
-        Install::WindowsPortable => Some(format!("{prefix}-{version}-portable-win-x64.zip")),
+        Install::WindowsSetup => Some(format!("{prefix}-windows-x64-setup.exe")),
+        Install::WindowsPortable => Some(format!("{prefix}-windows-x64-portable.zip")),
         Install::WindowsExe => Some(format!("{prefix}.exe")),
         Install::Other => None,
     };
@@ -436,7 +438,6 @@ mod tests {
             size: 10,
             digest: digest.map(Into::into),
         };
-        let v = tag.trim_start_matches('v');
         GhRelease {
             tag_name: tag.into(),
             html_url: format!("https://github.com/anxo0/reflex/releases/tag/{tag}"),
@@ -444,8 +445,8 @@ mod tests {
             prerelease: false,
             // Como en la release de verdad: los de Reflex y los de Reflex Desk juntos.
             assets: vec![
-                asset(&format!("Reflex-{v}-setup.exe")),
-                asset(&format!("Reflex-{v}-portable-win-x64.zip")),
+                asset("ReflexMirror-windows-x64-setup.exe"),
+                asset("ReflexMirror-windows-x64-portable.zip"),
                 asset("ReflexDesk.exe"),
             ],
         }
@@ -464,13 +465,13 @@ mod tests {
 
     #[test]
     fn picks_the_right_file() {
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, "Reflex", "v").unwrap();
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, "ReflexMirror", "v").unwrap();
         assert_eq!(r.version, "0.2.0");
-        assert_eq!(r.asset.as_ref().unwrap().name, "Reflex-0.2.0-setup.exe");
+        assert_eq!(r.asset.as_ref().unwrap().name, "ReflexMirror-windows-x64-setup.exe");
         assert_eq!(r.asset.unwrap().sha256[1], 0x11);
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, "Reflex", "v").unwrap();
-        assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-portable-win-x64.zip");
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::Other, "Reflex", "v").unwrap();
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, "ReflexMirror", "v").unwrap();
+        assert_eq!(r.asset.unwrap().name, "ReflexMirror-windows-x64-portable.zip");
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::Other, "ReflexMirror", "v").unwrap();
         assert!(!r.can_install());
     }
 
@@ -480,15 +481,15 @@ mod tests {
         assert!(r.installs_silently());
         assert_eq!(r.asset.unwrap().name, "ReflexDesk.exe");
         // El instalador de Reflex sí pide permiso.
-        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, "Reflex", "v").unwrap();
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, "ReflexMirror", "v").unwrap();
         assert!(!r.installs_silently());
         // Reflex no publica exe suelto: solo la página.
-        assert!(!newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsExe, "Reflex", "v").unwrap().can_install());
+        assert!(!newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsExe, "ReflexMirror", "v").unwrap().can_install());
         // Y Reflex sigue con los suyos aunque la release traiga los de Desk.
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsSetup, crate::app_id::REFLEX.asset_prefix, "v").unwrap();
-        assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-setup.exe");
+        assert_eq!(r.asset.unwrap().name, "ReflexMirror-windows-x64-setup.exe");
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, crate::app_id::REFLEX.asset_prefix, "v").unwrap();
-        assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-portable-win-x64.zip");
+        assert_eq!(r.asset.unwrap().name, "ReflexMirror-windows-x64-portable.zip");
     }
 
     #[test]
@@ -508,17 +509,17 @@ mod tests {
 
     #[test]
     fn ignores_same_older_and_unverifiable() {
-        assert!(newer_release(gh("v0.1.1", Some(D)), "0.1.1", Install::WindowsSetup, "Reflex", "v").is_none());
-        assert!(newer_release(gh("v0.1.0", Some(D)), "0.1.1", Install::WindowsSetup, "Reflex", "v").is_none());
+        assert!(newer_release(gh("v0.1.1", Some(D)), "0.1.1", Install::WindowsSetup, "ReflexMirror", "v").is_none());
+        assert!(newer_release(gh("v0.1.0", Some(D)), "0.1.1", Install::WindowsSetup, "ReflexMirror", "v").is_none());
         let mut pre = gh("v0.3.0", Some(D));
         pre.prerelease = true;
-        assert!(newer_release(pre, "0.1.1", Install::WindowsSetup, "Reflex", "v").is_none());
+        assert!(newer_release(pre, "0.1.1", Install::WindowsSetup, "ReflexMirror", "v").is_none());
         // Sin SHA-256 publicado se avisa, pero solo para abrir la página.
-        let r = newer_release(gh("v0.2.0", None), "0.1.1", Install::WindowsSetup, "Reflex", "v").unwrap();
+        let r = newer_release(gh("v0.2.0", None), "0.1.1", Install::WindowsSetup, "ReflexMirror", "v").unwrap();
         assert!(!r.can_install());
         let mut other_host = gh("v0.2.0", Some(D));
-        other_host.assets[0].browser_download_url = "https://example.com/Reflex-0.2.0-setup.exe".into();
-        assert!(!newer_release(other_host, "0.1.1", Install::WindowsSetup, "Reflex", "v").unwrap().can_install());
+        other_host.assets[0].browser_download_url = "https://example.com/ReflexMirror-windows-x64-setup.exe".into();
+        assert!(!newer_release(other_host, "0.1.1", Install::WindowsSetup, "ReflexMirror", "v").unwrap().can_install());
     }
 
     #[test]
@@ -529,7 +530,7 @@ mod tests {
         let all = vec![desk("reflex-desk-v0.3.0"), gh("v0.2.0", Some(D)), gh("v0.1.7", Some(D))];
         assert_eq!(latest_of(all, "v").unwrap().tag_name, "v0.2.0");
         // Un tag de Desk nunca cuenta como versión de Reflex, ni al revés.
-        assert!(newer_release(desk("reflex-desk-v9.0.0"), "0.1.0", Install::WindowsExe, "Reflex", "v").is_none());
+        assert!(newer_release(desk("reflex-desk-v9.0.0"), "0.1.0", Install::WindowsExe, "ReflexMirror", "v").is_none());
         assert!(newer_release(gh("v9.0.0", Some(D)), "0.1.0", Install::WindowsExe, "ReflexDesk", "reflex-desk-v").is_none());
     }
 
@@ -550,7 +551,7 @@ mod tests {
         let body = ureq::get(RELEASES).header("User-Agent", "Reflex-test").call().unwrap().body_mut().read_to_string().unwrap();
         let gh: Vec<GhRelease> = serde_json::from_str(&body).unwrap();
         let gh = latest_of(gh, "v").unwrap();
-        let r = newer_release(gh, "0.0.1", Install::WindowsSetup, "Reflex", "v").unwrap();
+        let r = newer_release(gh, "0.0.1", Install::WindowsSetup, "ReflexMirror", "v").unwrap();
         assert!(r.can_install(), "{r:?}");
         // Descarga de verdad el instalador y comprueba tamaño y SHA-256.
         let asset = r.asset.unwrap();
