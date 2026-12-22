@@ -13,6 +13,9 @@
 //!   clave aleatoria de un solo uso; cualquier otra conexión se cierra.
 //! - La copia elevada se cierra sola cuando se cierra el socket: al cortar la sesión, al
 //!   quitar el permiso o si la app se cierra. No se instala nada.
+//! - Si solo se quitan el ratón y el teclado, se queda en pausa: suelta lo pulsado y no
+//!   le llega nada. Al devolverlos sigue sin otro aviso de Windows (el otro PC no puede
+//!   devolvérselos él mismo).
 //! - Aún no cubre el escritorio seguro (el propio aviso de UAC, la pantalla de bloqueo
 //!   ni Ctrl+Alt+Supr): eso necesita un servicio de Windows.
 
@@ -131,9 +134,21 @@ impl AdminLink {
         if self.state() != AdminState::Active {
             return false;
         }
+        self.send(&Forwarded { ev: Some(ev.clone()), monitor: Some(monitor.clone()) })
+    }
+
+    /// Sin permiso de ratón y teclado: suelta lo pulsado y deja la copia elevada
+    /// abierta, a la espera. Quien llama deja de mandarle eventos.
+    pub fn pause(&self) {
+        if self.state() == AdminState::Active {
+            self.send(&Forwarded { ev: None, monitor: None });
+        }
+    }
+
+    fn send(&self, f: &Forwarded) -> bool {
         let mut guard = self.stream.lock().unwrap();
         let Some(s) = guard.as_mut() else { return false };
-        if s.write_all(&line_of(&Forwarded { ev: Some(ev.clone()), monitor: Some(monitor.clone()) })).is_err() {
+        if s.write_all(&line_of(f)).is_err() {
             crate::logs::log("Administrador: la copia elevada se ha cerrado");
             *guard = None;
             self.state.store(3, Ordering::Release);
@@ -207,6 +222,18 @@ pub fn run_helper(port: &str, key: &str) {
         inj.tick();
     }
     inj.release_all();
+}
+
+#[cfg(test)]
+impl AdminLink {
+    /// Un enlace ya activo con un socket de prueba, y el otro extremo.
+    pub fn fake() -> (Arc<Self>, BufReader<TcpStream>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let far = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        far.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let near = listener.accept().unwrap().0;
+        (Arc::new(Self { state: AtomicU8::new(1), stream: Mutex::new(Some(near)) }), BufReader::new(far))
+    }
 }
 
 #[cfg(test)]

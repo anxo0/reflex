@@ -558,10 +558,11 @@ impl DataHook for SessionIo {
             if let Some(i) = &mut self.injector {
                 i.set_enabled(p.control);
             }
-            // Sin permiso de control, la copia elevada se cierra (suelta lo pulsado).
+            // Sin permiso de control, la copia elevada suelta lo pulsado y espera: al
+            // devolverlo no hace falta otro aviso de Windows.
             if !p.control {
-                if let Some(a) = self.shared.admin.lock().unwrap().take() {
-                    a.close();
+                if let Some(a) = self.shared.admin() {
+                    a.pause();
                 }
             }
             if let Some(c) = &self.clip {
@@ -695,6 +696,46 @@ mod tests {
             shared.check_screen();
             assert_eq!((shared.monitor(), video.lock().unwrap().clone()), (None, Some(crate::stream::Switch::Pause)));
         }
+    }
+
+    #[test]
+    fn sin_control_el_administrador_queda_en_pausa() {
+        use std::io::BufRead;
+        let perms = |control| Permissions { control, clipboard: false, audio: false };
+        let shared = Shared::new(perms(true));
+        shared.set_monitor(Some(Monitor { name: "A".into(), left: 0, top: 0, width: 1920, height: 1080, primary: true }));
+        let (link, mut far) = crate::admin::AdminLink::fake();
+        shared.set_admin(link.clone());
+        // Sin inyector: la prueba no toca el ratón de verdad.
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None };
+        let mut reply = Vec::new();
+        let mut line = || {
+            let mut l = String::new();
+            far.read_line(&mut l).unwrap();
+            l
+        };
+        let key = |sc, down| InputEvent::Key { sc, extended: false, down }.encode();
+        io.tick(&mut reply);
+        io.on_data(Channel::Ctl, &key(0x1E, true), &mut reply);
+        assert!(line().contains("30"));
+        // Se quitan ratón y teclado: suelta lo pulsado, sigue abierta y no le llega nada.
+        shared.set_perms(perms(false));
+        io.tick(&mut reply);
+        io.on_data(Channel::Ctl, &key(0x1F, true), &mut reply);
+        assert!(line().contains(r#""e":null"#));
+        assert_eq!(link.state(), crate::admin::AdminState::Active);
+        // Al devolverlos sigue con la misma, y lo de la pausa no llegó.
+        shared.set_perms(perms(true));
+        io.tick(&mut reply);
+        io.on_data(Channel::Ctl, &key(0x20, true), &mut reply);
+        assert!(line().contains("32"));
+        // Quitarla a propósito sí la cierra, también en pausa.
+        shared.set_perms(perms(false));
+        io.tick(&mut reply);
+        shared.drop_admin();
+        assert_eq!(link.state(), crate::admin::AdminState::Closed);
+        shared.set_perms(perms(true));
+        assert!(shared.admin().is_none());
     }
 
     #[test]

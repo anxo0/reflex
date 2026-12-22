@@ -476,6 +476,11 @@ impl DeskApp {
                 }
             }
         }
+        // `REFLEX_DESK_PAUSA`: quita ratón y teclado entre los segundos 5 y 9 de la sesión.
+        if let (State::Live { role: Role::Helped, since, .. }, true) = (&self.call.state, std::env::var_os("REFLEX_DESK_PAUSA").is_some()) {
+            let control = !(5..9).contains(&since.elapsed().as_secs());
+            self.call.set_perms(Permissions { control, ..self.call.perms });
+        }
         // `REFLEX_DESK_MARCO`: quita el marco entre los segundos 3 y 6 de la sesión.
         if let (State::Live { since, .. }, true) = (&self.call.state, std::env::var_os("REFLEX_DESK_MARCO").is_some()) {
             self.store.settings.show_frame = !(3..6).contains(&since.elapsed().as_secs());
@@ -2108,16 +2113,18 @@ impl DeskApp {
     }
 
     /// Bloque de las ventanas de administrador: solo con control, y solo las permite
-    /// quien está delante.
+    /// quien está delante. Si se quita el control después, quedan en pausa.
     fn admin_tile(&mut self, ui: &mut Ui, p: &Palette, rect: Rect, control: bool) {
         use crate::admin::AdminState as A;
         let Some(io) = self.call.io.clone() else { return };
-        let state = io.admin().map(|a| a.state()).filter(|_| control);
-        let active = state == Some(A::Active);
+        let state = io.admin().map(|a| a.state()).filter(|s| control || matches!(s, A::Active | A::Asking));
+        let given = state == Some(A::Active);
+        let active = given && control;
         let asking = state == Some(A::Asking);
         let note = match state {
             Some(A::Asking) => "Acepta el aviso de Windows",
-            Some(A::Active) => "Puede usarlas",
+            Some(A::Active) if control => "Puede usarlas",
+            Some(A::Active) => "En pausa, sin ratón ni teclado",
             Some(A::Refused) => "No se dio el permiso",
             _ => "No puede usarlas",
         };
@@ -2130,13 +2137,13 @@ impl DeskApp {
             ui::icon(ui.painter(), if active { Icon::ShieldCheck } else { Icon::Shield }, ic, ink);
         }
         ui::tile_text(ui, pos2(rect.left() + 48.0, rect.center().y), "Ventanas de administrador", note, 14.0, ink);
-        if !control || asking {
+        if asking || !(control || given) {
             return;
         }
         // Si el otro PC acaba de hacer clic, el clic podría ser suyo: no cuenta para dar
         // permisos (para quitarlos, sí).
-        let remote_busy = !active && crate::input_inject::remote_click_recent();
-        let label = if active { "Quitar" } else { "Permitir" };
+        let remote_busy = !given && crate::input_inject::remote_click_recent();
+        let label = if given { "Quitar" } else { "Permitir" };
         let f = font(13.0, Weight::Semibold);
         let bw = ui::text_size(ui, label, &f).x + 24.0;
         let b = Rect::from_min_size(pos2(rect.right() - 12.0 - bw, rect.center().y - 18.0), vec2(bw, 36.0));
@@ -2153,7 +2160,7 @@ impl DeskApp {
         ui::focus_ring(ui, p, &resp, b, 18.0);
         ui.painter().text(b.center(), Align2::CENTER_CENTER, label, f, text);
         if resp.clicked() {
-            if active { io.drop_admin() } else { io.request_admin() }
+            if given { io.drop_admin() } else { io.request_admin() }
         }
     }
 
