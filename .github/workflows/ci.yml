@@ -117,7 +117,7 @@ jobs:
             |---|---|
             | Windows 10 and 11 | `ReflexMirror-windows-x64-setup.exe` (or the portable `.zip`, nothing to install) |
             | macOS (Apple silicon) | `ReflexMirror-macos-arm64` |
-            | Linux (x64) | `ReflexMirror-linux-x64` |
+            | Linux (x64), beta | `ReflexMirror-linux-x64` |
             | Android, to cast from the phone | `ReflexMirror-android.apk` |
 
             Reflex Desk, the remote desktop, has its own releases: [download the latest one](https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe).
