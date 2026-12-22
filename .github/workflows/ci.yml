@@ -164,6 +164,10 @@ jobs:
   desk-cache:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
+    # La pieza de Microsoft (VCRUNTIME140.dll) va dentro del exe: un Windows recién instalado
+    # no la trae y sin ella no abre. Igual en desk y desk-cache, o la copia guardada no sirve.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -179,6 +183,10 @@ jobs:
   desk:
     if: startsWith(github.ref, 'refs/tags/reflex-desk-v')
     runs-on: windows-latest
+    # La pieza de Microsoft (VCRUNTIME140.dll) va dentro del exe: un Windows recién instalado
+    # no la trae y sin ella no abre. Igual en desk y desk-cache, o la copia guardada no sirve.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -200,7 +208,9 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       - shell: bash
-        run: cp target/release/ReflexDesk.exe ReflexDesk.exe
+        run: |
+          if grep -aqi "vcruntime140.dll" target/release/ReflexDesk.exe; then echo "El exe necesita VCRUNTIME140.dll"; exit 1; fi
+          cp target/release/ReflexDesk.exe ReflexDesk.exe
       - uses: softprops/action-gh-release@v2
         with:
           fail_on_unmatched_files: true
