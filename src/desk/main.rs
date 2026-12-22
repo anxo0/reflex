@@ -8,75 +8,83 @@
 // En release no abrimos una consola negra junto a la ventana.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "../app_id.rs"]
 mod app_id;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "../h264.rs"]
 mod h264;
 #[cfg(windows)]
 #[path = "../mf_h264.rs"]
 mod mf_h264;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "../instance.rs"]
 mod instance;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "../logs.rs"]
 #[allow(dead_code)] // `reveal` lo usará el botón «Copiar diagnóstico»
 mod logs;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "../paths.rs"]
 #[allow(dead_code)] // las rutas de adb y scrcpy son solo de Reflex
 mod paths;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "../update.rs"]
 #[allow(dead_code)] // compartido con Reflex
 mod update;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod admin;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod app;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod call;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod capture;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod clipboard;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod codec;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod config;
-#[cfg(windows)]
-mod dpapi;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod identity;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod input;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod input_capture;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod input_inject;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(windows, target_os = "linux"))]
+mod local_mouse;
+#[cfg(any(windows, target_os = "linux"))]
+mod overlay;
+#[cfg(any(windows, target_os = "linux"))]
+mod platform;
+#[cfg(any(windows, target_os = "linux"))]
 mod protocol;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod rtc;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod signal;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod sound;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod store;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+mod secret;
+#[cfg(any(windows, target_os = "linux"))]
 mod session_io;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod stream;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod theme;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod ui;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn main() -> eframe::Result<()> {
     // Copia con permisos de administrador: solo aplica el ratón y el teclado que le
     // pasa la app abierta, sin ventana, y se cierra con ella.
@@ -93,13 +101,21 @@ fn main() -> eframe::Result<()> {
     }
     logs::init();
     logs::install_crash_log();
-    start_menu_shortcut();
+    platform::start_menu_shortcut();
+    let size = eframe::egui::vec2(1320.0, 920.0);
+    #[cfg(target_os = "linux")]
+    let size = match capture::monitors().iter().find(|m| m.primary) {
+        Some(m) => app::fit_window(size, eframe::egui::vec2(m.width as f32, m.height as f32)),
+        None => size,
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_app_id(platform::APP_ID)
             .with_title("Reflex Desk")
-            .with_inner_size([1320.0, 920.0])
+            .with_inner_size(size)
             .with_min_inner_size(app::WINDOW_MIN)
             .with_decorations(false)
+            .with_transparent(cfg!(target_os = "linux"))
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/desk-icon-256.png")).expect("icono válido")),
         renderer: eframe::Renderer::Glow,
         centered: true,
@@ -108,47 +124,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native("Reflex Desk", options, Box::new(|cc| Ok(Box::new(app::DeskApp::new(cc)))))
 }
 
-/// El exe suelto (ni instalado ni portable) se apunta en el menú Inicio, así sale al
-/// buscar «Reflex Desk» en Windows esté donde esté. Se reescribe al abrir, por si el exe
-/// se ha movido; la actualización cambia el exe en el mismo sitio.
-#[cfg(windows)]
-fn start_menu_shortcut() {
-    if cfg!(debug_assertions) || paths::is_portable() {
-        return;
-    }
-    let Ok(exe) = std::env::current_exe() else { return };
-    let Some(dir) = exe.parent().map(|d| d.to_path_buf()) else { return };
-    if dir.join("unins000.exe").is_file() {
-        return; // instalado: el acceso es del instalador
-    }
-    let Some(programs) = dirs::data_dir().map(|d| d.join(r"Microsoft\Windows\Start Menu\Programs")) else { return };
-    std::thread::spawn(move || {
-        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile};
-        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-        use windows::core::{HSTRING, Interface as _};
-        unsafe {
-            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
-                return;
-            }
-            let r = (|| -> windows::core::Result<()> {
-                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-                link.SetPath(&HSTRING::from(exe.as_path()))?;
-                link.SetWorkingDirectory(&HSTRING::from(dir.as_path()))?;
-                link.SetDescription(&HSTRING::from("Escritorio remoto de la familia Reflex"))?;
-                link.cast::<IPersistFile>()?.Save(&HSTRING::from(programs.join("Reflex Desk.lnk").as_path()), true)?;
-                Ok(())
-            })();
-            if let Err(e) = r {
-                logs::log(format!("No se pudo crear el acceso del menú Inicio: {e}"));
-            }
-            CoUninitialize();
-        }
-    });
-}
-
 /// Solo en depuración: `REFLEX_DESK_PERFIL=b` abre otro Reflex Desk con su propia
 /// carpeta de datos (y por tanto otra identidad), para probar dos PC en uno.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn dev_profile() -> Option<&'static app_id::AppId> {
     if !cfg!(debug_assertions) {
         return None;
@@ -168,7 +146,7 @@ fn dev_profile() -> Option<&'static app_id::AppId> {
 
 /// Reflex Desk solo existe para Windows. En el resto de sistemas este ejecutable se
 /// compila (el CI compila todo el crate) pero no hace nada.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {
     eprintln!("Reflex Desk solo funciona en Windows.");
 }

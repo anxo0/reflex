@@ -3,8 +3,8 @@ name: CI
 # En cada push y PR: compilar y probar. Dos clases de versión, cada una con su release:
 # - Tag v* (v0.1.8): Reflex. Instalador y portable de Windows, APK de Android y binarios
 #   de Linux y macOS, con sus SHA-256 en las notas. Es siempre la «Latest».
-# - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. Solo ReflexDesk.exe, compilado en Windows. Su
-#   versión está en src/desk/VERSION y tiene que coincidir con el tag.
+# - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. ReflexDesk.exe, compilado en Windows, y
+#   ReflexDesk-linux-x64, en Ubuntu. Su versión está en src/desk/VERSION y tiene que coincidir con el tag.
 on:
   push:
     branches: [main]
@@ -65,7 +65,7 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
-      # Reflex Desk solo es para Windows (en Linux y macOS se compila, pero no hace nada).
+      # El de Linux lo compila el job desk-linux (en macOS se compila, pero no hace nada).
       - name: Reflex Desk (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -235,6 +235,62 @@ jobs:
             gh release create reflex-desk-latest --target "$GITHUB_SHA" --title "Reflex Desk (última versión)" --notes "$notes" --latest=false
           fi
           gh release upload reflex-desk-latest ReflexDesk.exe --clobber
+
+  # Reflex Desk para Linux: un ejecutable suelto. También en main, para dejar guardadas las
+  # librerías compiladas (ver desk-cache). Va fijado a Ubuntu 24.04: compilado en uno más
+  # nuevo pediría una glibc que el 24.04 no tiene, y no abriría.
+  desk-linux:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/reflex-desk-v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # libasound2-dev: cpal la pide para compilar, aunque Reflex Desk no la use.
+      # nasm: la parte rápida de OpenH264.
+      - name: Dependencias de Linux
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev nasm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desk-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --bin ReflexDesk
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # Solo puede pedir librerías que trae cualquier Ubuntu; las demás se cargan al usarlas.
+      - name: Comprobar y renombrar
+        run: |
+          libs="$(objdump -p target/release/ReflexDesk | awk '$1 == "NEEDED" { print $2 }')"
+          echo "$libs"
+          if echo "$libs" | grep -vE '^(libc|libm|libgcc_s|libstdc\+\+|ld-linux-x86-64)\.so\.[0-9]+$'; then echo "El ejecutable necesita librerías de más"; exit 1; fi
+          cp target/release/ReflexDesk ReflexDesk-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReflexDesk-linux-x64
+          path: ReflexDesk-linux-x64
+
+  # Añade el de Linux a la release que ha creado el job desk. Va aparte para compilar los dos a
+  # la vez y para que, si falla el de Linux, el de Windows se publique igual.
+  desk-linux-publish:
+    if: startsWith(github.ref, 'refs/tags/reflex-desk-v')
+    needs: [desk, desk-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ReflexDesk-linux-x64
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          make_latest: false
+          append_body: true
+          body: |
+
+            En Ubuntu 24.04 o posterior: descarga `ReflexDesk-linux-x64`, dale permiso para ejecutarse (`chmod +x ReflexDesk-linux-x64`) y ábrelo. También se actualiza solo.
+          files: ReflexDesk-linux-x64
+      - name: Último ejecutable de Linux en reflex-desk-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload reflex-desk-latest ReflexDesk-linux-x64 --clobber --repo "$GITHUB_REPOSITORY"
 
   # Al publicar una versión, cuando ya está todo subido: los SHA-256 de cada archivo al final
   # de las notas (las notas que hubiera se conservan; si se repite, se reemplaza la lista).

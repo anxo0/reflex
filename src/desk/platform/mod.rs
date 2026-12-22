@@ -1,0 +1,58 @@
+//! Cosas sueltas que cada sistema hace a su manera: arrancar con el PC, el acceso del
+//! menú, el nombre del PC, la versión del sistema y el borde de la ventana.
+
+/// Con el que el escritorio de Linux reconoce la app: su acceso, su icono y sus permisos.
+pub const APP_ID: &str = "io.github.anxo0.ReflexDesk";
+
+/// Si el sistema pide su propio permiso para compartir la pantalla, en qué punto está.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareState {
+    /// No hace falta, o ya está dado. `control`: si deja usar el ratón y el teclado.
+    Ready { control: bool },
+    /// El aviso del sistema espera respuesta.
+    Asking,
+    Refused,
+}
+
+/// Si en este sistema la persona tiene que confirmar además en el aviso del escritorio.
+pub const SYSTEM_ASKS: bool = cfg!(target_os = "linux");
+
+pub fn share_state() -> ShareState {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::linux::portal::{State, granted, state};
+        match state() {
+            State::Granted => ShareState::Ready { control: granted().is_some_and(|g| g.control) },
+            State::Refused => ShareState::Refused,
+            State::Idle | State::Asking => ShareState::Asking,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    ShareState::Ready { control: true }
+}
+
+/// Si el aviso del sistema se aceptó sin marcar ninguna pantalla y ha vuelto a salir.
+pub fn share_without_screen() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::linux::portal::no_screen();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Vuelve a sacar el aviso del sistema.
+pub fn ask_share_again() {
+    #[cfg(target_os = "linux")]
+    crate::linux::portal::retry();
+}
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use self::win::{AUTOSTART_NAME, no_window_border, os_version, pc_name, refresh_autostart, set_autostart, start_menu_shortcut};
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use self::linux::{AUTOSTART_NAME, call_notice, clear_call_notice, no_window_border, os_version, pc_name, refresh_autostart, set_autostart, start_menu_shortcut};
+
+/// Con este argumento se abre minimizado: es como lo lanza Windows al encender.
+pub const AT_START: &str = "--inicio";

@@ -8,14 +8,17 @@
 //!   nuevo (Windows deja renombrar un ejecutable en uso), y se reabre.
 //! - Reflex Desk, que es un exe suelto sin instalador ni portable: descarga `ReflexDesk.exe`
 //!   de la release, comprueba su SHA-256, lo pone en lugar del actual y lo abre.
-//! - Linux y macOS: abre la página de la versión para descargarla.
+//! - Reflex Desk en Linux, también un ejecutable suelto: descarga `ReflexDesk-linux-x64`,
+//!   comprueba su SHA-256, lo pone en lugar del actual y lo abre. Si no se puede escribir
+//!   en su carpeta, como en el punto siguiente.
+//! - Reflex en Linux, y macOS: abre la página de la versión para descargarla.
 //!
 //! Lo comparten Reflex y Reflex Desk, que se publican en releases separadas: Reflex con
 //! tags `v0.1.8` y Reflex Desk con `reflex-desk-v0.1.9`, cada una con su versión. Cada app mira
 //! la última release con su prefijo de tag y busca sus archivos según
 //! `app_id::get().asset_prefix`:
 //! `Reflex-{v}-setup.exe` y `Reflex-{v}-portable-win-x64.zip` para Reflex, y
-//! `ReflexDesk.exe` para Reflex Desk, así que no se pisan. `app_id::set` tiene que llamarse antes de `Updater::start`.
+//! `ReflexDesk.exe` y `ReflexDesk-linux-x64` para Reflex Desk, así que no se pisan. `app_id::set` tiene que llamarse antes de `Updater::start`.
 //!
 //! Cómo lo usa la interfaz de Reflex Desk (`src/desk/app.rs`):
 //!
@@ -45,6 +48,8 @@ use crate::logs::log;
 
 const RELEASES: &str = "https://api.github.com/repos/anxo0/reflex/releases?per_page=30";
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// Final del nombre del ejecutable de Linux en la release.
+const LINUX_SUFFIX: &str = "-linux-x64";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -226,12 +231,17 @@ enum Install {
     WindowsPortable,
     /// El ejecutable solo, abierto desde cualquier carpeta.
     WindowsExe,
+    /// El ejecutable suelto de Reflex Desk, en una carpeta donde se puede escribir.
+    LinuxExe,
     Other,
 }
 
 impl Install {
     fn current() -> Self {
-        if !cfg!(windows) {
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            let desk = crate::app_id::get().asset_prefix == crate::app_id::DESK.asset_prefix;
+            if desk && linux_program().and_then(Path::parent).is_some_and(can_write) { Install::LinuxExe } else { Install::Other }
+        } else if !cfg!(windows) {
             Install::Other
         } else if crate::app_id::get().asset_prefix == crate::app_id::DESK.asset_prefix {
             Install::WindowsExe
@@ -250,6 +260,39 @@ fn installed_with_setup() -> bool {
     std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").is_file())).unwrap_or(false)
 }
 
+/// El programa que abrió la persona, en Linux. Se mira una sola vez, al arrancar: después de
+/// cambiar el archivo, `current_exe` da la ruta del antiguo acabada en ` (deleted)`.
+pub fn linux_program() -> Option<&'static Path> {
+    static PROGRAM: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PROGRAM
+        .get_or_init(|| {
+            let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
+            Some(program_from(std::env::current_exe().ok()?, var("APPIMAGE"), var("APPDIR")))
+        })
+        .as_deref()
+}
+
+/// Desde un AppImage, el archivo de verdad lo dice `APPIMAGE`. Solo cuenta si este programa
+/// está dentro (`APPDIR`): la variable se hereda, y abierto desde la terminal de otro
+/// AppImage se cambiaría el archivo de ese otro programa.
+fn program_from(exe: PathBuf, appimage: Option<PathBuf>, appdir: Option<PathBuf>) -> PathBuf {
+    match (appimage, appdir) {
+        (Some(image), Some(dir)) if !dir.as_os_str().is_empty() && exe.starts_with(&dir) => image,
+        _ => exe,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn can_write(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|d| unsafe { libc::access(d.as_ptr(), libc::W_OK | libc::X_OK) } == 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn can_write(_dir: &Path) -> bool {
+    false
+}
+
 /// `prefix` es el de los archivos de la app en la release (`Reflex`, `ReflexDesk`).
 fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str, tag_prefix: &str) -> Option<Release> {
     if gh.draft || gh.prerelease {
@@ -263,6 +306,7 @@ fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str, t
         Install::WindowsSetup => Some(format!("{prefix}-{version}-setup.exe")),
         Install::WindowsPortable => Some(format!("{prefix}-{version}-portable-win-x64.zip")),
         Install::WindowsExe => Some(format!("{prefix}.exe")),
+        Install::LinuxExe => Some(format!("{prefix}{LINUX_SUFFIX}")),
         Install::Other => None,
     };
     let asset = wanted.and_then(|name| {
@@ -346,6 +390,10 @@ fn apply(asset: &Asset, file: &Path) -> Result<()> {
         let new = exe.with_file_name(format!("{}.nuevo", exe.file_name().context("nombre del ejecutable")?.to_string_lossy()));
         std::fs::copy(file, &new).context("no se pudo copiar el ejecutable nuevo junto al actual")?;
         swap_and_restart(&exe, &new)
+    } else if asset.name.ends_with(LINUX_SUFFIX) {
+        let exe = linux_program().context("no se sabe dónde está el programa")?;
+        replace_linux(exe, file)?;
+        restart(exe)
     } else {
         replace_portable(file)
     }
@@ -400,6 +448,20 @@ fn replace_portable(zip_path: &Path) -> Result<()> {
     swap_and_restart(&exe, &new)
 }
 
+/// Pone el ejecutable nuevo encima del actual de una vez: Linux deja hacerlo aunque esté en
+/// uso, y en ningún momento falta el archivo. La copia va al lado porque `rename` no cruza discos.
+fn replace_linux(exe: &Path, file: &Path) -> Result<()> {
+    let name = exe.file_name().context("nombre del ejecutable")?.to_string_lossy();
+    let new = exe.with_file_name(format!("{name}.nuevo"));
+    let put = || -> std::io::Result<()> {
+        std::fs::copy(file, &new)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+        std::fs::rename(&new, exe)
+    };
+    put().inspect_err(|_| _ = std::fs::remove_file(&new)).context("no se pudo poner el ejecutable nuevo")
+}
+
 /// Aparta el ejecutable en uso (Windows deja renombrarlo), pone el nuevo en su sitio y lo abre.
 fn swap_and_restart(exe: &Path, new: &Path) -> Result<()> {
     let dir = exe.parent().context("carpeta del ejecutable")?;
@@ -411,12 +473,21 @@ fn swap_and_restart(exe: &Path, new: &Path) -> Result<()> {
         let _ = std::fs::rename(&old, exe);
         return Err(e).context("no se pudo poner el ejecutable nuevo");
     }
+    restart(exe)
+}
+
+/// Abre la versión nueva, que espera a que esta se cierre (ver `instance::acquire`).
+fn restart(exe: &Path) -> Result<()> {
+    let dir = exe.parent().context("carpeta del ejecutable")?;
     std::process::Command::new(exe).arg(crate::instance::AFTER_UPDATE).current_dir(dir).spawn().context("no se pudo abrir la versión nueva")?;
     Ok(())
 }
 
 /// Borra lo que dejó la actualización anterior (el ejecutable apartado y el instalador).
 fn cleanup_old_exe() {
+    if cfg!(target_os = "linux") {
+        linux_program(); // se apunta ya, antes de que se pueda cambiar el archivo
+    }
     if let Ok(exe) = std::env::current_exe()
         && let (Some(dir), Some(name)) = (exe.parent(), exe.file_name())
     {
@@ -447,6 +518,8 @@ mod tests {
                 asset(&format!("Reflex-{v}-setup.exe")),
                 asset(&format!("Reflex-{v}-portable-win-x64.zip")),
                 asset("ReflexDesk.exe"),
+                asset("ReflexMirror-linux-x64"),
+                asset("ReflexDesk-linux-x64"),
             ],
         }
     }
@@ -489,6 +562,46 @@ mod tests {
         assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-setup.exe");
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsPortable, crate::app_id::REFLEX.asset_prefix, "v").unwrap();
         assert_eq!(r.asset.unwrap().name, "Reflex-0.2.0-portable-win-x64.zip");
+    }
+
+    #[test]
+    fn desk_on_linux_picks_its_own_file() {
+        let desk = crate::app_id::DESK.asset_prefix;
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::LinuxExe, desk, "v").unwrap();
+        assert!(r.installs_silently());
+        assert_eq!(r.asset.unwrap().name, "ReflexDesk-linux-x64");
+        // Una release solo con el exe de Windows, o sin SHA-256: solo la página.
+        let mut windows = gh("v0.2.0", Some(D));
+        windows.assets.retain(|a| a.name == "ReflexDesk.exe");
+        assert!(!newer_release(windows, "0.1.1", Install::LinuxExe, desk, "v").unwrap().can_install());
+        assert!(!newer_release(gh("v0.2.0", None), "0.1.1", Install::LinuxExe, desk, "v").unwrap().can_install());
+    }
+
+    #[test]
+    fn appimage_only_counts_from_inside() {
+        let from = |exe: &str, dir: Option<&str>| program_from(exe.into(), Some("/apps/Otro.AppImage".into()), dir.map(Into::into));
+        assert_eq!(from("/tmp/.mount_x/usr/bin/ReflexDesk", Some("/tmp/.mount_x")), Path::new("/apps/Otro.AppImage"));
+        // Abierto desde la terminal de otro AppImage, que deja sus variables.
+        assert_eq!(from("/home/ana/ReflexDesk", Some("/tmp/.mount_x")), Path::new("/home/ana/ReflexDesk"));
+        assert_eq!(from("/home/ana/ReflexDesk", None), Path::new("/home/ana/ReflexDesk"));
+    }
+
+    #[test]
+    fn replaces_the_linux_program() {
+        let dir = std::env::temp_dir().join(format!("reflex-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, file) = (dir.join("ReflexDesk"), dir.join("descarga"));
+        std::fs::write(&exe, "vieja").unwrap();
+        std::fs::write(&file, "nueva").unwrap();
+        replace_linux(&exe, &file).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"nueva");
+        assert!(!dir.join("ReflexDesk.nuevo").exists());
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&exe).unwrap().permissions()) & 0o777, 0o755);
+        // Si falla, el programa sigue como estaba.
+        assert!(replace_linux(&exe, &dir.join("no-existe")).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"nueva");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub struct DeskApp {
     last_called: Option<String>,
     /// Permisos marcados en la petición entrante.
     perms: Permissions,
+    /// Cuándo se pintó la ventana por última vez.
+    drawn_at: Option<Instant>,
     /// Permisos de administrador marcados en la petición entrante. Nunca vienen puestos.
     ask_admin: bool,
     /// Pedidos al aceptar, hasta que la conexión se abre y los coge.
@@ -66,6 +68,17 @@ pub struct DeskApp {
     quick_settings: bool,
     /// Lo que mide de alto el panel ahora: crece con más de tres pantallas.
     panel_h: f32,
+    /// En Linux, cuánto se ha arrastrado el panel desde su esquina.
+    panel_off: egui::Vec2,
+    /// Dónde se cogió el panel al arrastrarlo.
+    panel_grab: Option<egui::Vec2>,
+    #[cfg(target_os = "linux")]
+    corners: Option<Arc<crate::linux::surface::Corners>>,
+    /// Lo que se puede tocar del panel desde el otro PC: moverlo, minimizarlo y, si no lo
+    /// ha quitado quien está delante, el portapapeles y el sonido.
+    panel_free: Vec<Rect>,
+    /// Si el portapapeles y el sonido los quitó el otro PC: entonces también puede ponerlos.
+    off_by_other: (bool, bool),
     /// Pantallas de este PC, para la petición, y cuándo se miraron.
     my_screens: (Vec<crate::capture::Monitor>, Option<Instant>),
     /// Las que se han quitado en la petición: no se van a enseñar.
@@ -156,7 +169,7 @@ impl RemoteInput {
 impl DeskApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         crate::instance::set_context(&cc.egui_ctx);
-        no_window_border(cc);
+        crate::platform::no_window_border(cc);
         theme::install_fonts(&cc.egui_ctx);
         let identity = Arc::new(Mutex::new(Identity::load_or_create().expect("no se pudo crear la identidad de este PC")));
         let ctx = cc.egui_ctx.clone();
@@ -167,11 +180,11 @@ impl DeskApp {
         let perms = Permissions { control: true, clipboard: store.settings.clipboard_default, audio: true };
         // Solo en depuración: `REFLEX_DESK_VISTA=ajustes` abre en Ajustes.
         let (shots_tx, shots_rx) = std::sync::mpsc::channel();
-        if std::env::args().any(|a| a == AT_START) {
+        if std::env::args().any(|a| a == crate::platform::AT_START) {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         if store.settings.autostart && !cfg!(debug_assertions) {
-            refresh_autostart();
+            crate::platform::refresh_autostart();
         }
         let view = if cfg!(debug_assertions) && std::env::var("REFLEX_DESK_VISTA").is_ok_and(|v| v == "ajustes") { View::Settings } else { View::Home };
         Self {
@@ -188,6 +201,13 @@ impl DeskApp {
             pending_admin: None,
             quick_settings: false,
             panel_h: PANEL_SIZE.y,
+            panel_off: egui::Vec2::ZERO,
+            panel_grab: None,
+            #[cfg(target_os = "linux")]
+            corners: cc.gl.as_ref().and_then(|gl| crate::linux::surface::Corners::new(gl)),
+            panel_free: Vec::new(),
+            off_by_other: (false, false),
+            drawn_at: None,
             my_screens: (Vec::new(), None),
             hidden_screens: Default::default(),
             request_h: 0.0,
@@ -273,6 +293,18 @@ impl eframe::App for DeskApp {
         [0.0, 0.0, 0.0, 0.0]
     }
 
+    /// Fuera de Windows las teclas también le llegan a esta ventana, y aquí no deben hacer
+    /// nada: ni las que van al otro PC (Tab e Intro pulsaban «Cortar») ni las que vienen de
+    /// él mientras nos ayudan, para que nadie se dé permisos desde fuera.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        use egui::Event as E;
+        let helped = matches!(self.call.state, State::Live { role: Role::Helped, .. });
+        let sending = self.remote_input.keyboard.as_ref().is_some_and(|k| k.is_active());
+        if crate::platform::SYSTEM_ASKS && (helped || sending) {
+            raw.events.retain(|e| !matches!(e, E::Key { .. } | E::Text(_) | E::Ime(_) | E::Copy | E::Cut | E::Paste(_)));
+        }
+    }
+
     /// Lo que tiene que seguir aunque la ventana esté minimizada: eframe no llama a `ui`
     /// en ese caso, y las peticiones de conexión no se atendían hasta abrirla.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -282,9 +314,14 @@ impl eframe::App for DeskApp {
         }
         // Con la ventana minimizada no se llama a `ui`, y los números se quedarían puestos.
         if !self.numbers.is_empty() && ctx.input(|i| i.viewport().minimized == Some(true)) {
-            self.numbers.keys().for_each(|n| hide_overlay(&number_title(*n)));
+            self.numbers.keys().for_each(|n| crate::overlay::hide_overlay(&number_title(*n)));
         }
         self.pump(ctx);
+        // También sin pintar (minimizada o tapada): si no, quedaría apuntado lo último que
+        // se vio. El puntero solo cuenta si la ventana se ha pintado hace poco.
+        let focus = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        let drawn = self.drawn_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        crate::input_inject::note_panel(focus, drawn && self.pointer_on_panel(ctx));
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -302,9 +339,14 @@ impl eframe::App for DeskApp {
         self.set_panel_mode(&ctx, helped_live);
         self.check_restored(&ctx);
 
+        self.drawn_at = Some(Instant::now());
+        // Donde el sistema no deja preguntar qué ventana está delante, lo dice la propia.
+        let focus = ctx.input(|i| i.viewport().focused.unwrap_or(false));
+        crate::input_inject::note_panel(focus, self.pointer_on_panel(&ctx));
+
         if helped_live {
             self.panel_view(ui, &p, &mut acts);
-            if self.store.settings.show_frame {
+            if self.store.settings.show_frame && !crate::platform::SYSTEM_ASKS {
                 self.control_frame(&ctx, &p);
             }
         } else if viewing {
@@ -334,6 +376,10 @@ impl eframe::App for DeskApp {
         if !helped_live && !viewing {
             self.run_update(&ctx);
         }
+        #[cfg(target_os = "linux")]
+        if let Some(c) = self.corners.as_ref().filter(|_| !helped_live && ctx.input(|i| i.viewport().maximized != Some(true) && i.viewport().fullscreen != Some(true))) {
+            c.cut(&ctx, 12.0);
+        }
         self.screen_numbers(&ctx, &p);
         self.apply(acts);
         self.record_finished();
@@ -344,6 +390,11 @@ impl eframe::App for DeskApp {
 // Bucle: servidor, sesión, presencia.
 
 impl DeskApp {
+    /// Si el puntero está sobre la ventana, fuera de lo que puede tocar el otro PC.
+    fn pointer_on_panel(&self, ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.pointer.latest_pos()).is_some_and(|at| !self.panel_free.iter().any(|r| r.contains(at)))
+    }
+
     fn context_parts(&self) -> (String, bool) {
         (self.store.settings.display_name(), self.store.settings.accept == crate::store::AcceptMode::Never)
     }
@@ -372,7 +423,13 @@ impl DeskApp {
             let was_idle = self.call.is_idle();
             self.call.on_signal(&cx, &ev);
             if was_idle && matches!(self.call.state, State::Incoming { .. }) {
-                // Alguien quiere entrar: la ventana se pone delante.
+                // Alguien quiere entrar: la ventana se pone delante. Sin nada elegido, para
+                // que un Intro que ya se estaba pulsando no lo deje entrar.
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
                 self.view = View::Home;
                 self.my_screens.1 = None;
                 self.hidden_screens = debug_hidden_screens();
@@ -383,8 +440,19 @@ impl DeskApp {
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                #[cfg(not(target_os = "linux"))]
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+                #[cfg(target_os = "linux")]
+                if let State::Incoming { remote, .. } = &self.call.state
+                    && !ctx.input(|i| i.viewport().focused.unwrap_or(false))
+                {
+                    crate::platform::call_notice(&format!("{} ({})", remote.name, format_code(&remote.code)));
+                }
             }
+        }
+        #[cfg(target_os = "linux")]
+        if !matches!(self.call.state, State::Incoming { .. }) || ctx.input(|i| i.viewport().focused == Some(true)) {
+            crate::platform::clear_call_notice();
         }
         let was_live = matches!(self.call.state, State::Live { .. });
         let _ = self.call.poll_session();
@@ -480,6 +548,12 @@ impl DeskApp {
         if let (State::Live { role: Role::Helped, since, .. }, true) = (&self.call.state, std::env::var_os("REFLEX_DESK_PAUSA").is_some()) {
             let control = !(5..9).contains(&since.elapsed().as_secs());
             self.call.set_perms(Permissions { control, ..self.call.perms });
+        }
+        // `REFLEX_DESK_RATON`: la persona de este PC usa su ratón entre los segundos 5 y 7.
+        if let (State::Live { role: Role::Helped, since, .. }, Some(io), true) = (&self.call.state, &self.call.io, std::env::var_os("REFLEX_DESK_RATON").is_some()) {
+            if (5..7).contains(&since.elapsed().as_secs()) {
+                io.person_mouse.note();
+            }
         }
         // `REFLEX_DESK_MARCO`: quita el marco entre los segundos 3 y 6 de la sesión.
         if let (State::Live { since, .. }, true) = (&self.call.state, std::env::var_os("REFLEX_DESK_MARCO").is_some()) {
@@ -1073,9 +1147,16 @@ impl DeskApp {
                     ui::Ask { on: &mut perms.audio, icon: Icon::Volume, text: "Puede escuchar el audio de tu PC", note: "", enabled: true },
                 ]);
                 gap(ui, 8.0);
-                *ask_admin &= perms.control;
+                *ask_admin &= perms.control && crate::admin::NEEDED;
+                if crate::platform::SYSTEM_ASKS {
+                    // El segundo aviso, el del escritorio, se explica antes de que salga.
+                    let text = if perms.control { "Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla y activa el interruptor que permite controlarla." } else { "Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla que quieres enseñar." };
+                    ui.add(egui::Label::new(ui::job(&[Run(text, font(14.0, Weight::Regular), p.on_brand_soft)], w)).wrap());
+                }
                 let note = if perms.control { "Al aceptar, Windows te pedirá confirmarlo" } else { "Necesita el ratón y el teclado" };
-                ui::ask_group(ui, p, w, if small { 50.0 } else { 60.0 }, &mut [ui::Ask { on: ask_admin, icon: Icon::Shield, text: "Puede usar ventanas de administrador", note, enabled: perms.control }]);
+                if crate::admin::NEEDED {
+                    ui::ask_group(ui, p, w, if small { 50.0 } else { 60.0 }, &mut [ui::Ask { on: ask_admin, icon: Icon::Shield, text: "Puede usar ventanas de administrador", note, enabled: perms.control }]);
+                }
                 if my_screens.len() > 1 {
                     gap(ui, if small { 12.0 } else { 18.0 });
                     // Hasta tres, colocadas como en Windows; con más, en línea.
@@ -1634,6 +1715,12 @@ impl DeskApp {
             }
         });
         drive_remote_input(&mut self.remote_input, &self.call, &ctx, image_rect, over_bar, ctrl_alt_del);
+        // La persona del otro PC está usando su ratón: el nuestro no hace nada hasta que
+        // lo deje quieto (ver `local_mouse`).
+        let busy = control && self.call.io.as_ref().is_some_and(|io| io.mouse_busy());
+        if busy && !over_bar && ctx.input(|i| i.pointer.hover_pos()).zip(image_rect).is_some_and(|(h, r)| r.contains(h)) {
+            ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+        }
         if toggle_sound {
             if let Some(io) = &self.call.io {
                 io.set_listening(!io.listening());
@@ -1901,8 +1988,33 @@ fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Scre
 // Tu PC en una conexión: panel flotante y marco.
 
 const PANEL_SIZE: egui::Vec2 = egui::Vec2::new(372.0, 436.0);
+/// Alto del panel mientras se espera el permiso del sistema.
+const SHARE_H: f32 = 384.0;
+
+/// Cómo queda un permiso del panel al pulsarlo. Desde el otro PC (`other`) se puede quitar,
+/// pero solo volver a poner lo que quitó él mismo (`off_by_other`).
+fn by_other(was: bool, now: bool, other: bool, off_by_other: &mut bool) -> bool {
+    if now == was || (now && other && !*off_by_other) {
+        return was;
+    }
+    *off_by_other = !now && other;
+    now
+}
 /// Tamaño mínimo de la ventana normal.
 pub const WINDOW_MIN: egui::Vec2 = egui::Vec2::new(480.0, 660.0);
+
+/// Lo que mide la ventana por dentro. En Wayland no se sabe su sitio y egui no da el
+/// rectángulo: vale lo último que se ha pintado.
+fn inner_size(ctx: &egui::Context) -> Option<egui::Vec2> {
+    let rect = ctx.input(|i| i.viewport().inner_rect);
+    rect.or_else(|| cfg!(target_os = "linux").then(|| ctx.viewport_rect())).map(|r| r.size())
+}
+
+/// El tamaño `want`, o lo que quepa en una pantalla de ese tamaño con las barras del
+/// escritorio puestas. En Linux nadie más lo recorta, y la ventana se salía por arriba.
+pub fn fit_window(want: egui::Vec2, monitor: egui::Vec2) -> egui::Vec2 {
+    want.min(monitor * 0.82).max(WINDOW_MIN)
+}
 
 impl DeskApp {
     /// Pasa la ventana a panel flotante (siempre encima, abajo a la derecha) mientras
@@ -1914,12 +2026,21 @@ impl DeskApp {
                 let info = ctx.input(|i| i.viewport().clone());
                 // Si la ventana estaba minimizada o aún con el tamaño de otro panel, lo que
                 // mide no vale para volver.
-                let size = info.inner_rect.map(|r| r.size()).filter(|s| s.x >= WINDOW_MIN.x - 1.0 && s.y >= WINDOW_MIN.y - 1.0).unwrap_or(vec2(1280.0, 860.0));
+                let size = inner_size(ctx).filter(|s| s.x >= WINDOW_MIN.x - 1.0 && s.y >= WINDOW_MIN.y - 1.0).unwrap_or(vec2(1280.0, 860.0));
                 self.restoring = None;
                 self.panel_h = PANEL_SIZE.y;
+                self.off_by_other = (false, false);
                 self.quick_settings = cfg!(debug_assertions) && std::env::var("REFLEX_DESK_VISTA").is_ok_and(|v| v == "rapidos");
-                self.panel = Some(SavedWindow { size, pos: info.outer_rect.map(|r| r.min), maximized: info.maximized.unwrap_or(false) });
                 let monitor = info.monitor_size.unwrap_or(vec2(1920.0, 1080.0));
+                let size = if cfg!(target_os = "linux") { fit_window(size, monitor) } else { size };
+                self.panel = Some(SavedWindow { size, pos: info.outer_rect.map(|r| r.min), maximized: info.maximized.unwrap_or(false) });
+                // En Wayland una ventana no elige su sitio: se maximiza, transparente, y el
+                // panel se pinta en su esquina (ver `floating_panel`).
+                if cfg!(target_os = "linux") {
+                    self.panel_off = egui::Vec2::ZERO;
+                    ctx.send_viewport_cmd(C::Maximized(true));
+                    return;
+                }
                 if info.maximized.unwrap_or(false) {
                     ctx.send_viewport_cmd(C::Maximized(false));
                 }
@@ -1931,6 +2052,8 @@ impl DeskApp {
             }
             (false, true) => {
                 let saved = self.panel.take().unwrap();
+                #[cfg(target_os = "linux")]
+                crate::linux::surface::clicks_only_in(ctx, None);
                 // Primero a su estado normal: maximizada no se le puede cambiar el tamaño.
                 ctx.send_viewport_cmd(C::Minimized(false));
                 ctx.send_viewport_cmd(C::Maximized(false));
@@ -1965,7 +2088,7 @@ impl DeskApp {
             return;
         }
         let info = ctx.input(|i| i.viewport().clone());
-        let Some(now) = info.inner_rect.map(|r| r.size()) else { return };
+        let Some(now) = inner_size(ctx) else { return };
         if info.minimized == Some(true) || info.maximized == Some(true) || (now.x >= WINDOW_MIN.x - 1.0 && now.y >= WINDOW_MIN.y - 1.0) {
             return;
         }
@@ -1979,18 +2102,73 @@ impl DeskApp {
     /// una fila, y al salir vuelve a su alto.
     fn fit_panel(&mut self, ctx: &egui::Context) {
         use egui::ViewportCommand as C;
-        let n = self.call.io.as_ref().filter(|_| self.quick_settings).map(|io| panel_screens(io).len()).unwrap_or(0);
+        let screens = self.call.io.as_ref().filter(|_| self.quick_settings).map(|io| panel_screens(io)).unwrap_or_default();
+        let n = screens.len();
         let rows = if n > 3 { n.div_ceil(if n == 4 { 2 } else { 3 }) } else { 1 };
-        let h = PANEL_SIZE.y + 64.0 * (rows - 1) as f32;
+        // Mientras se espera el permiso del sistema hay poco que enseñar.
+        let waiting = !self.quick_settings && !matches!(crate::platform::share_state(), crate::platform::ShareState::Ready { .. });
+        // Sin el bloque de administrador sobra su hueco (76 y 8 de separación). Los ajustes
+        // rápidos con pantallas para elegir ocupan algo más.
+        let spare = match (crate::admin::NEEDED, n > 1 || screens.iter().any(|(_, _, on)| !on)) {
+            (true, _) => 0.0,
+            (false, true) => 60.0,
+            (false, false) => 84.0,
+        };
+        let h = if waiting { SHARE_H } else { PANEL_SIZE.y - spare + 64.0 * (rows - 1) as f32 };
         if h == self.panel_h {
             return;
         }
-        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else { return };
+        if cfg!(target_os = "linux") {
+            self.panel_h = h; // solo se pinta más alto
+            return;
+        }
+        let outer = ctx.input(|i| i.viewport().outer_rect);
         let up = h - self.panel_h;
         self.panel_h = h;
         ctx.send_viewport_cmd(C::MinInnerSize(vec2(PANEL_SIZE.x, h)));
         ctx.send_viewport_cmd(C::InnerSize(vec2(PANEL_SIZE.x, h)));
-        ctx.send_viewport_cmd(C::OuterPosition(outer.min - vec2(0.0, up)));
+        if let Some(outer) = outer {
+            ctx.send_viewport_cmd(C::OuterPosition(outer.min - vec2(0.0, up)));
+        }
+    }
+
+    /// En Linux, dónde va el panel dentro de la ventana, que ocupa todo el escritorio sin
+    /// verse: abajo a la derecha o donde se haya arrastrado. Lo pinta y deja que los clics
+    /// de fuera lleguen a lo que haya debajo.
+    fn floating_panel(&mut self, ui: &Ui, p: &Palette) -> Option<Rect> {
+        self.panel_free.clear();
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let all = ui.ctx().viewport_rect();
+        let size = vec2(PANEL_SIZE.x, self.panel_h).min(all.size());
+        let corner = all.max - size - vec2(24.0, 24.0).min(all.size() - size);
+        let at = (corner + self.panel_off).clamp(all.min, all.max - size);
+        self.panel_off = at - corner;
+        let rect = Rect::from_min_size(at, size);
+        let shadow = egui::Shadow { offset: [0, 4], blur: 18, spread: 0, color: Color32::from_black_alpha(70) };
+        ui.painter().add(shadow.as_shape(rect, CornerRadius::same(16)));
+        ui.painter().rect_filled(rect, CornerRadius::same(16), p.bg);
+        #[cfg(target_os = "linux")]
+        crate::linux::surface::clicks_only_in(ui.ctx(), Some(rect));
+        Some(rect)
+    }
+
+    /// Arrastrar el panel desde `rect`.
+    fn drag_panel(&mut self, ui: &mut Ui, rect: Rect) {
+        if !cfg!(target_os = "linux") {
+            return ui::drag_area(ui, rect);
+        }
+        self.panel_free.push(rect);
+        let resp = ui.interact(rect, ui.scope_id().with("arrastre"), Sense::drag());
+        if resp.drag_started() {
+            self.panel_grab = resp.interact_pointer_pos().map(|at| at - self.panel_off.to_pos2());
+        }
+        // Por el sitio del puntero y no por lo que se mueve: así no se queda atrás.
+        match (resp.dragged(), resp.interact_pointer_pos(), self.panel_grab) {
+            (true, Some(at), Some(grab)) => self.panel_off = at.to_vec2() - grab,
+            _ => self.panel_grab = None,
+        }
     }
 
     fn panel_view(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
@@ -1998,14 +2176,15 @@ impl DeskApp {
         let State::Live { since, .. } = &self.call.state else { return };
         let since = *since;
         let mut perms = self.call.perms;
-        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
+        let floating = self.floating_panel(ui, p);
+        let mut draw = |ui: &mut Ui| {
             let r = ui.max_rect();
             let x = r.left() + 24.0;
             let w = r.width() - 48.0;
             let head = r.top() + 38.0;
             let button = |x: f32| Rect::from_center_size(pos2(x, head), vec2(40.0, 40.0));
             if self.quick_settings {
-                ui::drag_area(ui, Rect::from_min_max(pos2(x + 40.0, r.top()), pos2(r.right(), r.top() + 62.0)));
+                self.drag_panel(ui, Rect::from_min_max(pos2(x + 40.0, r.top()), pos2(r.right(), r.top() + 62.0)));
                 let back = button(x + 10.0);
                 let resp = ui.interact(back, ui.scope_id().with("volver"), Sense::click()).on_hover_text("Volver a los permisos");
                 ui::paint_icon_button(ui, p, Icon::ArrowLeft, back, &resp, 18.0, p.on_peer, 20.0);
@@ -2015,7 +2194,7 @@ impl DeskApp {
                 ui.painter().text(pos2(x + 36.0, head), Align2::LEFT_CENTER, "Ajustes rápidos", font(20.0, Weight::Semibold), p.on_peer);
                 self.quick_settings_view(ui, p, Rect::from_min_max(pos2(x, r.top() + 76.0), pos2(x + w, r.bottom() - 90.0)));
             } else {
-                ui::drag_area(ui, Rect::from_min_max(r.min, pos2(r.right() - 98.0, r.top() + 62.0)));
+                self.drag_panel(ui, Rect::from_min_max(r.min, pos2(r.right() - 98.0, r.top() + 62.0)));
                 let elapsed = since.elapsed().as_secs();
                 let time = if elapsed < 60 { "Conectado hace un momento".to_string() } else { format!("Conectado desde hace {}", duration_text(elapsed)) };
                 ui.painter().text(pos2(x, head - 8.0), Align2::LEFT_CENTER, "Reflex Desk", font(20.0, Weight::Semibold), p.on_peer);
@@ -2028,33 +2207,90 @@ impl DeskApp {
                 if resp.clicked() {
                     self.quick_settings = true;
                 }
+                self.panel_free.push(small);
                 let resp = ui.interact(small, ui.scope_id().with("encoger"), Sense::click()).on_hover_text("Minimizar");
                 ui::paint_icon_button(ui, p, Icon::Shrink, small, &resp, 18.0, p.on_peer, 20.0);
                 if resp.clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
-                // Permisos: cada uno es un bloque que se pulsa.
                 let y = r.top() + 76.0;
+                let share = crate::platform::share_state();
+                if !matches!(share, crate::platform::ShareState::Ready { .. }) {
+                    self.share_view(ui, p, Rect::from_min_max(pos2(x, y), pos2(x + w, r.bottom() - 90.0)), share);
+                } else {
+                // Permisos: cada uno es un bloque que se pulsa.
                 let half = (w - 8.0) / 2.0;
                 let tile = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
-                let note = if perms.control { "Puede usarlos" } else { "Solo puede mirar" };
-                ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut perms.control, Icon::Cursor, "Ratón y teclado", note);
+                if share == (crate::platform::ShareState::Ready { control: true }) {
+                    let note = if perms.control { "Puede usarlos" } else { "Solo puede mirar" };
+                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut perms.control, Icon::Cursor, "Ratón y teclado", note);
+                } else {
+                    // Se compartió la pantalla sin activar el control en el aviso del sistema.
+                    let mut on = false;
+                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut on, Icon::Cursor, "Ratón y teclado", "Solo mira. Pulsa para permitirlo");
+                    if on {
+                        perms.control = true;
+                        crate::platform::ask_share_again();
+                    }
+                }
+                let sound = tile(x + half + 8.0, y + 84.0, half, 100.0);
+                if perms.clipboard || self.off_by_other.0 {
+                    self.panel_free.push(tile(x, y + 84.0, half, 100.0));
+                }
+                if perms.audio || self.off_by_other.1 {
+                    self.panel_free.push(sound);
+                }
                 let note = if perms.clipboard { "Lo comparte" } else { "No lo comparte" };
                 ui::permission_tile(ui, p, tile(x, y + 84.0, half, 100.0), &mut perms.clipboard, Icon::Clipboard, "Portapapeles", note);
                 let note = if perms.audio { "Lo escucha" } else { "No lo escucha" };
-                ui::permission_tile(ui, p, tile(x + half + 8.0, y + 84.0, half, 100.0), &mut perms.audio, Icon::Volume, "Sonido", note);
-                self.admin_tile(ui, p, tile(x, y + 192.0, w, 76.0), perms.control);
+                ui::permission_tile(ui, p, sound, &mut perms.audio, Icon::Volume, "Sonido", note);
+                if crate::admin::NEEDED {
+                    self.admin_tile(ui, p, tile(x, y + 192.0, w, 76.0), perms.control);
+                }
+                }
             }
             // Cortar.
             let cut = Button::new("Cortar", Variant::Danger).wide(w);
             if cut.show_at(ui, p, pos2(x, r.bottom() - 24.0 - 50.0)).clicked() {
                 acts.push(Act::HangUp);
             }
-        });
+        };
+        match floating {
+            Some(rect) => draw(&mut ui.new_child(UiBuilder::new().max_rect(rect))),
+            None => _ = egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg)).show(ui, draw),
+        }
         if perms != self.call.perms {
-            self.call.set_perms(perms);
+            let was = self.call.perms;
+            let other = crate::platform::SYSTEM_ASKS && crate::input_inject::remote_click_recent();
+            perms.control = by_other(was.control, perms.control, other, &mut false);
+            perms.clipboard = by_other(was.clipboard, perms.clipboard, other, &mut self.off_by_other.0);
+            perms.audio = by_other(was.audio, perms.audio, other, &mut self.off_by_other.1);
+            if perms != was {
+                self.call.set_perms(perms);
+            }
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// Mientras el sistema no da su permiso: qué hay que hacer en su aviso, y volver a
+    /// pedirlo. Aceptarlo sin marcar ninguna pantalla lo deja sin contestar para siempre,
+    /// así que el botón está desde el principio.
+    fn share_view(&mut self, ui: &mut Ui, p: &Palette, area: Rect, state: crate::platform::ShareState) {
+        let refused = state == crate::platform::ShareState::Refused;
+        let again = !refused && crate::platform::share_without_screen();
+        let title = if refused { "No se comparte la pantalla" } else if again { "No marcaste ninguna pantalla" } else { "Confirma en el aviso de tu sistema" };
+        let body = if refused { "Falta el permiso de tu sistema, así que el otro PC no ve nada. Puedes volver a pedirlo o cortar." } else if again { "El aviso ha vuelto a salir. Pulsa en el recuadro de la pantalla para que quede marcada, activa el interruptor y pulsa compartir." } else { "1. Pulsa en la pantalla para marcarla.\n2. Activa el interruptor de control.\n3. Pulsa compartir.\n\nSi ya no ves el aviso, vuelve a pedirlo." };
+        ui.painter().rect_filled(area, CornerRadius::same(20), p.peer_slot);
+        let inner = area.shrink(18.0);
+        let mut c = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+        c.add(egui::Label::new(ui::job(&[Run(title, font(16.0, Weight::Semibold), p.on_peer)], inner.width())).wrap());
+        c.add_space(8.0);
+        c.add(egui::Label::new(ui::job(&[Run(body, font(14.0, Weight::Regular), p.on_peer)], inner.width())).wrap());
+        let again = Button::new("Volver a pedirlo", Variant::Primary).wide(inner.width());
+        if again.show_at(ui, p, pos2(inner.left(), inner.bottom() - 44.0)).clicked() {
+            crate::platform::ask_share_again();
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
     /// Lo que se quiere tocar sin salir de la conexión: las pantallas, el marco y el tema.
@@ -2064,7 +2300,8 @@ impl DeskApp {
         // puede hacerlo un clic suyo; quitarlas, sí.
         if let Some(io) = self.call.io.clone() {
             let list = panel_screens(&io);
-            if list.len() > 1 {
+            // Una sola sale si no está permitida: es la que se eligió en el aviso del sistema.
+            if list.len() > 1 || list.iter().any(|(_, _, on)| !on) {
                 let now = io.monitor();
                 let last = list.iter().filter(|(_, _, on)| *on).count() == 1;
                 let tiles: Vec<_> = list.iter().map(|(n, m, on)| share_tile(*n, m, *on, now.as_ref() == Some(m), last)).collect();
@@ -2095,13 +2332,24 @@ impl DeskApp {
         let s = &mut self.store.settings;
         let before = (s.show_frame, s.theme);
         let row = Rect::from_min_size(area.min + vec2(0.0, 4.0), vec2(area.width(), 44.0));
-        ui.painter().text(pos2(row.left(), row.top() + 12.0), Align2::LEFT_CENTER, "Marco en la pantalla", font(15.0, Weight::Semibold), p.on_peer);
-        ui.painter().text(pos2(row.left(), row.top() + 33.0), Align2::LEFT_CENTER, "El borde azul mientras hay alguien dentro", font(13.0, Weight::Regular), p.sub);
-        let mut c = ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        ui::switch(&mut c, p, &mut s.show_frame, false, true);
-        // El marco avisa de que hay alguien dentro: no lo quita un clic del otro PC.
-        if before.0 && !s.show_frame && crate::input_inject::remote_click_recent() {
-            s.show_frame = true;
+        if crate::platform::SYSTEM_ASKS {
+            // Las pantallas se eligen en el aviso del sistema, y aquí no hay marco.
+            ui.painter().text(pos2(row.left(), row.top() + 12.0), Align2::LEFT_CENTER, "Pantallas", font(15.0, Weight::Semibold), p.on_peer);
+            ui.painter().text(pos2(row.left(), row.top() + 33.0), Align2::LEFT_CENTER, "Se eligen en el aviso del sistema", font(13.0, Weight::Regular), p.sub);
+            let b = Button::new("Cambiar", Variant::Quiet).enabled(!crate::input_inject::remote_click_recent());
+            if b.show_at(ui, p, pos2(row.right() - 96.0, row.top() + 1.0)).clicked() {
+                crate::platform::ask_share_again();
+                self.quick_settings = false;
+            }
+        } else {
+            ui.painter().text(pos2(row.left(), row.top() + 12.0), Align2::LEFT_CENTER, "Marco en la pantalla", font(15.0, Weight::Semibold), p.on_peer);
+            ui.painter().text(pos2(row.left(), row.top() + 33.0), Align2::LEFT_CENTER, "El borde azul mientras hay alguien dentro", font(13.0, Weight::Regular), p.sub);
+            let mut c = ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            ui::switch(&mut c, p, &mut s.show_frame, false, true);
+            // El marco avisa de que hay alguien dentro: no lo quita un clic del otro PC.
+            if before.0 && !s.show_frame && crate::input_inject::remote_click_recent() {
+                s.show_frame = true;
+            }
         }
         let y = row.bottom() + 28.0;
         ui.painter().text(pos2(area.left(), y), Align2::LEFT_CENTER, "Tema", font(15.0, Weight::Semibold), p.on_peer);
@@ -2181,7 +2429,7 @@ impl DeskApp {
                 ctx.request_repaint_of(id);
             }
             // Vuelve si se escondió al minimizar: escondida, egui no la pinta.
-            if show_overlay(&number_title(s.n)) {
+            if crate::overlay::show_overlay(&number_title(s.n)) {
                 ctx.request_repaint_of(id);
             }
             let builder = egui::ViewportBuilder::default()
@@ -2200,7 +2448,7 @@ impl DeskApp {
                 // En píxeles físicos, con la escala de su propia pantalla.
                 let size = NUMBER_SIZE * ui.ctx().pixels_per_point();
                 let bottom = s.monitor.top + s.monitor.height as i32 - (40.0 * ui.ctx().pixels_per_point()) as i32;
-                place_overlay(&number_title(s.n), s.monitor.left, bottom - size.y as i32, size.x as i32, size.y as i32);
+                crate::overlay::place_overlay(&number_title(s.n), s.monitor.left, bottom - size.y as i32, size.x as i32, size.y as i32);
                 egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
                     let r = ui.ctx().content_rect();
                     let k = r.height() / NUMBER_SIZE.y;
@@ -2233,7 +2481,7 @@ impl DeskApp {
             None => (pos2(0.0, 0.0), ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1920.0, 1080.0))),
         };
         let builder = egui::ViewportBuilder::default()
-            .with_title(FRAME_TITLE)
+            .with_title(crate::overlay::FRAME_TITLE)
             .with_decorations(false)
             .with_transparent(true)
             .with_mouse_passthrough(true)
@@ -2257,7 +2505,7 @@ impl DeskApp {
         ctx.show_viewport_deferred(egui::ViewportId::from_hash_of("reflex-desk-marco"), builder, move |ui, _| {
             // La pantalla se mira aquí y no al crear la ventana: puede haber cambiado.
             if let Some(m) = io.as_ref().and_then(|io| io.monitor()).or_else(|| sent.clone()) {
-                place_frame(&m);
+                crate::overlay::place_frame(&m);
             }
             egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
                 let r = ui.ctx().content_rect();
@@ -2270,22 +2518,6 @@ impl DeskApp {
                 painter.text(t.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, &tab, f, ink);
             });
         });
-    }
-}
-
-/// Windows 11 pinta un borde de 1 px en las ventanas sin marco, que en pantalla completa
-/// se ve como una raya clara arriba. Se quita (DWMWA_COLOR_NONE).
-fn no_window_border(cc: &eframe::CreationContext<'_>) {
-    #[cfg(windows)]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR};
-        let Ok(handle) = cc.window_handle() else { return };
-        let RawWindowHandle::Win32(w) = handle.as_raw() else { return };
-        let none: u32 = 0xFFFF_FFFE;
-        unsafe { DwmSetWindowAttribute(w.hwnd.get() as _, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4) };
-        // Las teclas que lleguen a la ventana también van al otro PC (ver input_capture).
-        crate::input_capture::attach_window(w.hwnd.get());
     }
 }
 
@@ -2314,105 +2546,6 @@ const NUMBER_SIZE: egui::Vec2 = egui::Vec2::new(280.0, 273.0);
 
 fn number_title(n: usize) -> String {
     format!("Reflex Desk: pantalla {n}")
-}
-
-/// Título del marco que rodea la pantalla que se envía (así se encuentra su ventana).
-pub const FRAME_TITLE: &str = "Reflex Desk: marco";
-
-/// La ventana del marco, si existe.
-pub fn frame_window() -> windows_sys::Win32::Foundation::HWND {
-    overlay_window(FRAME_TITLE)
-}
-
-/// La ventana de este proceso con ese título, si existe.
-fn overlay_window(title: &str) -> windows_sys::Win32::Foundation::HWND {
-    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), wide.as_ptr()) }
-}
-
-/// Pone el marco alrededor de `m`, en píxeles físicos, encima de todo y sin activarlo.
-/// Se puede llamar desde cualquier hilo. Solo toca lo que no esté ya como debe, porque
-/// repetirlo hace parpadear el puntero en algunos programas que capturan la pantalla.
-pub fn place_frame(m: &crate::capture::Monitor) {
-    place_overlay(FRAME_TITLE, m.left, m.top, m.width as i32, m.height as i32);
-}
-
-/// Windows 11 rodea estas ventanas, que son transparentes, con una raya fina y una
-/// sombra. Se quitan una vez por ventana.
-fn no_overlay_border(hwnd: windows_sys::Win32::Foundation::HWND) {
-    use windows_sys::Win32::Graphics::Dwm::{DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW};
-    let mark: Vec<u16> = "ReflexDeskSinBorde\0".encode_utf16().collect();
-    let (none, square, no_shadow) = (0xFFFF_FFFEu32, DWMWCP_DONOTROUND, DWMNCRP_DISABLED);
-    unsafe {
-        // La marca va en la propia ventana: se va con ella.
-        if !GetPropW(hwnd, mark.as_ptr()).is_null() {
-            return;
-        }
-        SetPropW(hwnd, mark.as_ptr(), 1 as _);
-        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4);
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &square as *const i32 as _, 4);
-        DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY as u32, &no_shadow as *const i32 as _, 4);
-    }
-}
-
-/// Esconde una de las ventanas que van encima de la pantalla; `show_overlay` la devuelve.
-fn hide_overlay(title: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_HIDE};
-    let hwnd = overlay_window(title);
-    if !hwnd.is_null() {
-        unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
-    }
-}
-
-/// Devuelve sin activarla la que `hide_overlay` escondió. Dice si estaba escondida.
-fn show_overlay(title: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, ShowWindowAsync, SW_SHOWNOACTIVATE};
-    let hwnd = overlay_window(title);
-    let hidden = !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) } == 0;
-    if hidden {
-        unsafe { ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE) };
-    }
-    hidden
-}
-
-fn place_overlay(title: &str, x: i32, y: i32, w: i32, h: i32) {
-    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
-        SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_SHOWWINDOW, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
-    };
-    let hwnd = overlay_window(title);
-    if hwnd.is_null() {
-        return;
-    }
-    no_overlay_border(hwnd);
-    // winit reserva una fila de píxeles arriba que Windows pinta de gris: la ventana sube
-    // uno y esa fila se recorta.
-    let (y, h) = (y - 1, h + 1);
-    unsafe {
-        // Los clics tienen que atravesarlo siempre: tapa la pantalla entera.
-        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let through = (WS_EX_TRANSPARENT | WS_EX_LAYERED) as isize;
-        if ex & through != through {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | through);
-        }
-        // Fuera de las capturas (Windows 10 2004 o posterior): se ve en este PC, pero no
-        // sale en la imagen que recibe el otro.
-        let mut affinity = 0u32;
-        let capturable = cfg!(debug_assertions) && std::env::var_os("REFLEX_DESK_CAPTURABLE").is_some();
-        if capturable {
-        } else if GetWindowDisplayAffinity(hwnd, &mut affinity) == 0 || affinity != WDA_EXCLUDEFROMCAPTURE {
-            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-        }
-        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        GetWindowRect(hwnd, &mut r);
-        if (r.left, r.top, r.right - r.left, r.bottom - r.top) != (x, y, w, h) || IsWindowVisible(hwnd) == 0 {
-            SetWindowRgn(hwnd, CreateRectRgn(0, 1, w, h), 1);
-            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2466,7 +2599,7 @@ impl DeskApp {
             row(ui, panel_w, |ui| {
                 text(ui, "Nombre", 14.0, Weight::Medium, p.on_peer);
                 gap(ui, 6.0);
-                let mut name = if s.pc_name.is_empty() { crate::store::windows_pc_name() } else { s.pc_name.clone() };
+                let mut name = if s.pc_name.is_empty() { crate::platform::pc_name() } else { s.pc_name.clone() };
                 let resp = ui::field(ui, p, &mut name, vec2(420.0f32.min(panel_w - 56.0), 44.0), font(15.0, Weight::Medium), "", true, false, 12.0);
                 if resp.changed() {
                     s.pc_name = name.chars().take(40).collect();
@@ -2491,14 +2624,17 @@ impl DeskApp {
         section(ui, p, "General", "", two_cols, panel_w, false, |ui| {
             setting_row(ui, p, panel_w, "Iniciar con el PC", "Se abre minimizado al encender el PC, y así tu código funciona desde el principio.", |ui| {
                 if ui::switch(ui, p, &mut s.autostart, false, true).changed() {
-                    set_autostart(AUTOSTART_NAME, s.autostart);
+                    crate::platform::set_autostart(crate::platform::AUTOSTART_NAME, s.autostart);
                     changed = true;
                 }
             });
             setting_row(ui, p, panel_w, "Tema", "", |ui| changed |= theme_picker(ui, p, &mut s.theme, if panel_w > 520.0 { "El del sistema" } else { "Sistema" }, None));
-            setting_row(ui, p, panel_w, "Mostrar el marco en la pantalla", "El borde de color y el aviso de arriba mientras alguien está en tu PC.", |ui| {
-                changed |= ui::switch(ui, p, &mut s.show_frame, false, true).changed();
-            });
+            // En Linux el aviso de que se comparte la pantalla lo pone el escritorio.
+            if !crate::platform::SYSTEM_ASKS {
+                setting_row(ui, p, panel_w, "Mostrar el marco en la pantalla", "El borde de color y el aviso de arriba mientras alguien está en tu PC.", |ui| {
+                    changed |= ui::switch(ui, p, &mut s.show_frame, false, true).changed();
+                });
+            }
         });
 
         section(ui, p, "Cuando alguien quiera entrar", "Nunca entra nadie sin que lo aceptes en ese momento.", two_cols, panel_w, true, |ui| {
@@ -2825,9 +2961,7 @@ pub fn outcome_text(o: &Outcome) -> String {
 }
 
 fn diagnostics(version: &str) -> String {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let os = std::process::Command::new("cmd").args(["/C", "ver"]).creation_flags(CREATE_NO_WINDOW).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let os = crate::platform::os_version();
     let monitors = crate::capture::monitors().iter().map(|m| format!("{}x{}", m.width, m.height)).collect::<Vec<_>>().join(", ");
     format!("Reflex Desk {version}\n{os}\nServidor: {}\nPantallas: {monitors}\n", crate::config::server_url())
 }
@@ -2846,71 +2980,9 @@ fn theme_picker(ui: &mut Ui, p: &Palette, theme: &mut crate::store::Theme, syste
     }
 }
 
-/// Nombre del valor en Run. Las copias de pruebas no tocan el de la app de verdad.
-const AUTOSTART_NAME: &str = if cfg!(debug_assertions) { "Reflex Desk (pruebas)" } else { "Reflex Desk" };
-/// Con este argumento se abre minimizado: es como lo lanza Windows al encender.
-pub const AT_START: &str = "--inicio";
-
-/// «Iniciar con el PC»: un valor en Run del usuario.
-fn set_autostart(name: &str, on: bool) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    // Aquí apunta el Administrador de tareas lo que se ha desactivado a mano: si queda,
-    // Windows no lo abre aunque esté en Run.
-    const APPROVED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-    let reg = |args: &[&str]| std::process::Command::new("reg").args(args).creation_flags(CREATE_NO_WINDOW).output().map(|o| o.status.success());
-    let _ = reg(&["delete", APPROVED, "/v", name, "/f"]);
-    let done = if on {
-        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-        reg(&["add", KEY, "/v", name, "/t", "REG_SZ", "/d", &format!("\"{exe}\" {AT_START}"), "/f"])
-    } else {
-        reg(&["delete", KEY, "/v", name, "/f"])
-    };
-    match done {
-        Ok(true) => crate::logs::log(format!("Iniciar con el PC: {}", if on { "activado" } else { "desactivado" })),
-        Ok(false) => crate::logs::log("Iniciar con el PC: Windows no ha dejado cambiarlo"),
-        Err(e) => crate::logs::log(format!("Iniciar con el PC: {e}")),
-    }
-}
-
-/// Si está activado, apunta el sitio donde está ahora el exe, por si se ha movido, y el
-/// arranque minimizado. No cambia lo que se haya desactivado en el Administrador de tareas.
-fn refresh_autostart() {
-    use std::os::windows::process::CommandExt;
-    let Ok(exe) = std::env::current_exe() else { return };
-    let value = format!("\"{}\" {AT_START}", exe.display());
-    std::thread::spawn(move || {
-        let _ = std::process::Command::new("reg")
-            .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", AUTOSTART_NAME, "/t", "REG_SZ", "/d", &value, "/f"])
-            .creation_flags(0x0800_0000)
-            .output();
-    });
-}
-
 /// Menú de los tres puntos de las conexiones rápidas.
 const MENU_W: f32 = 232.0;
 const MENU_H: f32 = 8.0 + 44.0 * 3.0 + 8.0;
-
-#[cfg(test)]
-mod autostart_tests {
-    /// Pone y quita de verdad un valor de pruebas en Run.
-    #[test]
-    fn iniciar_con_el_pc_se_apunta_y_se_quita() {
-        let name = format!("Reflex Desk (test {})", std::process::id());
-        let read = || {
-            let o = std::process::Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", &name]).output().unwrap();
-            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
-        };
-        super::set_autostart(&name, true);
-        let on = read();
-        super::set_autostart(&name, false);
-        let exe = std::env::current_exe().unwrap();
-        let exe = exe.file_name().unwrap().to_string_lossy();
-        assert!(on.is_some_and(|v| v.contains(&format!("{exe}\" --inicio"))));
-        assert!(read().is_none());
-    }
-}
 
 #[cfg(test)]
 mod share_tests {
@@ -2918,6 +2990,17 @@ mod share_tests {
 
     fn mon(left: i32, top: i32, width: u32, height: u32) -> crate::capture::Monitor {
         crate::capture::Monitor { name: format!("{left},{top}"), left, top, width, height, primary: left == 0 && top == 0 }
+    }
+
+    #[test]
+    fn el_otro_pc_solo_vuelve_a_poner_lo_que_quito_el() {
+        let mut off = false;
+        assert!(!by_other(true, false, false, &mut off)); // lo quita quien está delante
+        assert!(!by_other(false, true, true, &mut off)); // el otro no puede ponerlo
+        assert!(by_other(false, true, false, &mut off));
+        assert!(!by_other(true, false, true, &mut off)); // lo quita el otro
+        assert!(by_other(false, true, true, &mut off)); // y lo vuelve a poner
+        assert!(!off);
     }
 
     #[test]

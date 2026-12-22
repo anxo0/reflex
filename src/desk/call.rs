@@ -409,7 +409,7 @@ impl Call {
                     Role::Helped => {
                         let mons = crate::capture::monitors();
                         let list: Vec<String> = mons.iter().map(|m| format!("{} {}x{} en {},{}", m.name, m.width, m.height, m.left, m.top)).collect();
-                        crate::logs::log(format!("Pantallas: {} ({} con DXGI): {}", mons.len(), crate::capture::dxgi_monitors().len(), list.join("; ")));
+                        crate::logs::log(format!("Pantallas: {}{}: {}", mons.len(), crate::capture::backends_note(), list.join("; ")));
                         let mine: Vec<_> = shared.allowed_monitors().into_iter().map(|(_, m)| m).collect();
                         if mine.len() < mons.len() {
                             crate::logs::log(format!("Pantallas: se comparten {} de {}", mine.len(), mons.len()));
@@ -617,5 +617,150 @@ mod tests {
         wait(&mut a, &mut b, "fin de la sesión", &|_, b| b.is_idle());
         assert!(matches!(b.outcome, Some(Outcome::Ended { by_me: false, .. })), "{:?}", b.outcome);
         assert_eq!(b.finished.len(), 1);
+    }
+
+    /// Un PC de mentira, sin ventana, para probar la app de verdad en otro PC. Sigue el
+    /// guion del archivo `REFLEX_DESK_GUION`, una orden por línea:
+    /// - `llama 123456789`: pide entrar y espera a tener el control (hasta 3 min).
+    /// - `recibe`: espera una llamada y la acepta. No aplica el ratón ni el teclado que
+    ///   le llegan: los apunta.
+    /// - `mudo`: deja de tratar lo que llega (ni suena ni se copia aquí); `pico` dice cuánto
+    ///   sonido ha llegado y `tono 3` manda 3 segundos de un pitido.
+    /// - `espera 1.5`, `mueve 0.5 0.5`, `clic`, `pulsa`, `suelta`, `rueda -120`, `tecla 27` (en hexadecimal;
+    ///   `e53` si es extendida; varias juntas con `+`), `copia texto`, `foto x.png`.
+    #[test]
+    #[ignore]
+    fn pc_de_mentira() {
+        use crate::input::{InputEvent, MouseButton};
+        let script = std::fs::read_to_string(std::env::var("REFLEX_DESK_GUION").unwrap()).unwrap();
+        let calls = script.contains("llama");
+        let code = if calls { "900000003" } else { "900000004" };
+        let id = Arc::new(Mutex::new(Identity::from_seed(code, [code.as_bytes()[8]; 32])));
+        let signal = SignalClient::start(id.clone(), || {});
+        let mut c = Call::new(Arc::new(|| {}));
+        let trust = |_: &str, _: &str| Trust::Unknown;
+        let mut seen_perms = None;
+        let meter = std::cell::RefCell::new(crate::sound::Meter::new());
+        let mut step = |c: &mut Call, ready: &mut bool| {
+            let id = id.lock().unwrap();
+            let cx = Context { identity: &id, signal: &signal, my_name: "PC de mentira", refuse_all: false, trust: &trust };
+            while let Ok(e) = signal.events.try_recv() {
+                *ready |= matches!(e, Event::Ready { .. });
+                c.on_signal(&cx, &e);
+            }
+            for (ch, d) in c.poll_session() {
+                if ch == Channel::Pos && meter.borrow_mut().hear(&d) {
+                    continue;
+                }
+                match InputEvent::decode(&d) {
+                    Some(e) => println!("LLEGA {e:?}"),
+                    None => println!("LLEGA {}", String::from_utf8_lossy(&d)),
+                }
+            }
+            c.tick(&cx);
+            let perms = c.io.as_ref().and_then(|io| io.remote_perms());
+            if perms != seen_perms {
+                println!("PERMISOS {perms:?}");
+                seen_perms = perms;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        };
+        let mut ready = false;
+        while !ready {
+            step(&mut c, &mut ready);
+        }
+        let mut seq = 0;
+        for line in script.lines() {
+            let (cmd, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+            println!("> {line}");
+            let mut pause = 0.05;
+            let send = |c: &Call, e: InputEvent| c.send(e.channel(), e.encode());
+            match cmd {
+                "llama" | "recibe" => {
+                    let end = Instant::now() + Duration::from_secs(180);
+                    if calls {
+                        let id = id.lock().unwrap();
+                        c.call(&Context { identity: &id, signal: &signal, my_name: "PC de mentira", refuse_all: false, trust: &trust }, rest);
+                    }
+                    let mut hooked = true;
+                    loop {
+                        assert!(Instant::now() < end, "sin conexión: {:?}", c.outcome);
+                        step(&mut c, &mut ready);
+                        let all = Permissions { control: true, clipboard: true, audio: true };
+                        if matches!(c.state, State::Incoming { .. }) {
+                            let id = id.lock().unwrap();
+                            c.accept(&Context { identity: &id, signal: &signal, my_name: "PC de mentira", refuse_all: false, trust: &trust }, all, None);
+                        }
+                        let live = matches!(c.state, State::Live { .. });
+                        if live && !calls {
+                            if let State::Live { session, .. } = &mut c.state {
+                                if std::mem::take(&mut hooked) {
+                                    session.set_hook(None);
+                                }
+                            }
+                            for _ in 0..100 {
+                                step(&mut c, &mut ready);
+                            }
+                            c.send(Channel::Ctl, crate::session_io::encode_perms(all));
+                            break;
+                        }
+                        if live && c.io.as_ref().and_then(|io| io.remote_perms()).is_some_and(|p| p.control) {
+                            break;
+                        }
+                    }
+                }
+                "mudo" => {
+                    if let State::Live { session, .. } = &c.state {
+                        session.set_hook(None);
+                    }
+                }
+                "pico" => {
+                    let mut m = meter.borrow_mut();
+                    println!("SONIDO {} bloques, pico {:.3}", m.blocks, m.peak);
+                    (m.blocks, m.peak) = (0, 0.0);
+                }
+                "tono" => {
+                    let start = Instant::now();
+                    for i in 0..(rest.parse::<f32>().unwrap() * 50.0) as u32 {
+                        while start.elapsed() < Duration::from_millis(20) * i {
+                            step(&mut c, &mut ready);
+                        }
+                        let block = meter.borrow_mut().tone();
+                        c.send(Channel::Pos, block);
+                    }
+                }
+                "espera" => pause = rest.parse().unwrap(),
+                "mueve" => {
+                    let (x, y) = rest.split_once(' ').unwrap();
+                    seq += 1;
+                    send(&c, InputEvent::Move { x: x.parse().unwrap(), y: y.parse().unwrap(), seq });
+                }
+                "clic" => [true, false].into_iter().for_each(|down| send(&c, InputEvent::Button { button: MouseButton::Left, down })),
+                b @ ("pulsa" | "suelta") => send(&c, InputEvent::Button { button: MouseButton::Left, down: b == "pulsa" }),
+                "rueda" => send(&c, InputEvent::Wheel { dx: 0, dy: rest.parse().unwrap() }),
+                "tecla" => {
+                    let keys: Vec<(u16, bool)> = rest.split('+').map(|k| (u16::from_str_radix(k.trim_start_matches('e'), 16).unwrap(), k.starts_with('e'))).collect();
+                    keys.iter().for_each(|&(sc, extended)| send(&c, InputEvent::Key { sc, extended, down: true }));
+                    keys.iter().rev().for_each(|&(sc, extended)| send(&c, InputEvent::Key { sc, extended, down: false }));
+                }
+                "copia" => crate::clipboard::encode(7, rest).into_iter().for_each(|m| c.send(Channel::Ctl, m)),
+                "foto" => {
+                    let State::Live { media: Media::Viewing(v), .. } = &c.state else { panic!("sin imagen") };
+                    let shown = v.shown.lock().unwrap();
+                    let f = shown.frame.as_ref().expect("no ha llegado ninguna imagen");
+                    image::save_buffer(rest, &f.pixels, f.width as u32, f.height as u32, image::ColorType::Rgba8).unwrap();
+                    println!("FOTO {} de {}x{}", shown.seq, f.width, f.height);
+                }
+                "" => {}
+                other => panic!("no conozco «{other}»"),
+            }
+            let end = Instant::now() + Duration::from_secs_f32(pause);
+            while Instant::now() < end {
+                step(&mut c, &mut ready);
+            }
+        }
+        let id = id.lock().unwrap();
+        c.hang_up(&Context { identity: &id, signal: &signal, my_name: "PC de mentira", refuse_all: false, trust: &trust });
+        std::thread::sleep(Duration::from_millis(500));
     }
 }

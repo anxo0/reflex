@@ -122,6 +122,10 @@ pub enum InputNotice {
     /// El panel de Reflex Desk del otro PC: sin permisos de administrador no se toca.
     #[serde(rename = "panel")]
     ProtectedPanel,
+    /// Lo mismo donde no hay permisos de administrador que dar (Linux). Las versiones que
+    /// no lo conocen no dicen nada, que es mejor que pedir un permiso que no existe.
+    #[serde(rename = "panel_local")]
+    LocalPanel,
 }
 
 impl InputNotice {
@@ -131,6 +135,7 @@ impl InputNotice {
             InputNotice::ElevatedWindow => "Esa ventana es de administrador. Solo la puede usar la persona del otro PC.",
             InputNotice::CtrlAltDelUnavailable => "Ese atajo solo lo puede pulsar la persona del otro PC.",
             InputNotice::ProtectedPanel => "Para tocar el panel de Reflex Desk, la otra persona tiene que darte permisos de administrador. Sin ellos, solo puedes minimizarlo.",
+            InputNotice::LocalPanel => "Eso solo lo puede cambiar la persona del otro PC.",
         }
     }
 
@@ -228,7 +233,7 @@ mod tests {
 
     #[test]
     fn avisos_ida_y_vuelta() {
-        for n in [InputNotice::ElevatedWindow, InputNotice::CtrlAltDelUnavailable] {
+        for n in [InputNotice::ElevatedWindow, InputNotice::CtrlAltDelUnavailable, InputNotice::ProtectedPanel, InputNotice::LocalPanel] {
             assert_eq!(InputNotice::decode(&n.encode()), Some(n));
             assert!(!n.message().is_empty());
         }

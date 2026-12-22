@@ -272,6 +272,22 @@ pub fn install_fonts(ctx: &egui::Context) {
     let dir = std::env::var("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")).unwrap_or_default();
     let mut fonts = FontDefinitions::default();
     let mut load = |key: &str, files: &[&str]| -> Option<String> {
+        // Ubuntu trae un solo archivo con todos los grosores: se le dice cuál.
+        #[cfg(target_os = "linux")]
+        {
+            let (name, weight) = match key {
+                "segoe" => ("Ubuntu[wdth,wght].ttf", 400.0),
+                "segoe-sb" => ("Ubuntu[wdth,wght].ttf", 600.0),
+                "segoe-b" => ("Ubuntu[wdth,wght].ttf", 700.0),
+                _ => ("UbuntuMono[wght].ttf", 400.0),
+            };
+            if let Ok(bytes) = std::fs::read(std::path::Path::new("/usr/share/fonts/truetype/ubuntu").join(name)) {
+                let mut data = FontData::from_owned(bytes);
+                data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+                fonts.font_data.insert(key.into(), data.into());
+                return Some(key.to_string());
+            }
+        }
         for f in files {
             if let Ok(bytes) = std::fs::read(dir.join(f)) {
                 fonts.font_data.insert(key.into(), FontData::from_owned(bytes).into());

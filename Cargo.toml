@@ -16,7 +16,7 @@ categories = ["multimedia::video", "gui"]
 name = "ReflexMirror"
 path = "src/main.rs"
 
-# Reflex Desk: escritorio remoto entre PCs con Windows (en el resto de sistemas no hace nada).
+# Reflex Desk: escritorio remoto entre PCs con Windows y Linux (en macOS aún no hace nada).
 [[bin]]
 name = "ReflexDesk"
 path = "src/desk/main.rs"
@@ -59,7 +59,7 @@ windows-sys = { version = "0.61", features = [
   # Reflex Desk: portapapeles compartido.
   "Win32_System_DataExchange", "Win32_System_Memory",
   # Reflex Desk: ratón y teclado (gancho de teclado y SendInput).
-  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi",
 ] }
 # Receptor de «Enviar pantalla» (Miracast) y su vídeo por Direct3D.
 windows = { version = "0.62", features = [
@@ -74,12 +74,29 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
 ] }
 windows-future = "0.3"
-# Reflex Desk: sonido del PC controlado en Opus (libopus traducido a Rust, sin compilador de C).
-unsafe-libopus = "0.2"
 str0m = { version = "0.26", default-features = false, features = ["wincrypto"] }
+
+# Reflex Desk, en los sistemas donde funciona.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+# Sonido del PC controlado en Opus (libopus traducido a Rust, sin compilador de C).
+unsafe-libopus = "0.2"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 base64 = "0.22"
 if-addrs = "0.15"
+
+# Reflex Desk en Linux: permisos del escritorio (portales) por D-Bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+zbus = "5"
+# GStreamer se carga al usarlo (ver src/desk/linux/gst.rs).
+libloading = "0.8"
+libc = "0.2"
+# Teclado de la sesión, sobre la ventana de la app.
+raw-window-handle = "0.6"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+arboard = { version = "3", default-features = false }
 
 [profile.release]
 opt-level = 3

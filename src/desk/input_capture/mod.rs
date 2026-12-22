@@ -1,0 +1,255 @@
+//! Captura de ratón y teclado en el PC que ayuda.
+//!
+//! Ratón: lo da egui. `PointerTranslator` convierte los eventos de puntero del
+//! fotograma (posición sobre el rectángulo de la imagen, botones, rueda) a `InputEvent`.
+//! Teclado: `KeyboardCapture`, en el archivo de cada sistema.
+
+use std::collections::HashSet;
+
+use eframe::egui;
+
+use crate::input::{InputEvent, MouseButton};
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use self::win::{KeyboardCapture, attach_window};
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use self::linux::{KeyboardCapture, attach_window, window};
+
+/// Unidades de Windows por línea de rueda (`WHEEL_DELTA`).
+const WHEEL_DELTA: f32 = 120.0;
+/// Puntos de egui que equivalen a un paso de rueda, para los paneles táctiles.
+const POINTS_PER_NOTCH: f32 = 40.0;
+/// Pasos de rueda por página.
+const NOTCHES_PER_PAGE: f32 = 3.0;
+
+/// Convierte el puntero de egui en `InputEvent` para el monitor que se ve en la imagen.
+/// Guarda los botones pulsados (para soltarlos aunque se suelten fuera de la imagen),
+/// el número de secuencia de los movimientos y los restos de rueda.
+#[derive(Default)]
+pub struct PointerTranslator {
+    seq: u32,
+    last: Option<(f32, f32)>,
+    pressed: HashSet<MouseButton>,
+    wheel_rest: (f32, f32),
+}
+
+impl PointerTranslator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Lee los eventos de puntero del fotograma. `image` es el rectángulo (en puntos de
+    /// egui) donde se pinta la imagen del monitor remoto.
+    pub fn translate(&mut self, input: &egui::InputState, image: egui::Rect) -> Vec<InputEvent> {
+        self.translate_events(&input.events, input.pointer.hover_pos(), image)
+    }
+
+    /// Igual que `translate`, a partir de la lista de eventos y la posición del puntero.
+    pub fn translate_events(&mut self, events: &[egui::Event], hover: Option<egui::Pos2>, image: egui::Rect) -> Vec<InputEvent> {
+        let mut out = Vec::new();
+        if image.width() <= 0.0 || image.height() <= 0.0 {
+            return out;
+        }
+        for ev in events {
+            match ev {
+                egui::Event::PointerMoved(pos) => {
+                    // Fuera de la imagen solo seguimos el puntero si se está arrastrando.
+                    if image.contains(*pos) || !self.pressed.is_empty() {
+                        self.push_move(normalize(*pos, image), &mut out);
+                    }
+                }
+                egui::Event::PointerButton { pos, button, pressed, .. } => {
+                    let b = map_button(*button);
+                    if *pressed {
+                        if image.contains(*pos) && self.pressed.insert(b) {
+                            self.push_move(normalize(*pos, image), &mut out);
+                            out.push(InputEvent::Button { button: b, down: true });
+                        }
+                    } else if self.pressed.remove(&b) {
+                        self.push_move(normalize(*pos, image), &mut out);
+                        out.push(InputEvent::Button { button: b, down: false });
+                    }
+                }
+                egui::Event::MouseWheel { unit, delta, .. } => {
+                    if !hover.is_some_and(|p| image.contains(p)) {
+                        continue;
+                    }
+                    let k = match unit {
+                        egui::MouseWheelUnit::Line => WHEEL_DELTA,
+                        egui::MouseWheelUnit::Point => WHEEL_DELTA / POINTS_PER_NOTCH,
+                        egui::MouseWheelUnit::Page => WHEEL_DELTA * NOTCHES_PER_PAGE,
+                    };
+                    // egui: y positiva = contenido hacia abajo = rueda hacia delante (positiva
+                    // en Windows). x positiva = contenido a la derecha = rueda inclinada a la
+                    // izquierda (negativa en Windows).
+                    self.wheel_rest.0 += -delta.x * k;
+                    self.wheel_rest.1 += delta.y * k;
+                    let dx = self.wheel_rest.0.trunc();
+                    let dy = self.wheel_rest.1.trunc();
+                    self.wheel_rest.0 -= dx;
+                    self.wheel_rest.1 -= dy;
+                    if dx != 0.0 || dy != 0.0 {
+                        out.push(InputEvent::Wheel { dx: dx as i32, dy: dy as i32 });
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Botones que siguen pulsados en el otro PC, para soltarlos (al perder el foco,
+    /// al salir de la sesión o al quitar el control).
+    pub fn release(&mut self) -> Vec<InputEvent> {
+        self.wheel_rest = (0.0, 0.0);
+        let mut v: Vec<MouseButton> = self.pressed.drain().collect();
+        v.sort_by_key(|b| *b as u8);
+        v.into_iter().map(|button| InputEvent::Button { button, down: false }).collect()
+    }
+
+    /// Hay algún botón pulsado (un arrastre en curso).
+    pub fn dragging(&self) -> bool {
+        !self.pressed.is_empty()
+    }
+
+    fn push_move(&mut self, p: (f32, f32), out: &mut Vec<InputEvent>) {
+        if self.last == Some(p) {
+            return;
+        }
+        self.last = Some(p);
+        self.seq = self.seq.wrapping_add(1);
+        out.push(InputEvent::Move { x: p.0, y: p.1, seq: self.seq });
+    }
+}
+
+/// Posición dentro de la imagen, de 0 a 1 y recortada a los bordes.
+pub fn normalize(pos: egui::Pos2, image: egui::Rect) -> (f32, f32) {
+    let x = ((pos.x - image.min.x) / image.width()).clamp(0.0, 1.0);
+    let y = ((pos.y - image.min.y) / image.height()).clamp(0.0, 1.0);
+    (x, y)
+}
+
+fn map_button(b: egui::PointerButton) -> MouseButton {
+    match b {
+        egui::PointerButton::Primary => MouseButton::Left,
+        egui::PointerButton::Secondary => MouseButton::Right,
+        egui::PointerButton::Middle => MouseButton::Middle,
+        egui::PointerButton::Extra1 => MouseButton::X1,
+        egui::PointerButton::Extra2 => MouseButton::X2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, vec2, Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Rect, TouchPhase};
+
+    fn rect() -> Rect {
+        Rect::from_min_size(pos2(100.0, 50.0), vec2(200.0, 100.0))
+    }
+
+    fn btn(x: f32, y: f32, button: PointerButton, pressed: bool) -> Event {
+        Event::PointerButton { pos: pos2(x, y), button, pressed, modifiers: Modifiers::NONE }
+    }
+
+    fn wheel(unit: MouseWheelUnit, x: f32, y: f32) -> Event {
+        Event::MouseWheel {
+            unit,
+            delta: vec2(x, y),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn normaliza_y_recorta() {
+        assert_eq!(normalize(pos2(100.0, 50.0), rect()), (0.0, 0.0));
+        assert_eq!(normalize(pos2(200.0, 100.0), rect()), (0.5, 0.5));
+        assert_eq!(normalize(pos2(300.0, 150.0), rect()), (1.0, 1.0));
+        assert_eq!(normalize(pos2(0.0, 500.0), rect()), (0.0, 1.0));
+    }
+
+    #[test]
+    fn movimiento_solo_sobre_la_imagen_y_con_secuencia() {
+        let mut t = PointerTranslator::new();
+        let out = t.translate_events(&[Event::PointerMoved(pos2(10.0, 10.0))], None, rect());
+        assert!(out.is_empty());
+        let out = t.translate_events(
+            &[Event::PointerMoved(pos2(200.0, 100.0)), Event::PointerMoved(pos2(200.0, 100.0)), Event::PointerMoved(pos2(300.0, 150.0))],
+            None,
+            rect(),
+        );
+        assert_eq!(out, vec![InputEvent::Move { x: 0.5, y: 0.5, seq: 1 }, InputEvent::Move { x: 1.0, y: 1.0, seq: 2 }]);
+    }
+
+    #[test]
+    fn arrastre_que_sale_de_la_imagen() {
+        let mut t = PointerTranslator::new();
+        let out = t.translate_events(&[btn(200.0, 100.0, PointerButton::Primary, true)], None, rect());
+        assert_eq!(out, vec![InputEvent::Move { x: 0.5, y: 0.5, seq: 1 }, InputEvent::Button { button: MouseButton::Left, down: true }]);
+        assert!(t.dragging());
+        // Fuera de la imagen con el botón pulsado: se sigue, pegado al borde.
+        let out = t.translate_events(&[Event::PointerMoved(pos2(400.0, 100.0))], None, rect());
+        assert_eq!(out, vec![InputEvent::Move { x: 1.0, y: 0.5, seq: 2 }]);
+        // Soltar fuera también se manda.
+        let out = t.translate_events(&[btn(400.0, 100.0, PointerButton::Primary, false)], None, rect());
+        assert_eq!(out, vec![InputEvent::Button { button: MouseButton::Left, down: false }]);
+        assert!(!t.dragging());
+    }
+
+    #[test]
+    fn pulsar_fuera_no_se_manda() {
+        let mut t = PointerTranslator::new();
+        let out = t.translate_events(&[btn(10.0, 10.0, PointerButton::Secondary, true), btn(10.0, 10.0, PointerButton::Secondary, false)], None, rect());
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn todos_los_botones() {
+        let mut t = PointerTranslator::new();
+        let evs: Vec<Event> = [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle, PointerButton::Extra1, PointerButton::Extra2]
+            .into_iter()
+            .map(|b| btn(150.0, 75.0, b, true))
+            .collect();
+        let out = t.translate_events(&evs, None, rect());
+        let downs: Vec<MouseButton> = out
+            .iter()
+            .filter_map(|e| match e {
+                InputEvent::Button { button, down: true } => Some(*button),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(downs, vec![MouseButton::Left, MouseButton::Right, MouseButton::Middle, MouseButton::X1, MouseButton::X2]);
+        let ups = t.release();
+        assert_eq!(ups.len(), 5);
+        assert!(ups.iter().all(|e| matches!(e, InputEvent::Button { down: false, .. })));
+        assert!(t.release().is_empty());
+    }
+
+    #[test]
+    fn rueda_con_sentido_de_windows() {
+        let mut t = PointerTranslator::new();
+        let dentro = Some(pos2(150.0, 75.0));
+        // Una línea hacia arriba (contenido hacia abajo) = +120 en Windows.
+        assert_eq!(t.translate_events(&[wheel(MouseWheelUnit::Line, 0.0, 1.0)], dentro, rect()), vec![InputEvent::Wheel { dx: 0, dy: 120 }]);
+        // Inclinar a la derecha: egui da x negativa, Windows espera +120.
+        assert_eq!(t.translate_events(&[wheel(MouseWheelUnit::Line, -1.0, 0.0)], dentro, rect()), vec![InputEvent::Wheel { dx: 120, dy: 0 }]);
+        // Fuera de la imagen no se manda.
+        assert!(t.translate_events(&[wheel(MouseWheelUnit::Line, 0.0, 1.0)], Some(pos2(0.0, 0.0)), rect()).is_empty());
+    }
+
+    #[test]
+    fn rueda_fina_acumula_restos() {
+        let mut t = PointerTranslator::new();
+        let dentro = Some(pos2(150.0, 75.0));
+        // 0,25 puntos = 0,75 unidades: aún nada.
+        assert!(t.translate_events(&[wheel(MouseWheelUnit::Point, 0.0, 0.25)], dentro, rect()).is_empty());
+        // Otros 0,25 puntos: 1,5 en total, se manda 1 y queda 0,5.
+        assert_eq!(t.translate_events(&[wheel(MouseWheelUnit::Point, 0.0, 0.25)], dentro, rect()), vec![InputEvent::Wheel { dx: 0, dy: 1 }]);
+    }
+}

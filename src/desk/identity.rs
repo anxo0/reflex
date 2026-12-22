@@ -65,7 +65,7 @@ impl Identity {
     fn parse(text: &str) -> Result<Self> {
         let stored: Stored = serde_json::from_str(text)?;
         let sealed = B64.decode(stored.secret)?;
-        let seed: [u8; 32] = crate::dpapi::unprotect(&sealed)?.try_into().map_err(|_| anyhow::anyhow!("semilla de tamaño incorrecto"))?;
+        let seed: [u8; 32] = crate::secret::unprotect(&sealed)?.try_into().map_err(|_| anyhow::anyhow!("semilla de tamaño incorrecto"))?;
         anyhow::ensure!(is_code(&stored.code), "código no válido");
         Ok(Self { code: stored.code, signing: SigningKey::from_bytes(&seed) })
     }
@@ -74,7 +74,7 @@ impl Identity {
         let stored = Stored {
             code: self.code.clone(),
             pubkey: self.pubkey_b64(),
-            secret: B64.encode(crate::dpapi::protect(self.signing.as_bytes())?),
+            secret: B64.encode(crate::secret::protect(self.signing.as_bytes())?),
         };
         crate::store::write_atomic(&path(), serde_json::to_string_pretty(&stored)?.as_bytes()).context("no se pudo guardar la identidad")
     }

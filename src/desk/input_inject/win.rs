@@ -10,7 +10,6 @@
 //! - Ventanas de administrador: `SendInput` no llega a ellas (UIPI) y falla en silencio,
 //!   así que se avisa al que ayuda.
 
-use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE};
@@ -29,11 +28,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT, XBUTTON1, XBUTTON2,
 };
 
-use super::capture::Monitor;
-use super::input::{seq_is_newer, InputEvent, InputNotice, MouseButton};
-
-/// Una tecla pulsada sin noticias durante este tiempo se suelta sola.
-pub const STALE_KEY: Duration = Duration::from_secs(30);
+use super::{LAST_POINT, LAST_REMOTE_CLICK, PressedRegistry, STALE_KEY, norm_to_pixel, note_point};
+use crate::capture::Monitor;
+use crate::input::{seq_is_newer, InputEvent, InputNotice, MouseButton};
 
 /// Marca en `dwExtraInfo` de lo que inyectamos, por si hay que reconocerlo.
 static LOGGED_KEY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -62,15 +59,6 @@ impl VirtualDesk {
     }
 }
 
-/// Píxel del escritorio virtual para una posición normalizada (0 a 1) sobre el monitor.
-pub fn norm_to_pixel(x: f32, y: f32, m: &Monitor) -> (i32, i32) {
-    let axis = |v: f32, start: i32, len: u32| -> i32 {
-        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
-        start + (v * (len.max(1) - 1) as f32).round() as i32
-    };
-    (axis(x, m.left, m.width), axis(y, m.top, m.height))
-}
-
 /// Coordenadas absolutas de `SendInput` (0 a 65535) para un píxel del escritorio virtual.
 /// Windows hace `píxel = abs * ancho / 65536` redondeando hacia abajo; aquí se calcula
 /// el menor `abs` que cae en el píxel pedido, para que no se desplace uno a la izquierda.
@@ -81,60 +69,6 @@ pub fn pixel_to_absolute(px: i32, py: i32, vd: &VirtualDesk) -> (i32, i32) {
         ((off * 65536 + len - 1) / len).min(65535) as i32
     };
     (axis(px, vd.left, vd.width), axis(py, vd.top, vd.height))
-}
-
-/// Teclas y botones que hemos dejado pulsados en este PC.
-#[derive(Default)]
-pub struct PressedRegistry {
-    keys: HashMap<(u16, bool), Instant>,
-    buttons: HashSet<MouseButton>,
-}
-
-impl PressedRegistry {
-    /// Apunta una pulsación (o una repetición, que renueva la hora).
-    pub fn key_down(&mut self, sc: u16, extended: bool, now: Instant) {
-        self.keys.insert((sc, extended), now);
-    }
-
-    /// Quita una tecla. `true` si estaba pulsada.
-    pub fn key_up(&mut self, sc: u16, extended: bool) -> bool {
-        self.keys.remove(&(sc, extended)).is_some()
-    }
-
-    /// Saca las teclas que llevan más de `max` sin noticias.
-    pub fn take_stale(&mut self, now: Instant, max: Duration) -> Vec<(u16, bool)> {
-        let stale: Vec<(u16, bool)> = self.keys.iter().filter(|(_, t)| now.saturating_duration_since(**t) > max).map(|(k, _)| *k).collect();
-        for k in &stale {
-            self.keys.remove(k);
-        }
-        stale
-    }
-
-    pub fn button_down(&mut self, b: MouseButton) {
-        self.buttons.insert(b);
-    }
-
-    pub fn button_up(&mut self, b: MouseButton) -> bool {
-        self.buttons.remove(&b)
-    }
-
-    /// Saca todo lo pulsado: teclas y botones.
-    pub fn take_all(&mut self) -> (Vec<(u16, bool)>, Vec<MouseButton>) {
-        let mut keys: Vec<(u16, bool)> = self.keys.drain().map(|(k, _)| k).collect();
-        keys.sort();
-        let mut buttons: Vec<MouseButton> = self.buttons.drain().collect();
-        buttons.sort_by_key(|b| *b as u8);
-        (keys, buttons)
-    }
-
-    /// Saca solo los botones del ratón pulsados.
-    pub fn take_buttons(&mut self) -> Vec<MouseButton> {
-        self.buttons.drain().collect()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.buttons.is_empty()
-    }
 }
 
 /// Aplica en este PC los eventos que manda el que ayuda.
@@ -205,7 +139,8 @@ impl Injector {
         match *ev {
             InputEvent::Move { x, y, seq } => {
                 if let Some(last) = self.last_seq {
-                    if !seq_is_newer(seq, last) {
+                    // El mismo otra vez es volver a llevar el puntero a su sitio (`local_mouse`).
+                    if seq != last && !seq_is_newer(seq, last) {
                         return None; // llegó tarde por el canal sin orden
                     }
                 }
@@ -347,33 +282,6 @@ impl Drop for Injector {
     }
 }
 
-/// Último punto (píxeles del escritorio virtual) al que el otro PC llevó el ratón. El
-/// panel se protege mirando este punto y no `GetCursorPos`: el movimiento inyectado
-/// puede no haberse aplicado aún cuando llega el clic, y entonces el cursor real
-/// estaría en otro sitio.
-static LAST_POINT: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
-
-/// Cuándo hizo clic por última vez el otro PC.
-static LAST_REMOTE_CLICK: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-
-/// Si el otro PC ha hecho clic hace poco: lo que se pulse ahora en el panel puede ser
-/// suyo y no de la persona de delante.
-pub fn remote_click_recent() -> bool {
-    LAST_REMOTE_CLICK.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-}
-
-fn note_point(x: i32, y: i32) {
-    *LAST_POINT.lock().unwrap() = Some((x, y));
-}
-
-/// Anota a dónde lleva el ratón un evento (para cuando lo aplica la copia elevada).
-pub fn note_move(ev: &InputEvent, monitor: &Monitor) {
-    if let InputEvent::Move { x, y, .. } = *ev {
-        let (px, py) = norm_to_pixel(x, y, monitor);
-        note_point(px, py);
-    }
-}
-
 /// El panel de Reflex Desk de este PC no se toca desde fuera, salvo su botón de
 /// minimizar: así nadie se da permisos ni quita el aviso. Con permisos de administrador
 /// (`admin`) sí se toca: quien está delante ya ha dado el PC entero. Devuelve el aviso
@@ -420,7 +328,7 @@ fn on_protected_panel() -> bool {
         }
         let hwnd = GetAncestor(WindowFromPoint(pt), GA_ROOT);
         // Ni el marco ni los números cuentan: los clics los atraviesan.
-        if hwnd.is_null() || hwnd == crate::app::frame_window() || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 {
+        if hwnd.is_null() || hwnd == crate::overlay::frame_window() || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 {
             return false;
         }
         let mut pid = 0u32;
@@ -565,17 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn normalizado_a_pixel() {
-        let m = monitor(1920, -200, 2560, 1440);
-        assert_eq!(norm_to_pixel(0.0, 0.0, &m), (1920, -200));
-        assert_eq!(norm_to_pixel(1.0, 1.0, &m), (1920 + 2559, -200 + 1439));
-        assert_eq!(norm_to_pixel(0.5, 0.5, &m), (1920 + 1280, -200 + 720));
-        // Fuera de rango o NaN: se recorta.
-        assert_eq!(norm_to_pixel(-3.0, 7.0, &m), (1920, -200 + 1439));
-        assert_eq!(norm_to_pixel(f32::NAN, 0.0, &m), (1920, -200));
-    }
-
-    #[test]
     fn pixel_a_absoluto_cae_en_el_mismo_pixel() {
         // Dos monitores: uno a la izquierda del principal y más alto.
         let vd = VirtualDesk { left: -1920, top: -360, width: 1920 + 2560, height: 1440 + 360 };
@@ -610,38 +507,5 @@ mod tests {
         assert_eq!(key_flags(false, true), KEYEVENTF_SCANCODE);
         assert_eq!(key_flags(true, true), KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY);
         assert_eq!(key_flags(true, false), KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
-    }
-
-    #[test]
-    fn registro_de_pulsadas() {
-        let t0 = Instant::now();
-        let mut r = PressedRegistry::default();
-        assert!(r.is_empty());
-        r.key_down(0x1D, false, t0); // Ctrl izquierdo
-        r.key_down(0x38, true, t0); // AltGr
-        r.button_down(MouseButton::Left);
-        assert!(!r.is_empty());
-        assert!(r.key_up(0x38, true));
-        assert!(!r.key_up(0x38, true));
-        assert!(!r.key_up(0x38, false)); // Alt izquierdo es otra tecla
-        let (keys, buttons) = r.take_all();
-        assert_eq!(keys, vec![(0x1D, false)]);
-        assert_eq!(buttons, vec![MouseButton::Left]);
-        assert!(r.is_empty());
-    }
-
-    #[test]
-    fn teclas_olvidadas_se_sueltan_a_los_30_s() {
-        let t0 = Instant::now();
-        let mut r = PressedRegistry::default();
-        r.key_down(0x2A, false, t0); // Mayúsculas
-        r.key_down(0x1E, false, t0); // A
-        // A sigue repitiéndose: renueva su hora.
-        r.key_down(0x1E, false, t0 + Duration::from_secs(25));
-        assert!(r.take_stale(t0 + Duration::from_secs(29), STALE_KEY).is_empty());
-        assert_eq!(r.take_stale(t0 + Duration::from_secs(31), STALE_KEY), vec![(0x2A, false)]);
-        assert!(r.take_stale(t0 + Duration::from_secs(31), STALE_KEY).is_empty());
-        assert_eq!(r.take_stale(t0 + Duration::from_secs(56), STALE_KEY), vec![(0x1E, false)]);
-        assert!(r.is_empty());
     }
 }

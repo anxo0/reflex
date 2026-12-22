@@ -27,25 +27,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetIconInfo, HCURSOR, ICONINFO};
 use windows::core::{BOOL, Interface as _};
 
-/// Un monitor del PC ayudado.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Monitor {
-    pub name: String,
-    /// Posición y tamaño en el escritorio virtual, en píxeles físicos.
-    pub left: i32,
-    pub top: i32,
-    pub width: u32,
-    pub height: u32,
-    pub primary: bool,
-}
-
-/// Una imagen capturada.
-pub struct Frame {
-    pub width: usize,
-    pub height: usize,
-    /// BGRA, `width * 4` bytes por fila.
-    pub bgra: Vec<u8>,
-}
+use super::{Frame, Monitor};
 
 /// Las pantallas del escritorio, primero la principal. Se le preguntan a Windows y no a
 /// las tarjetas gráficas (DXGI), que no siempre dicen todas: las que DXGI no conozca se

@@ -19,6 +19,7 @@ use crate::capture::Monitor;
 use crate::clipboard::{self, ClipboardEvent, ClipboardSync, Reassembler};
 use crate::input::{InputEvent, InputNotice};
 use crate::input_inject::Injector;
+use crate::local_mouse::{self, Activity, MouseWatch, Turn};
 use crate::rtc::{Channel, DataHook};
 
 /// Estado compartido entre la interfaz y el hilo de la sesión.
@@ -50,6 +51,10 @@ pub struct Shared {
     screens: Mutex<Option<Screens>>,
     /// Que ayuda: la pantalla que se veía y ya no se puede ver, y en la que está ahora.
     lost_screen: Mutex<Option<(usize, usize)>>,
+    /// Ayudado: cuándo ha usado su ratón la persona de delante.
+    pub person_mouse: Arc<Activity>,
+    /// Que ayuda: la persona del otro PC está usando su ratón y el nuestro no hace nada.
+    mouse_busy: AtomicBool,
     /// Ayudado: la copia con permisos de administrador, si se han dado.
     admin: Mutex<Option<std::sync::Arc<crate::admin::AdminLink>>>,
 }
@@ -158,6 +163,11 @@ impl Shared {
         *self.remote.lock().unwrap()
     }
 
+    /// Que ayuda: si el ratón lo tiene ahora la persona del otro PC.
+    pub fn mouse_busy(&self) -> bool {
+        self.mouse_busy.load(Ordering::Relaxed)
+    }
+
     pub fn take_notices(&self) -> Vec<String> {
         std::mem::take(&mut *self.notices.lock().unwrap())
     }
@@ -206,6 +216,9 @@ impl Shared {
     fn share_screen_in(&self, all: Vec<Monitor>, name: &str, on: bool) -> bool {
         let _guard = self.switching.lock().unwrap();
         let Some(names) = change_allowed(&all, self.allowed.lock().unwrap().as_deref(), name, on) else { return false };
+        // En Linux solo se ven las concedidas: «todas» no puede incluir una que se quitó antes.
+        #[cfg(all(target_os = "linux", not(test)))]
+        let names = names.or_else(|| crate::linux::portal::desktop_monitors().iter().any(|d| all.iter().all(|m| m.name != d.name)).then(|| all.iter().map(|m| m.name.clone()).collect()));
         *self.allowed.lock().unwrap() = names;
         crate::logs::log(format!("Pantallas: se {} una durante la conexión", if on { "comparte" } else { "deja de compartir" }));
         self.keep_allowed(&all);
@@ -231,7 +244,7 @@ impl Shared {
     fn show(&self, n: usize, m: Monitor) {
         crate::logs::log(format!("Vídeo: se cambia a la pantalla {n} ({}x{})", m.width, m.height));
         self.set_monitor(Some(m.clone()));
-        crate::app::place_frame(&m);
+        crate::overlay::place_frame(&m);
         self.switch_video(crate::stream::Switch::To(m));
     }
 
@@ -365,6 +378,9 @@ pub struct SessionIo {
     role: Role,
     shared: Arc<Shared>,
     injector: Option<Injector>,
+    /// Ayudado: vigila el ratón de la persona, y de quién es el turno.
+    _watch: Option<MouseWatch>,
+    turn: Turn,
     clip: Option<Arc<ClipboardSync>>,
     reasm: Reassembler,
     /// Permisos que se anunciaron por última vez (ayudado).
@@ -380,6 +396,10 @@ pub struct SessionIo {
     sound_in: Option<crate::sound::SoundPlayer>,
     /// Que ayuda: si se está escuchando (lo último aplicado al reproductor).
     listening: Option<bool>,
+    /// Ayudado: el permiso del escritorio. Va el último: se cierra después de soltar lo
+    /// que hubiera pulsado.
+    #[cfg(target_os = "linux")]
+    _share: Option<crate::linux::portal::Share>,
 }
 
 impl SessionIo {
@@ -410,6 +430,9 @@ impl SessionIo {
             i.set_enabled(shared.control.load(Ordering::Relaxed));
             i
         });
+        let watch = (role == Role::Helped)
+            .then(|| MouseWatch::start(shared.person_mouse.clone()).inspect_err(|e| crate::logs::log(format!("Ratón: {e:#}"))).ok())
+            .flatten();
         // Sonido: va por `pos` (no fiable y sin orden, como el ratón). Sus paquetes
         // empiezan por un byte de versión y no se confunden con el JSON del ratón.
         let sound_out = (role == Role::Helped)
@@ -437,6 +460,8 @@ impl SessionIo {
             role,
             shared,
             injector,
+            _watch: watch,
+            turn: Turn::default(),
             clip,
             reasm: Reassembler::default(),
             announced: None,
@@ -446,11 +471,51 @@ impl SessionIo {
             sound_out,
             sound_in,
             listening: None,
+            #[cfg(target_os = "linux")]
+            _share: (role == Role::Helped && !cfg!(test)).then(crate::linux::portal::Share::start),
         }
     }
 
+    /// Lo que se permite de verdad: sin el permiso del sistema no hay control que dar.
     fn perms(&self) -> Permissions {
-        Permissions { control: self.shared.control.load(Ordering::Relaxed), clipboard: self.shared.clipboard.load(Ordering::Relaxed), audio: self.shared.audio.load(Ordering::Relaxed) }
+        let system = cfg!(test) || crate::platform::share_state() == crate::platform::ShareState::Ready { control: true };
+        Permissions { control: system && self.shared.control.load(Ordering::Relaxed), clipboard: self.shared.clipboard.load(Ordering::Relaxed), audio: self.shared.audio.load(Ordering::Relaxed) }
+    }
+
+    /// Ayudado: aplica en este PC un evento de ratón o teclado del otro.
+    fn apply_input(&mut self, ev: &InputEvent, reply: &mut Vec<(Channel, Vec<u8>)>) {
+        // Con permisos de administrador, lo aplica la copia elevada.
+        let admin = self.shared.admin().filter(|a| a.state() == crate::admin::AdminState::Active);
+        if let (Some(a), Some(m), true) = (&admin, self.shared.monitor(), self.perms().control) {
+            crate::input_inject::note_move(ev, &m);
+            // Con ellos también se puede tocar el panel de este PC.
+            crate::input_inject::panel_guard(ev, true);
+            if a.forward(ev, &m) {
+                return;
+            }
+        }
+        if let (Some(inj), Some(m)) = (&mut self.injector, self.shared.monitor()) {
+            if let Some(notice) = inj.apply(ev, &m) {
+                reply.push((notice.channel(), notice.encode()));
+            }
+        }
+    }
+
+    /// Ayudado: si la persona empieza a usar su ratón o lo deja quieto, cambia el turno y
+    /// se lo dice al otro PC.
+    fn update_turn(&mut self, reply: &mut Vec<(Channel, Vec<u8>)>) {
+        // Sin permiso de control no hay turno: el otro no mueve nada.
+        let last = self.perms().control.then(|| self.shared.person_mouse.last().max(self.shared.admin().and_then(|a| a.person_mouse()))).flatten();
+        let Some(busy) = self.turn.update(last, Instant::now()) else { return };
+        if busy {
+            for ev in local_mouse::release_buttons() {
+                self.apply_input(&ev, reply);
+            }
+        }
+        if cfg!(debug_assertions) {
+            crate::logs::log(if busy { "Ratón: lo usa la persona de este PC" } else { "Ratón: vuelve a ser del otro PC" });
+        }
+        reply.push((Channel::Ctl, local_mouse::encode_busy(busy)));
     }
 }
 
@@ -477,20 +542,9 @@ impl DataHook for SessionIo {
         match self.role {
             Role::Helped => {
                 if let Some(ev) = InputEvent::decode(data) {
-                    // Con permisos de administrador, lo aplica la copia elevada.
-                    let admin = self.shared.admin().filter(|a| a.state() == crate::admin::AdminState::Active);
-                    if let (Some(a), Some(m), true) = (&admin, self.shared.monitor(), self.perms().control) {
-                        crate::input_inject::note_move(&ev, &m);
-                        // Con ellos también se puede tocar el panel de este PC.
-                        crate::input_inject::panel_guard(&ev, true);
-                        if a.forward(&ev, &m) {
-                            return true;
-                        }
-                    }
-                    if let (Some(inj), Some(m)) = (&mut self.injector, self.shared.monitor()) {
-                        if let Some(notice) = inj.apply(&ev, &m) {
-                            reply.push((notice.channel(), notice.encode()));
-                        }
+                    self.update_turn(reply);
+                    for ev in self.turn.filter(ev) {
+                        self.apply_input(&ev, reply);
                     }
                     return true;
                 }
@@ -514,6 +568,10 @@ impl DataHook for SessionIo {
                     if let Some(c) = &self.clip {
                         c.set_enabled(p.clipboard);
                     }
+                    return true;
+                }
+                if let Some(busy) = local_mouse::decode_busy(data) {
+                    self.shared.mouse_busy.store(busy, Ordering::Relaxed);
                     return true;
                 }
                 if let Some(s) = decode_screens(data) {
@@ -543,6 +601,7 @@ impl DataHook for SessionIo {
         if self.role != Role::Helped {
             return;
         }
+        self.update_turn(reply);
         if self.last_screen_check.elapsed() >= Duration::from_millis(250) {
             self.last_screen_check = Instant::now();
             self.shared.check_screen();
@@ -608,7 +667,7 @@ mod tests {
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
         let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true, audio: true }), &mut reply));
         assert_eq!(io.perms(), Permissions { control: false, clipboard: false, audio: false });
@@ -707,7 +766,7 @@ mod tests {
         let (link, mut far) = crate::admin::AdminLink::fake();
         shared.set_admin(link.clone());
         // Sin inyector: la prueba no toca el ratón de verdad.
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         let mut line = || {
             let mut l = String::new();
@@ -739,9 +798,52 @@ mod tests {
     }
 
     #[test]
+    fn el_raton_de_la_persona_manda() {
+        use std::io::BufRead;
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false });
+        shared.set_monitor(Some(Monitor { name: "A".into(), left: 0, top: 0, width: 1920, height: 1080, primary: true }));
+        // Se mira lo que llega a la copia elevada: así la prueba no mueve el ratón.
+        let (link, mut far) = crate::admin::AdminLink::fake();
+        shared.set_admin(link);
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, #[cfg(target_os = "linux")] _share: None };
+        let mut line = || {
+            let mut l = String::new();
+            far.read_line(&mut l).unwrap();
+            l
+        };
+        let busy = |r: &mut Vec<(Channel, Vec<u8>)>| std::mem::take(r).iter().filter_map(|(_, m)| local_mouse::decode_busy(m)).collect::<Vec<_>>();
+        let mv = |seq| InputEvent::Move { x: 0.5, y: 0.5, seq }.encode();
+        let click = InputEvent::Button { button: crate::input::MouseButton::Left, down: true }.encode();
+        let mut reply = Vec::new();
+        io.on_data(Channel::Pos, &mv(1), &mut reply);
+        assert!(line().contains(r#""n":1"#) && busy(&mut reply).is_empty());
+        // La persona mueve el suyo: se sueltan los botones y lo del otro no llega.
+        shared.person_mouse.note();
+        io.on_data(Channel::Pos, &mv(2), &mut reply);
+        io.on_data(Channel::Ctl, &click, &mut reply);
+        assert_eq!(busy(&mut reply), [true]);
+        (0..5).for_each(|_| assert!(line().contains(r#""d":false"#)));
+        // Tres segundos quieto: el primer clic vuelve antes a donde apunta el otro.
+        shared.person_mouse.note_at(Instant::now() - local_mouse::HOLD);
+        io.tick(&mut reply);
+        assert_eq!(busy(&mut reply), [false]);
+        io.on_data(Channel::Ctl, &click, &mut reply);
+        assert!(line().contains(r#""n":2"#));
+        assert!(line().contains(r#""d":true"#));
+        // Sin permiso de control no hay turno, y quien ayuda apunta el aviso.
+        shared.set_perms(Permissions { control: false, clipboard: false, audio: false });
+        shared.person_mouse.note();
+        io.tick(&mut reply);
+        assert!(busy(&mut reply).is_empty());
+        io.role = Role::Helper;
+        io.on_data(Channel::Ctl, &local_mouse::encode_busy(true), &mut reply);
+        assert!(shared.mouse_busy());
+    }
+
+    #[test]
     fn el_que_ayuda_apunta_los_permisos() {
         let shared = Shared::new(Permissions { control: true, clipboard: true, audio: true });
-        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None };
+        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true, audio: true }), &mut reply));
         assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true, audio: true }));

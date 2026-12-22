@@ -88,7 +88,37 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+/// En Linux, un socket del usuario. De momento solo en Reflex Desk.
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::{Duration, Instant};
+
+    pub fn acquire(wait: Duration) -> bool {
+        let tag = crate::app_id::get().instance_tag;
+        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| tag.starts_with("ReflexDesk")) else { return true };
+        let path = std::path::PathBuf::from(dir).join(format!("{tag}.sock"));
+        let end = Instant::now() + wait;
+        // Conectarse ya le pide a la otra que se muestre.
+        while UnixStream::connect(&path).is_ok() {
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        // Nadie contesta: el archivo, si está, es de una que se cerró mal.
+        let _ = std::fs::remove_file(&path);
+        let Ok(socket) = UnixListener::bind(&path) else { return true };
+        std::thread::spawn(move || {
+            for _ in socket.incoming().flatten() {
+                super::request_show();
+            }
+        });
+        true
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     pub fn acquire(_wait: std::time::Duration) -> bool {
         true

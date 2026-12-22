@@ -19,7 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+#[cfg(not(target_os = "linux"))]
+use anyhow::anyhow;
+use anyhow::{Context as _, Result, bail};
+#[cfg(not(target_os = "linux"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::logs::log;
@@ -292,9 +295,62 @@ impl Drop for LoopbackCapture {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+type CaptureStream = cpal::Stream;
+
+/// En Linux la captura y la reproducción van en un hilo, que termina al soltar esto.
+#[cfg(target_os = "linux")]
+struct ThreadStream(Arc<AtomicBool>);
+#[cfg(target_os = "linux")]
+type CaptureStream = ThreadStream;
+#[cfg(target_os = "linux")]
+type OutputStream = ThreadStream;
+#[cfg(not(target_os = "linux"))]
+type OutputStream = cpal::Stream;
+
+#[cfg(target_os = "linux")]
+impl Drop for ThreadStream {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Lo que suena, del monitor de la salida por defecto. El silencio no se manda.
+#[cfg(target_os = "linux")]
+fn open_capture() -> Result<OpenCapture> {
+    let pipe = crate::linux::gst::Pipeline::play(&format!(
+        "pulsesrc device=@DEFAULT_MONITOR@ buffer-time=120000 latency-time=20000 ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,layout=interleaved,rate={SAMPLE_RATE},channels={CHANNELS} ! appsink name=s max-buffers=20 drop=true sync=false"
+    ))?;
+    let (tx, rx) = mpsc::channel();
+    let (broken, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (b, s) = (broken.clone(), stop.clone());
+    thread::Builder::new().name("desk-sonido-pipewire".into()).spawn(move || {
+        while !s.load(Ordering::Relaxed) {
+            let data = pipe.pull(Duration::from_millis(200), |d, _, _| d.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect::<Vec<f32>>());
+            match data {
+                Some(d) if d.iter().any(|v| *v != 0.0) => {
+                    if tx.send(d).is_err() {
+                        return;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(e) = pipe.error() {
+                        log(format!("Sonido: error en la captura: {e}"));
+                        b.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            }
+        }
+    })?;
+    log("Sonido: capturando la salida del PC");
+    Ok(OpenCapture { _stream: ThreadStream(stop), rx, broken, resampler: Resampler::new(SAMPLE_RATE as f64, SAMPLE_RATE as f64) })
+}
+
 /// Lo que mantiene abierta la captura del dispositivo actual.
 struct OpenCapture {
-    _stream: cpal::Stream,
+    _stream: CaptureStream,
     rx: Receiver<Vec<f32>>,
     broken: Arc<AtomicBool>,
     resampler: Resampler,
@@ -373,6 +429,7 @@ fn capture_thread(shared: &CaptureShared, mut encoder: OpusEncoder, on_packet: &
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn open_capture() -> Result<OpenCapture> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or_else(|| anyhow!("no hay dispositivo de salida de audio"))?;
@@ -397,6 +454,7 @@ fn open_capture() -> Result<OpenCapture> {
     Ok(OpenCapture { _stream: stream, rx, broken, resampler: Resampler::new(rate, SAMPLE_RATE as f64) })
 }
 
+#[cfg(not(target_os = "linux"))]
 fn build_capture<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -500,7 +558,7 @@ impl Drop for SoundPlayer {
 }
 
 struct OpenOutput {
-    _stream: cpal::Stream,
+    _stream: OutputStream,
     broken: Arc<AtomicBool>,
     channels: usize,
     resampler: Resampler,
@@ -582,6 +640,45 @@ fn player_thread(shared: &Arc<PlayerShared>, mut decoder: OpusDecoder, rx: Recei
     }
 }
 
+/// En Linux suena por GStreamer: el hilo va al ritmo de la salida, mirando cuánto le queda
+/// por recoger. No se queda esperando dentro: si la salida falla, se nota y se reabre.
+#[cfg(target_os = "linux")]
+fn open_output(shared: &Arc<PlayerShared>) -> Result<OpenOutput> {
+    // La salida recoge a tirones de 30 a 50 ms: con menos de 100 ms de margen se corta.
+    const BLOCK: usize = SAMPLE_RATE as usize / 100 * CHANNELS; // 10 ms
+    let pipe = crate::linux::gst::Pipeline::play(&format!(
+        "appsrc name=s format=time block=false max-bytes=0 caps=audio/x-raw,format=F32LE,layout=interleaved,rate={SAMPLE_RATE},channels={CHANNELS} ! audioconvert ! audioresample ! pulsesink buffer-time=120000 latency-time=20000 sync=false"
+    ))?;
+    *shared.jitter.lock().unwrap() = Jitter::new(SAMPLE_RATE as f64, CHANNELS);
+    let (broken, stop) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (b, st, sh) = (broken.clone(), stop.clone(), shared.clone());
+    thread::Builder::new().name("desk-sonido-salida".into()).spawn(move || {
+        let mut block = [0f32; BLOCK];
+        while !st.load(Ordering::Relaxed) {
+            if sh.muted.load(Ordering::Relaxed) {
+                block.fill(0.0);
+            } else {
+                sh.jitter.lock().unwrap().fill(&mut block);
+            }
+            let bytes: Vec<u8> = block.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let mut error = pipe.error();
+            while error.is_none() && pipe.queued() >= BLOCK * 4 * 2 && !st.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(3));
+                error = pipe.error();
+            }
+            let error = error.or_else(|| (!pipe.push(&bytes)).then(|| "la salida se ha cerrado".into()));
+            if let Some(e) = error {
+                log(format!("Sonido: error en la reproducción: {e}"));
+                b.store(true, Ordering::Relaxed);
+                return;
+            }
+        }
+    })?;
+    log(format!("Sonido: reproduciendo a {SAMPLE_RATE} Hz, {CHANNELS} canales"));
+    Ok(OpenOutput { _stream: ThreadStream(stop), broken, channels: CHANNELS, resampler: Resampler::new(SAMPLE_RATE as f64, SAMPLE_RATE as f64) })
+}
+
+#[cfg(not(target_os = "linux"))]
 fn open_output(shared: &Arc<PlayerShared>) -> Result<OpenOutput> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or_else(|| anyhow!("no hay salida de audio en el PC"))?;
@@ -605,6 +702,7 @@ fn open_output(shared: &Arc<PlayerShared>) -> Result<OpenOutput> {
     Ok(OpenOutput { _stream: stream, broken, channels, resampler: Resampler::new(SAMPLE_RATE as f64, rate) })
 }
 
+#[cfg(not(target_os = "linux"))]
 fn build_output<T>(device: &cpal::Device, config: &cpal::StreamConfig, shared: Arc<PlayerShared>, broken: Arc<AtomicBool>) -> Result<cpal::Stream>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
@@ -678,6 +776,39 @@ impl Jitter {
     }
 }
 
+/// Tono de 440 Hz y medidor de lo que llega, para probar el sonido sin altavoces.
+#[cfg(test)]
+pub struct Meter {
+    enc: OpusEncoder,
+    dec: OpusDecoder,
+    sent: u32,
+    pub blocks: u32,
+    pub peak: f32,
+}
+
+#[cfg(test)]
+impl Meter {
+    pub fn new() -> Self {
+        Self { enc: OpusEncoder::new().unwrap(), dec: OpusDecoder::new().unwrap(), sent: 0, blocks: 0, peak: 0.0 }
+    }
+
+    /// El siguiente bloque de 20 ms del tono.
+    pub fn tone(&mut self) -> Vec<u8> {
+        let first = self.sent as usize * FRAME_SAMPLES;
+        let pcm: Vec<f32> = (0..FRAME_SAMPLES).flat_map(|i| [((first + i) as f32 * 440.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin() * 0.3; 2]).collect();
+        self.sent += 1;
+        encode_packet(self.sent as u16, &self.enc.encode(&pcm).unwrap())
+    }
+
+    pub fn hear(&mut self, packet: &[u8]) -> bool {
+        let Some((_, block)) = decode_packet(packet) else { return false };
+        let pcm = self.dec.decode(Some(block)).unwrap();
+        self.blocks += 1;
+        self.peak = pcm.iter().fold(self.peak, |m, v| m.max(v.abs()));
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -719,6 +850,19 @@ mod tests {
                 [v, v]
             })
             .collect()
+    }
+
+    /// Toca un pitido 8 segundos al ritmo real, para grabarlo por fuera y buscar cortes.
+    #[test]
+    #[ignore]
+    fn suena_sin_cortes() {
+        let player = SoundPlayer::start().unwrap();
+        let mut m = Meter::new();
+        let start = Instant::now();
+        for i in 0..400 {
+            thread::sleep((Duration::from_millis(20) * i).saturating_sub(start.elapsed()));
+            player.push(&m.tone());
+        }
     }
 
     #[test]
