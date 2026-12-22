@@ -158,6 +158,22 @@ jobs:
         with:
           files: Reflex-*.apk
 
+  # Deja guardadas las librerías ya compiladas de Reflex Desk para el job desk: GitHub no deja
+  # que un tag use lo que guardó otro tag, pero sí lo que se guarda desde main. Tiene que
+  # compilar igual que el job desk (mismo comando y mismas opciones) o no sirve.
+  desk-cache:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desk
+      - run: cargo build --release --bin ReflexDesk
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
   # Reflex Desk: solo el exe, en su propia release. No es la «Latest» (lo es la de Reflex,
   # que las versiones antiguas de Reflex leen de releases/latest).
   desk:
@@ -167,6 +183,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Lo guarda desk-cache desde main; aquí solo se lee.
+          shared-key: desk
+          save-if: false
       - name: Versión
         shell: bash
         run: |
