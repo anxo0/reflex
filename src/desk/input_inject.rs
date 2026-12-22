@@ -194,7 +194,7 @@ impl Injector {
                 send(&[mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)]);
                 None
             }
-            InputEvent::Button { .. } | InputEvent::Key { .. } if panel_guard(ev).is_some() => panel_guard(ev),
+            InputEvent::Button { .. } | InputEvent::Key { .. } if panel_guard(ev, false).is_some() => Some(InputNotice::ProtectedPanel),
             InputEvent::Button { button, down } => {
                 if down {
                     self.pressed.button_down(button);
@@ -349,13 +349,14 @@ pub fn note_move(ev: &InputEvent, monitor: &Monitor) {
 }
 
 /// El panel de Reflex Desk de este PC no se toca desde fuera, salvo su botón de
-/// minimizar: así nadie se da permisos ni quita el aviso. Devuelve el aviso si `ev`
-/// es un clic o una tecla que iría al panel.
-pub fn panel_guard(ev: &InputEvent) -> Option<InputNotice> {
+/// minimizar: así nadie se da permisos ni quita el aviso. Con permisos de administrador
+/// (`admin`) sí se toca: quien está delante ya ha dado el PC entero. Devuelve el aviso
+/// si `ev` es un clic o una tecla que iría al panel y no puede.
+pub fn panel_guard(ev: &InputEvent, admin: bool) -> Option<InputNotice> {
     if let InputEvent::Button { down: true, .. } = *ev {
         *LAST_REMOTE_CLICK.lock().unwrap() = Some(std::time::Instant::now());
     }
-    let blocked = match *ev {
+    let blocked = !admin && match *ev {
         InputEvent::Button { down: true, .. } => on_protected_panel(),
         InputEvent::Key { down: true, .. } => foreground_is_ours(),
         _ => false,

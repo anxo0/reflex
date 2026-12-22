@@ -352,10 +352,8 @@ impl DataHook for SessionIo {
                     let admin = self.shared.admin().filter(|a| a.state() == crate::admin::AdminState::Active);
                     if let (Some(a), Some(m), true) = (&admin, self.shared.monitor(), self.perms().control) {
                         crate::input_inject::note_move(&ev, &m);
-                        if let Some(notice) = crate::input_inject::panel_guard(&ev) {
-                            reply.push((notice.channel(), notice.encode()));
-                            return true;
-                        }
+                        // Con ellos también se puede tocar el panel de este PC.
+                        crate::input_inject::panel_guard(&ev, true);
                         if a.forward(&ev, &m) {
                             return true;
                         }

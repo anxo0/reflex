@@ -1662,8 +1662,9 @@ impl DeskApp {
                 };
                 ui.painter().text(pos2(x, y + 21.0), Align2::LEFT_CENTER, hint, font(14.0, Weight::Regular), p.on_peer);
                 let shield = if state == Some(AdminState::Active) { Icon::ShieldCheck } else { Icon::Shield };
-                // Si el otro PC acaba de hacer clic, el clic podría ser suyo: no cuenta.
-                let remote_busy = crate::input_inject::remote_click_recent();
+                // Si el otro PC acaba de hacer clic, el clic podría ser suyo: no cuenta para
+                // dar permisos (para quitarlos, sí).
+                let remote_busy = state != Some(AdminState::Active) && crate::input_inject::remote_click_recent();
                 let b = Button::new(label, Variant::Quiet).icon(shield).height(42.0).enabled(state != Some(AdminState::Asking) && !remote_busy);
                 let bw = b.size(ui).x;
                 if b.show_at(ui, p, pos2(x + w - bw, y)).clicked() {

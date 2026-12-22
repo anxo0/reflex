@@ -119,7 +119,7 @@ pub enum InputNotice {
     /// Ctrl+Alt+Supr no se puede pulsar desde fuera sin un servicio de Windows.
     #[serde(rename = "cad")]
     CtrlAltDelUnavailable,
-    /// El panel de Reflex Desk del otro PC: solo lo toca quien está delante.
+    /// El panel de Reflex Desk del otro PC: sin permisos de administrador no se toca.
     #[serde(rename = "panel")]
     ProtectedPanel,
 }
@@ -130,7 +130,7 @@ impl InputNotice {
         match self {
             InputNotice::ElevatedWindow => "Esa ventana es de administrador. Solo la puede usar la persona del otro PC.",
             InputNotice::CtrlAltDelUnavailable => "Ese atajo solo lo puede pulsar la persona del otro PC.",
-            InputNotice::ProtectedPanel => "El panel de Reflex Desk solo lo puede tocar la persona del otro PC. Puedes minimizarlo.",
+            InputNotice::ProtectedPanel => "Para tocar el panel de Reflex Desk, la otra persona tiene que darte permisos de administrador. Sin ellos, solo puedes minimizarlo.",
         }
     }
 

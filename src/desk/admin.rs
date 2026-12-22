@@ -6,8 +6,9 @@
 //! copia del mismo exe como administrador (`--admin <puerto> <clave>`) que solo inyecta:
 //! la app le pasa cada evento por un socket local y ella lo aplica con `SendInput`.
 //!
-//! - La elevación solo sale de un clic de la persona de delante: el panel no se puede
-//!   tocar desde el otro PC (ver `input_inject`), y el UAC lo acepta ella.
+//! - La elevación solo sale de un clic de la persona de delante: sin estos permisos el
+//!   panel no se puede tocar desde el otro PC (ver `input_inject`), y el UAC lo acepta
+//!   ella. Una vez dados, el otro PC sí puede usar el panel.
 //! - El socket escucha solo en 127.0.0.1 y la copia elevada tiene que mandar primero una
 //!   clave aleatoria de un solo uso; cualquier otra conexión se cierra.
 //! - La copia elevada se cierra sola cuando se cierra el socket: al cortar la sesión, al
