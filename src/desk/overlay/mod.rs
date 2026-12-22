@@ -5,6 +5,10 @@
 mod win;
 #[cfg(windows)]
 pub use self::win::{fade_overlay, frame_window, hide_overlay, place_frame, place_overlay, show_overlay};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::{fade_overlay, hide_overlay, place_frame, place_overlay, show_overlay};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

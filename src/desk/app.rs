@@ -304,7 +304,7 @@ impl eframe::App for DeskApp {
         use egui::Event as E;
         let helped = matches!(self.call.state, State::Live { role: Role::Helped, .. });
         let sending = self.remote_input.keyboard.as_ref().is_some_and(|k| k.is_active());
-        if crate::platform::SYSTEM_ASKS && (helped || sending) {
+        if crate::platform::KEYS_REACH_WINDOW && (helped || sending) {
             raw.events.retain(|e| !matches!(e, E::Key { .. } | E::Text(_) | E::Ime(_) | E::Copy | E::Cut | E::Paste(_)));
         }
     }
@@ -2301,7 +2301,7 @@ impl DeskApp {
         }
         if perms != self.call.perms {
             let was = self.call.perms;
-            let other = crate::platform::SYSTEM_ASKS && crate::input_inject::remote_click_recent();
+            let other = crate::platform::KEYS_REACH_WINDOW && crate::input_inject::remote_click_recent();
             perms.control = by_other(was.control, perms.control, other, &mut false);
             perms.clipboard = by_other(was.clipboard, perms.clipboard, other, &mut self.off_by_other.0);
             perms.audio = by_other(was.audio, perms.audio, other, &mut self.off_by_other.1);

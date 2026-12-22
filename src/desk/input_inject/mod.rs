@@ -13,6 +13,10 @@ use crate::input::{InputEvent, MouseButton};
 mod win;
 #[cfg(windows)]
 pub use self::win::{EXTRA_INFO, Injector, panel_guard};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::{Injector, panel_guard};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

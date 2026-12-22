@@ -325,13 +325,13 @@ fn save_json<T: Serialize>(path: &Path, value: &T) {
 }
 
 /// Escribe en un temporal al lado y lo renombra encima: o queda el viejo o el nuevo.
-/// En Linux, además, solo lo puede leer este usuario: aquí va también la clave del PC.
-#[cfg(target_os = "linux")]
+/// En Linux y Mac, además, solo lo puede leer este usuario: aquí va también la clave del PC.
+#[cfg(not(windows))]
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     Ok(crate::secret::write_private(path, data)?)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

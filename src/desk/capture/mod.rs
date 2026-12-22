@@ -5,6 +5,10 @@
 mod win;
 #[cfg(windows)]
 pub use self::win::{Capturer, dxgi_monitors, monitors};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::{Capturer, monitors};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

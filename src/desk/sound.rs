@@ -429,7 +429,13 @@ fn capture_thread(shared: &CaptureShared, mut encoder: OpusEncoder, on_packet: &
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// En Mac el sonido se cogerá con ScreenCaptureKit. No por cpal, que pide otro permiso.
+#[cfg(target_os = "macos")]
+fn open_capture() -> Result<OpenCapture> {
+    bail!("en Mac todavía no se captura el sonido")
+}
+
+#[cfg(windows)]
 fn open_capture() -> Result<OpenCapture> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or_else(|| anyhow!("no hay dispositivo de salida de audio"))?;
@@ -454,7 +460,7 @@ fn open_capture() -> Result<OpenCapture> {
     Ok(OpenCapture { _stream: stream, rx, broken, resampler: Resampler::new(rate, SAMPLE_RATE as f64) })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn build_capture<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,

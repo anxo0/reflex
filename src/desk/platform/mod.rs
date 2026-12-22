@@ -17,6 +17,10 @@ pub enum ShareState {
 /// Si en este sistema la persona tiene que confirmar además en el aviso del escritorio.
 pub const SYSTEM_ASKS: bool = cfg!(target_os = "linux");
 
+/// Si las teclas le llegan también a la ventana de la app: las que van al otro PC y las que
+/// vienen de él. En Windows el gancho de teclado se las queda antes.
+pub const KEYS_REACH_WINDOW: bool = !cfg!(windows);
+
 pub fn share_state() -> ShareState {
     #[cfg(target_os = "linux")]
     {
@@ -49,6 +53,10 @@ pub fn ask_share_again() {
 mod win;
 #[cfg(windows)]
 pub use self::win::{AUTOSTART_NAME, no_window_border, os_version, pc_name, refresh_autostart, set_autostart, start_menu_shortcut};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::{AUTOSTART_NAME, no_window_border, os_version, pc_name, refresh_autostart, set_autostart, start_menu_shortcut};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

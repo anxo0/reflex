@@ -288,6 +288,22 @@ pub fn install_fonts(ctx: &egui::Context) {
                 return Some(key.to_string());
             }
         }
+        // San Francisco, la letra del Mac, también va en un solo archivo.
+        #[cfg(target_os = "macos")]
+        {
+            let (name, weight) = match key {
+                "segoe" => ("SFNS.ttf", 400.0),
+                "segoe-sb" => ("SFNS.ttf", 600.0),
+                "segoe-b" => ("SFNS.ttf", 700.0),
+                _ => ("SFNSMono.ttf", 400.0),
+            };
+            if let Ok(bytes) = std::fs::read(std::path::Path::new("/System/Library/Fonts").join(name)) {
+                let mut data = FontData::from_owned(bytes);
+                data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+                fonts.font_data.insert(key.into(), data.into());
+                return Some(key.to_string());
+            }
+        }
         for f in files {
             if let Ok(bytes) = std::fs::read(dir.join(f)) {
                 fonts.font_data.insert(key.into(), FontData::from_owned(bytes).into());
