@@ -920,7 +920,7 @@ impl DeskApp {
         } else if self.confirm_new_code {
             text(ui, tr("Código nuevo", "New code"), 22.0, Weight::Semibold, p.on_peer);
             gap(ui, 10.0);
-            let title = tf!("¿Cambiar el {} por otro?", "Replace {} with a new code?", format_code(&my_code));
+            let title = tf!("¿Cambiar el {} por otro?", "Replace {} with a new code?", format_code(&my_code).replace(' ', "\u{a0}")); // el código, sin partir
             ui.label(ui::job(&[Run(&title, font((width * 0.035).clamp(34.0, 50.0), Weight::Bold), p.on_peer)], w));
             gap(ui, 12.0);
             ui.label(ui::job(&[Run(tr("El de ahora dejará de servir. Quien te tenga guardado tendrá que pedirte el nuevo.", "Your current code will stop working. Anyone who saved it will need the new one from you."), font(15.0, Weight::Regular), p.on_peer)], note_w));

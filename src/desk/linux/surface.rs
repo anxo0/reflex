@@ -28,6 +28,8 @@ delegate_noop!(Globals: ignore wl_compositor::WlCompositor);
 delegate_noop!(Globals: ignore wl_region::WlRegion);
 
 struct Window {
+    /// Los demás solo la conocen de lejos: si se soltara, lo que se les pide no llegaría a salir.
+    _conn: Connection,
     qh: QueueHandle<Globals>,
     compositor: wl_compositor::WlCompositor,
     surface: wl_surface::WlSurface,
@@ -45,7 +47,7 @@ fn open() -> Option<Window> {
     conn.display().get_registry(&qh, ());
     let mut g = Globals::default();
     queue.roundtrip(&mut g).ok()?;
-    Some(Window { qh, compositor: g.compositor?, surface, now: None })
+    Some(Window { _conn: conn, qh, compositor: g.compositor?, surface, now: None })
 }
 
 /// Solo `area` recoge los clics; los demás pasan a lo que haya debajo. `None`, toda la
