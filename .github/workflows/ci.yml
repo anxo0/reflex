@@ -173,8 +173,12 @@ jobs:
           v="${GITHUB_REF_NAME#reflex-desk-v}"
           if [ "$(cat src/desk/VERSION)" != "$v" ]; then echo "src/desk/VERSION no es $v"; exit 1; fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
-      - run: cargo test --bin ReflexDesk
+      # Sin tests aquí: ya pasan en el push a main (job build, en Windows). Con ellos se
+      # compilaba todo dos veces y el tag tardaba más de 20 minutos.
+      # Más unidades de código: compila en paralelo, el exe apenas cambia.
       - run: cargo build --release --bin ReflexDesk
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       - shell: bash
         run: cp target/release/ReflexDesk.exe ReflexDesk.exe
       - uses: softprops/action-gh-release@v2
@@ -185,6 +189,22 @@ jobs:
           body: |
             Reflex Desk ${{ env.VERSION }}. Descarga `ReflexDesk.exe` y ábrelo: no hace falta instalarlo. Se añade al menú Inicio y se actualiza solo.
           files: ReflexDesk.exe
+      # Release fija «reflex-desk-latest» con el último exe: el botón del README descarga
+      # de ahí directamente (GitHub no tiene «la última de Desk», solo una «Latest» global,
+      # que es la de Reflex). Su etiqueta no empieza por reflex-desk-v, así que ni lanza
+      # el CI ni la ve el actualizador.
+      - name: Último exe en reflex-desk-latest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Siempre el último ReflexDesk.exe (ahora el $VERSION). Las versiones están en las releases reflex-desk-v*."
+          if gh release view reflex-desk-latest >/dev/null 2>&1; then
+            gh release edit reflex-desk-latest --title "Reflex Desk (última versión)" --notes "$notes" --latest=false
+          else
+            gh release create reflex-desk-latest --target "$GITHUB_SHA" --title "Reflex Desk (última versión)" --notes "$notes" --latest=false
+          fi
+          gh release upload reflex-desk-latest ReflexDesk.exe --clobber
 
   # Al publicar una versión, cuando ya está todo subido: los SHA-256 de cada archivo al final
   # de las notas (las notas que hubiera se conservan; si se repite, se reemplaza la lista).

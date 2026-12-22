@@ -27,16 +27,21 @@ pub struct Shared {
     /// Permisos que da este PC (solo cuentan en el ayudado).
     control: AtomicBool,
     clipboard: AtomicBool,
+    audio: AtomicBool,
+    /// Que ayuda: sonido del otro PC silenciado.
+    mute: AtomicBool,
     /// Lo que el otro PC nos deja hacer (solo en el que ayuda).
     remote: Mutex<Option<Permissions>>,
     /// Avisos para la interfaz.
     notices: Mutex<Vec<String>>,
     /// Ayudado: el monitor que se envía (el ratón que llega se aplica sobre él).
     monitor: Mutex<Option<Monitor>>,
-    /// Ayudado: pantalla que ha pedido el otro PC y aún no se ha cambiado.
-    switch_to: Mutex<Option<usize>>,
+    /// Ayudado: por dónde se le pide otra pantalla al hilo de vídeo.
+    video_switch: Mutex<Option<crate::stream::SwitchHandle>>,
     /// Que ayuda: las pantallas del otro PC y cuál se ve.
     screens: Mutex<Option<Screens>>,
+    /// Ayudado: la copia con permisos de administrador, si se han dado.
+    admin: Mutex<Option<std::sync::Arc<crate::admin::AdminLink>>>,
 }
 
 /// Pantallas del PC ayudado, para elegir cuál se ve.
@@ -98,12 +103,14 @@ impl Shared {
         let s = Self::default();
         s.control.store(perms.control, Ordering::Relaxed);
         s.clipboard.store(perms.clipboard, Ordering::Relaxed);
+        s.audio.store(perms.audio, Ordering::Relaxed);
         Arc::new(s)
     }
 
     pub fn set_perms(&self, p: Permissions) {
         self.control.store(p.control, Ordering::Relaxed);
         self.clipboard.store(p.clipboard, Ordering::Relaxed);
+        self.audio.store(p.audio, Ordering::Relaxed);
     }
 
     pub fn remote_perms(&self) -> Option<Permissions> {
@@ -123,13 +130,66 @@ impl Shared {
     }
 
     /// Ayudado: la pantalla que ha pedido el otro PC, si hay una pendiente.
-    pub fn take_switch(&self) -> Option<usize> {
-        self.switch_to.lock().unwrap().take()
+    /// Que ayuda: marca ya la pantalla pedida, sin esperar a que el otro PC lo confirme.
+    pub fn mark_screen(&self, i: usize) {
+        if let Some(s) = self.screens.lock().unwrap().as_mut() {
+            if i < s.list.len() {
+                s.current = i;
+            }
+        }
+    }
+
+    /// Ayudado: enlaza con el hilo de vídeo para cambiar de pantalla al momento.
+    pub fn set_video_switch(&self, h: crate::stream::SwitchHandle) {
+        *self.video_switch.lock().unwrap() = Some(h);
+    }
+
+    /// Ayudado: el otro PC pide la pantalla `i`. Se aplica desde el hilo de red, sin
+    /// esperar a que la ventana se repinte (minimizada puede no hacerlo).
+    fn switch_screen(&self, i: usize) {
+        let Some(m) = crate::capture::monitors().get(i).cloned() else { return };
+        if self.monitor().as_ref() == Some(&m) {
+            return;
+        }
+        crate::logs::log(format!("Vídeo: se cambia a la pantalla {} ({}x{})", i + 1, m.width, m.height));
+        self.set_monitor(Some(m.clone()));
+        if let Some(h) = self.video_switch.lock().unwrap().as_ref() {
+            *h.lock().unwrap() = Some(m);
+        }
     }
 
     /// Que ayuda: las pantallas del otro PC, si ya las ha mandado.
     pub fn screens(&self) -> Option<Screens> {
         self.screens.lock().unwrap().clone()
+    }
+
+    /// Que ayuda: si se quiere oír el sonido del otro PC.
+    pub fn listening(&self) -> bool {
+        !self.mute.load(Ordering::Relaxed)
+    }
+
+    pub fn set_listening(&self, on: bool) {
+        self.mute.store(!on, Ordering::Relaxed);
+    }
+
+    /// Ayudado: la copia con permisos de administrador.
+    pub fn admin(&self) -> Option<std::sync::Arc<crate::admin::AdminLink>> {
+        self.admin.lock().unwrap().clone()
+    }
+
+    /// Ayudado: pide los permisos de administrador (sale el aviso de Windows).
+    pub fn request_admin(&self) {
+        let mut a = self.admin.lock().unwrap();
+        if a.as_ref().is_none_or(|l| matches!(l.state(), crate::admin::AdminState::Refused | crate::admin::AdminState::Closed)) {
+            *a = Some(crate::admin::AdminLink::start());
+        }
+    }
+
+    /// Ayudado: quita los permisos de administrador.
+    pub fn drop_admin(&self) {
+        if let Some(a) = self.admin.lock().unwrap().take() {
+            a.close();
+        }
     }
 
     fn notice(&self, text: impl Into<String>) {
@@ -142,12 +202,15 @@ struct PermMessage {
     t: String,
     control: bool,
     clipboard: bool,
+    /// Las versiones que no lo mandan no tienen sonido.
+    #[serde(default)]
+    audio: bool,
 }
 
 const PERM_TAG: &str = "perm";
 
 pub fn encode_perms(p: Permissions) -> Vec<u8> {
-    serde_json::to_vec(&PermMessage { t: PERM_TAG.into(), control: p.control, clipboard: p.clipboard }).unwrap_or_default()
+    serde_json::to_vec(&PermMessage { t: PERM_TAG.into(), control: p.control, clipboard: p.clipboard, audio: p.audio }).unwrap_or_default()
 }
 
 pub fn decode_perms(bytes: &[u8]) -> Option<Permissions> {
@@ -155,7 +218,7 @@ pub fn decode_perms(bytes: &[u8]) -> Option<Permissions> {
         return None;
     }
     let m: PermMessage = serde_json::from_slice(bytes).ok()?;
-    (m.t == PERM_TAG).then_some(Permissions { control: m.control, clipboard: m.clipboard })
+    (m.t == PERM_TAG).then_some(Permissions { control: m.control, clipboard: m.clipboard, audio: m.audio })
 }
 
 pub struct SessionIo {
@@ -170,6 +233,12 @@ pub struct SessionIo {
     /// aviso puede salir antes de que el canal de datos esté abierto y perderse.
     announced_at: Instant,
     last_injector_tick: Instant,
+    /// Ayudado: el sonido del PC, que se manda por `pos` si hay permiso.
+    sound_out: Option<crate::sound::LoopbackCapture>,
+    /// Que ayuda: lo que suena en el otro PC.
+    sound_in: Option<crate::sound::SoundPlayer>,
+    /// Que ayuda: si se está escuchando (lo último aplicado al reproductor).
+    listening: Option<bool>,
 }
 
 impl SessionIo {
@@ -178,6 +247,7 @@ impl SessionIo {
     pub fn new(role: Role, shared: Arc<Shared>, send: impl Fn(Channel, Vec<u8>) + Send + Sync + Clone + 'static) -> Self {
         let next_id = Arc::new(AtomicU32::new(0));
         let notices = shared.clone();
+        let send_sound = send.clone();
         let enabled = role == Role::Helped && shared.clipboard.load(Ordering::Relaxed);
         let clip = match ClipboardSync::start(enabled, move |ev| match ev {
             ClipboardEvent::Text(t) => {
@@ -199,16 +269,57 @@ impl SessionIo {
             i.set_enabled(shared.control.load(Ordering::Relaxed));
             i
         });
-        Self { role, shared, injector, clip, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() }
+        // Sonido: va por `pos` (no fiable y sin orden, como el ratón). Sus paquetes
+        // empiezan por un byte de versión y no se confunden con el JSON del ratón.
+        let sound_out = (role == Role::Helped)
+            .then(|| match crate::sound::LoopbackCapture::start(move |pkt| send_sound(Channel::Pos, pkt)) {
+                Ok(c) => {
+                    c.set_enabled(shared.audio.load(Ordering::Relaxed));
+                    Some(c)
+                }
+                Err(e) => {
+                    crate::logs::log(format!("Sonido: no se pudo capturar ({e:#})"));
+                    None
+                }
+            })
+            .flatten();
+        let sound_in = (role == Role::Helper)
+            .then(|| match crate::sound::SoundPlayer::start() {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    crate::logs::log(format!("Sonido: no se puede reproducir ({e:#})"));
+                    None
+                }
+            })
+            .flatten();
+        Self {
+            role,
+            shared,
+            injector,
+            clip,
+            reasm: Reassembler::default(),
+            announced: None,
+            announced_at: Instant::now(),
+            last_injector_tick: Instant::now(),
+            sound_out,
+            sound_in,
+            listening: None,
+        }
     }
 
     fn perms(&self) -> Permissions {
-        Permissions { control: self.shared.control.load(Ordering::Relaxed), clipboard: self.shared.clipboard.load(Ordering::Relaxed) }
+        Permissions { control: self.shared.control.load(Ordering::Relaxed), clipboard: self.shared.clipboard.load(Ordering::Relaxed), audio: self.shared.audio.load(Ordering::Relaxed) }
     }
 }
 
 impl DataHook for SessionIo {
     fn on_data(&mut self, ch: Channel, data: &[u8], reply: &mut Vec<(Channel, Vec<u8>)>) -> bool {
+        if ch == Channel::Pos && crate::sound::decode_packet(data).is_some() {
+            if let Some(p) = &self.sound_in {
+                p.push(data);
+            }
+            return true;
+        }
         if let Some(chunk) = clipboard::decode(data) {
             if let (Some(text), Some(sync)) = (self.reasm.push(chunk), &self.clip) {
                 // Escribir puede tardar unos 150 ms si el portapapeles está ocupado.
@@ -224,6 +335,18 @@ impl DataHook for SessionIo {
         match self.role {
             Role::Helped => {
                 if let Some(ev) = InputEvent::decode(data) {
+                    // Con permisos de administrador, lo aplica la copia elevada.
+                    let admin = self.shared.admin().filter(|a| a.state() == crate::admin::AdminState::Active);
+                    if let (Some(a), Some(m), true) = (&admin, self.shared.monitor(), self.perms().control) {
+                        crate::input_inject::note_move(&ev, &m);
+                        if let Some(notice) = crate::input_inject::panel_guard(&ev) {
+                            reply.push((notice.channel(), notice.encode()));
+                            return true;
+                        }
+                        if a.forward(&ev, &m) {
+                            return true;
+                        }
+                    }
                     if let (Some(inj), Some(m)) = (&mut self.injector, self.shared.monitor()) {
                         if let Some(notice) = inj.apply(&ev, &m) {
                             reply.push((notice.channel(), notice.encode()));
@@ -232,7 +355,11 @@ impl DataHook for SessionIo {
                     return true;
                 }
                 if let Some(i) = decode_choose(data) {
-                    *self.shared.switch_to.lock().unwrap() = Some(i);
+                    self.shared.switch_screen(i);
+                    // La lista de pantallas sale ya con la nueva marcada.
+                    if let Some(m) = self.shared.monitor() {
+                        reply.push((Channel::Ctl, encode_screens(&local_screens(&m))));
+                    }
                     return true;
                 }
                 // Un ayudado no acepta permisos del otro lado.
@@ -263,6 +390,13 @@ impl DataHook for SessionIo {
     }
 
     fn tick(&mut self, reply: &mut Vec<(Channel, Vec<u8>)>) {
+        if let Some(p) = &self.sound_in {
+            let on = self.shared.listening();
+            if self.listening != Some(on) {
+                self.listening = Some(on);
+                p.set_muted(!on);
+            }
+        }
         if self.role != Role::Helped {
             return;
         }
@@ -272,8 +406,17 @@ impl DataHook for SessionIo {
             if let Some(i) = &mut self.injector {
                 i.set_enabled(p.control);
             }
+            // Sin permiso de control, la copia elevada se cierra (suelta lo pulsado).
+            if !p.control {
+                if let Some(a) = self.shared.admin.lock().unwrap().take() {
+                    a.close();
+                }
+            }
             if let Some(c) = &self.clip {
                 c.set_enabled(p.clipboard);
+            }
+            if let Some(c) = &self.sound_out {
+                c.set_enabled(p.audio);
             }
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
@@ -300,7 +443,7 @@ mod tests {
 
     #[test]
     fn permisos_ida_y_vuelta() {
-        let p = Permissions { control: false, clipboard: true };
+        let p = Permissions { control: false, clipboard: true, audio: true };
         assert_eq!(decode_perms(&encode_perms(p)), Some(p));
         assert_eq!(decode_perms(br#"{"t":"clip","control":true,"clipboard":true}"#), None);
         assert_eq!(decode_perms(b"\x01\x02"), None);
@@ -308,24 +451,24 @@ mod tests {
 
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
-        let shared = Shared::new(Permissions { control: false, clipboard: false });
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() };
+        let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), sound_out: None, sound_in: None, listening: None };
         let mut reply = Vec::new();
-        assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true }), &mut reply));
-        assert_eq!(io.perms(), Permissions { control: false, clipboard: false });
+        assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true, audio: true }), &mut reply));
+        assert_eq!(io.perms(), Permissions { control: false, clipboard: false, audio: false });
         // Y anuncia los suyos en el primer tick.
         io.tick(&mut reply);
         assert_eq!(reply.len(), 1);
-        assert_eq!(decode_perms(&reply[0].1), Some(Permissions { control: false, clipboard: false }));
+        assert_eq!(decode_perms(&reply[0].1), Some(Permissions { control: false, clipboard: false, audio: false }));
     }
 
     #[test]
     fn el_que_ayuda_apunta_los_permisos() {
-        let shared = Shared::new(Permissions { control: true, clipboard: true });
-        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() };
+        let shared = Shared::new(Permissions { control: true, clipboard: true, audio: true });
+        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), sound_out: None, sound_in: None, listening: None };
         let mut reply = Vec::new();
-        assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true }), &mut reply));
-        assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true }));
+        assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true, audio: true }), &mut reply));
+        assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true, audio: true }));
         assert!(!io.on_data(Channel::Ctl, b"hola", &mut reply));
     }
 }

@@ -22,7 +22,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
     MOUSEEVENTF_XUP, MOUSEINPUT,
 };
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetAncestor, GetCursorPos, GetWindowRect, WindowFromPoint, GA_ROOT,
     GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, XBUTTON1, XBUTTON2,
 };
@@ -180,10 +182,12 @@ impl Injector {
                 }
                 self.last_seq = Some(seq);
                 let (px, py) = norm_to_pixel(x, y, monitor);
+                note_point(px, py);
                 let (ax, ay) = pixel_to_absolute(px, py, &VirtualDesk::current());
                 send(&[mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)]);
                 None
             }
+            InputEvent::Button { .. } | InputEvent::Key { .. } if panel_guard(ev).is_some() => panel_guard(ev),
             InputEvent::Button { button, down } => {
                 if down {
                     self.pressed.button_down(button);
@@ -263,6 +267,86 @@ impl Injector {
 impl Drop for Injector {
     fn drop(&mut self) {
         self.release_all();
+    }
+}
+
+/// Último punto (píxeles del escritorio virtual) al que el otro PC llevó el ratón. El
+/// panel se protege mirando este punto y no `GetCursorPos`: el movimiento inyectado
+/// puede no haberse aplicado aún cuando llega el clic, y entonces el cursor real
+/// estaría en otro sitio.
+static LAST_POINT: std::sync::Mutex<Option<(i32, i32)>> = std::sync::Mutex::new(None);
+
+/// Cuándo hizo clic por última vez el otro PC.
+static LAST_REMOTE_CLICK: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Si el otro PC ha hecho clic hace poco: lo que se pulse ahora en el panel puede ser
+/// suyo y no de la persona de delante.
+pub fn remote_click_recent() -> bool {
+    LAST_REMOTE_CLICK.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+}
+
+fn note_point(x: i32, y: i32) {
+    *LAST_POINT.lock().unwrap() = Some((x, y));
+}
+
+/// Anota a dónde lleva el ratón un evento (para cuando lo aplica la copia elevada).
+pub fn note_move(ev: &InputEvent, monitor: &Monitor) {
+    if let InputEvent::Move { x, y, .. } = *ev {
+        let (px, py) = norm_to_pixel(x, y, monitor);
+        note_point(px, py);
+    }
+}
+
+/// El panel de Reflex Desk de este PC no se toca desde fuera, salvo su botón de
+/// minimizar: así nadie se da permisos ni quita el aviso. Devuelve el aviso si `ev`
+/// es un clic o una tecla que iría al panel.
+pub fn panel_guard(ev: &InputEvent) -> Option<InputNotice> {
+    if let InputEvent::Button { down: true, .. } = *ev {
+        *LAST_REMOTE_CLICK.lock().unwrap() = Some(std::time::Instant::now());
+    }
+    let blocked = match *ev {
+        InputEvent::Button { down: true, .. } => on_protected_panel(),
+        InputEvent::Key { down: true, .. } => foreground_is_ours(),
+        _ => false,
+    };
+    blocked.then_some(InputNotice::ProtectedPanel)
+}
+
+/// Si la ventana de delante es de este proceso (el panel de Reflex Desk).
+fn foreground_is_ours() -> bool {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    pid == std::process::id()
+}
+
+/// Si el puntero está sobre una ventana de este proceso, fuera de la esquina de
+/// arriba a la derecha (donde está el botón de minimizar del panel).
+fn on_protected_panel() -> bool {
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        match *LAST_POINT.lock().unwrap() {
+            Some((x, y)) => pt = POINT { x, y },
+            None => {
+                if GetCursorPos(&mut pt) == 0 {
+                    return false;
+                }
+            }
+        }
+        let hwnd = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != std::process::id() {
+            return false;
+        }
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        GetWindowRect(hwnd, &mut r);
+        // El panel mide 372 puntos de ancho: de ahí sale la escala del monitor.
+        let scale = ((r.right - r.left) as f32 / 372.0).max(1.0);
+        let minimize_corner = ((r.right - pt.x) as f32) < 64.0 * scale && ((pt.y - r.top) as f32) < 60.0 * scale;
+        !minimize_corner
     }
 }
 

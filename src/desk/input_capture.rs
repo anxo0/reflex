@@ -28,6 +28,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::input::{vk_is_extended, InputEvent, MouseButton};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC_EX};
 
 /// Función que recibe cada evento capturado. Se llama desde el hilo del gancho y desde
 /// el que llame a `set_active`, así que debe ser rápida (por ejemplo, `RtcSession::send`
@@ -183,13 +184,31 @@ fn hook_thread(ready: std::sync::mpsc::Sender<Result<u32>>) {
 }
 
 static LOGGED_KEY: AtomicBool = AtomicBool::new(false);
+/// Diagnóstico (sin registrar qué tecla): si el gancho recibe algo y, si estando activo
+/// descarta las teclas, por qué.
+static LOGGED_SEEN: AtomicBool = AtomicBool::new(false);
+static LOGGED_SKIP: AtomicBool = AtomicBool::new(false);
+
+/// Qué proceso tiene la ventana de delante (para el diagnóstico).
+fn foreground_pid() -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    pid
+}
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         let shared = HOOK.lock().ok().and_then(|s| s.clone());
         if let Some(shared) = shared {
-            if let Some(key) = hook_key(k) {
+            if !LOGGED_SEEN.swap(true, Ordering::Relaxed) {
+                crate::logs::log("Teclado: el gancho recibe teclas");
+            }
+            let key = hook_key(k);
+            if key.is_none() && shared.active.load(Ordering::Relaxed) && !LOGGED_SKIP.swap(true, Ordering::Relaxed) {
+                crate::logs::log(format!("Teclado: tecla descartada (inyectada {}, sin código físico {})", k.flags & LLKHF_INJECTED != 0, k.scanCode & 0xFF == 0));
+            }
+            if let Some(key) = key {
                 // Pulsar o soltar sale de `flags` (LLKHF_UP): vale igual para WM_SYSKEY*.
                 let down = k.flags & LLKHF_UP == 0;
                 if shared.capturing() {
@@ -208,7 +227,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                         (shared.sink)(InputEvent::Key { sc: key.0, extended: key.1, down: false });
                         return 1;
                     }
-                } else if !shared.pressed.lock().unwrap().is_empty() {
+                } else if shared.active.load(Ordering::Relaxed) && !LOGGED_SKIP.swap(true, Ordering::Relaxed) {
+                    crate::logs::log(format!("Teclado: activo pero la ventana de delante es de otro proceso ({} y no {})", foreground_pid(), std::process::id()));
+                }
+                if !shared.capturing() && !shared.pressed.lock().unwrap().is_empty() {
                     // Hemos dejado de capturar sin pasar por `set_active(false)` (otra
                     // ventana en primer plano): soltamos en el otro PC lo que quedara.
                     shared.release_pressed();
@@ -217,6 +239,47 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// Segunda vía para el teclado: la ventana de la sesión recoge las teclas que le llegan
+/// (WM_KEYDOWN y compañía, con su código físico) y las manda al otro PC mientras la
+/// captura está activa. El gancho de bajo nivel no es fiable: Windows lo salta si su
+/// hilo no contesta a tiempo, y entonces las teclas llegan a la ventana. Lo que el gancho
+/// se traga ya no llega aquí, así que nada se manda dos veces. Lo que solo ve el gancho
+/// son los atajos de Windows (Win, Alt+Tab).
+pub fn attach_window(hwnd: isize) {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    unsafe { SetWindowSubclass(hwnd as _, Some(window_proc), 0x5245_464B, 0) };
+}
+
+static LOGGED_WINDOW_KEY: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "system" fn window_proc(hwnd: windows_sys::Win32::Foundation::HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
+    if matches!(msg, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP) {
+        let shared = HOOK.lock().ok().and_then(|s| s.clone());
+        if let Some(shared) = shared.filter(|s| s.active.load(Ordering::Acquire)) {
+            let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let scan = ((lparam >> 16) & 0xFF) as u32;
+            let extended = (lparam >> 24) & 1 == 1;
+            if let Some(key) = physical_key(wparam as u32, scan, extended) {
+                if down {
+                    if !LOGGED_WINDOW_KEY.swap(true, Ordering::Relaxed) {
+                        crate::logs::log("Teclado: primera tecla mandada desde la ventana");
+                    }
+                    shared.pressed.lock().unwrap().insert(key);
+                    (shared.sink)(InputEvent::Key { sc: key.0, extended: key.1, down: true });
+                    return 0;
+                }
+                if shared.pressed.lock().unwrap().remove(&key) {
+                    (shared.sink)(InputEvent::Key { sc: key.0, extended: key.1, down: false });
+                    return 0;
+                }
+            }
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 /// Tecla física de un evento del gancho, o `None` si no se debe mandar.
@@ -236,7 +299,15 @@ fn hook_key(k: &KBDLLHOOKSTRUCT) -> Option<PhysKey> {
 fn physical_key(vk: u32, scan: u32, extended_flag: bool) -> Option<PhysKey> {
     let sc = (scan & 0xFF) as u16;
     if sc == 0 {
-        return None; // teclas sin código físico (algunos teclados multimedia)
+        // Algunos teclados y programas que remapean entregan la tecla sin código físico:
+        // se saca de la tecla virtual, con su prefijo E0 si lo tiene (si no, Play/Pausa
+        // saldría como la G). Si tampoco hay, no se manda.
+        let ex = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX) };
+        let sc = (ex & 0xFF) as u16;
+        if sc == 0 {
+            return None;
+        }
+        return Some((sc, (ex >> 8) & 0xFF == 0xE0 || vk_is_extended(vk)));
     }
     Some((sc, extended_flag || vk_is_extended(vk)))
 }
@@ -488,7 +559,41 @@ mod tests {
         // Intro del teclado numérico: depende del bit del gancho.
         assert_eq!(physical_key(0x0D, 0x1C, true), Some((0x1C, true)));
         assert_eq!(physical_key(0x0D, 0x1C, false), Some((0x1C, false)));
-        // Sin código físico: no se manda.
-        assert_eq!(physical_key(0xB3, 0, false), None);
+        // Sin código físico: sale de la tecla virtual, con su E0 (Play/Pausa no es la G).
+        assert_eq!(physical_key(0xB3, 0, false), Some((0x22, true)));
+        assert_eq!(physical_key(0x41, 0, false), Some((0x1E, false)));
+        assert_eq!(physical_key(0xFF, 0, false), None);
+    }
+}
+
+#[cfg(test)]
+mod hook_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_F24};
+
+    /// Pone el gancho, lo activa contra la ventana de delante y pulsa F24 (que no hace
+    /// nada): el gancho tiene que verla y tragársela. Toca el teclado real, así que no
+    /// corre con los demás: `cargo test --bin ReflexDesk hook_sees_keys -- --ignored`.
+    #[test]
+    #[ignore]
+    fn hook_sees_keys() {
+        static SEEN: AtomicUsize = AtomicUsize::new(0);
+        let cap = KeyboardCapture::start(|ev| {
+            if matches!(ev, InputEvent::Key { .. }) {
+                SEEN.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .unwrap();
+        cap.set_window(Some(unsafe { GetForegroundWindow() } as isize));
+        cap.set_active(true);
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_F24, wScan: 0x76, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+        };
+        unsafe { SendInput(2, [key(0), key(KEYEVENTF_KEYUP)].as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        cap.set_active(false);
+        assert_eq!(SEEN.load(Ordering::SeqCst), 2, "el gancho no vio la tecla");
     }
 }

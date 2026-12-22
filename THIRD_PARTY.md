@@ -44,6 +44,7 @@ Las muestras de `src/iphone/aac/testdata/` son una señal de prueba sintética c
 | ring | Apache-2.0 e ISC (incluye código de BoringSSL y OpenSSL bajo licencias tipo ISC y OpenSSL) |
 | rustls-pki-types | MIT o Apache-2.0 |
 | webpki-roots (certificados raíz de Mozilla) | CDLA-Permissive-2.0 |
+| unsafe-libopus (libopus 1.3.1 traducida a Rust: el sonido en Opus) y lo que arrastra: arrayref, num-complex, num-traits | BSD-3-Clause (libopus, de Xiph.Org y otros); arrayref BSD-2-Clause; num-* MIT o Apache-2.0 |
 | subtle | BSD 3-Clause |
 | if-addrs | MIT o BSD 3-Clause |
 | base64 | MIT o Apache-2.0 |

@@ -6,7 +6,7 @@
 <p align="center">
   <a href="https://github.com/anxo0/reflex/releases/latest"><img src="assets/download-reflex.svg" alt="Download Reflex" height="64"></a>
   &nbsp;
-  <a href="https://github.com/anxo0/reflex/releases?q=reflex-desk-v&expanded=true"><img src="assets/download-reflex-desk.svg" alt="Download Reflex Desk" height="64"></a>
+  <a href="https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe"><img src="assets/download-reflex-desk.svg" alt="Download Reflex Desk" height="64"></a>
 </p>
 
 <p align="center"><b>Reflex</b> mirrors and controls your phone on your PC. <b>Reflex Desk</b> is a remote desktop for Windows: one <code>ReflexDesk.exe</code>, nothing to install, and it updates itself.</p>
@@ -93,7 +93,7 @@ Screenshots are saved to `Pictures/Reflex` and recordings to `Videos/Reflex`.
 
 ## Reflex Desk
 
-Remote desktop for Windows, in the spirit of AnyDesk, without the limits. Download `ReflexDesk.exe` from [its releases](https://github.com/anxo0/reflex/releases?q=reflex-desk-v&expanded=true) and open it: nothing to install. The first time it adds itself to the Start menu, and it updates itself.
+Remote desktop for Windows, in the spirit of AnyDesk, without the limits. Download `ReflexDesk.exe` from [its latest release](https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe) and open it: nothing to install. The first time it adds itself to the Start menu, and it updates itself.
 
 - **Your code**: every PC has a 9-digit code. Give it to whoever will connect.
 - **Nobody gets in without you**: each connection asks first, and you decide whether they can use your mouse and keyboard and your clipboard. You can change it or cut at any time from the small panel that stays in a corner.
@@ -103,6 +103,8 @@ Remote desktop for Windows, in the spirit of AnyDesk, without the limits. Downlo
 - **Several screens**: if the other PC has more than one, choose which one you see from the bar.
 - **Full keyboard**: with the session window in front, every key goes to the other PC, Windows key and Alt+Tab included.
 - **Shared clipboard**: copy on one PC, paste on the other.
+- **Sound**: hear what plays on the other PC, if they allow it, and mute it from the bar.
+- **Administrator windows**: the person in front can grant administrator rights from their panel (Windows asks them first), so installers and admin tools can be used too. Their panel can never be clicked from the other PC, except to minimise it.
 - **Full screen** with a bar that slides down when you move the mouse to the top.
 - **Saved PCs** with their last picture, to connect again in one click.
 

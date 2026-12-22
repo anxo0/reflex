@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCur
 use windows::core::Interface as _;
 
 /// Un monitor del PC ayudado.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Monitor {
     pub name: String,
     /// Posición y tamaño en el escritorio virtual, en píxeles físicos.

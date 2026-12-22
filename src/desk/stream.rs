@@ -23,6 +23,7 @@ pub struct Sender {
     stop: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
     estimate: Arc<AtomicU64>,
+    switch: SwitchHandle,
 }
 
 impl Sender {
@@ -30,12 +31,19 @@ impl Sender {
         let stop = Arc::new(AtomicBool::new(false));
         let keyframe = Arc::new(AtomicBool::new(false));
         let estimate = Arc::new(AtomicU64::new(START_BITRATE));
-        let (s, k, e) = (stop.clone(), keyframe.clone(), estimate.clone());
+        let switch: SwitchHandle = Arc::new(std::sync::Mutex::new(None));
+        let (s, k, e, w) = (stop.clone(), keyframe.clone(), estimate.clone(), switch.clone());
         std::thread::Builder::new()
             .name("desk-video-out".into())
-            .spawn(move || send_loop(monitor, prefer_dxgi, &s, &k, &e, out))
+            .spawn(move || send_loop(monitor, prefer_dxgi, &s, &k, &e, &w, out))
             .expect("no se pudo crear el hilo de vídeo");
-        Self { stop, keyframe, estimate }
+        Self { stop, keyframe, estimate, switch }
+    }
+
+    /// Para cambiar de pantalla desde otro hilo: el bucle de vídeo lo recoge en el
+    /// siguiente fotograma, sin parar el envío.
+    pub fn switch_handle(&self) -> SwitchHandle {
+        self.switch.clone()
     }
 
     pub fn request_keyframe(&self) {
@@ -64,7 +72,10 @@ fn fps_for(bps: u64) -> f32 {
     }
 }
 
-fn send_loop(monitor: Monitor, prefer_dxgi: bool, stop: &AtomicBool, keyframe: &AtomicBool, estimate: &AtomicU64, out: impl Fn(Vec<u8>, u64)) {
+/// Pantalla pedida y aún no aplicada por el bucle de vídeo.
+pub type SwitchHandle = Arc<std::sync::Mutex<Option<Monitor>>>;
+
+fn send_loop(monitor: Monitor, prefer_dxgi: bool, stop: &AtomicBool, keyframe: &AtomicBool, estimate: &AtomicU64, switch: &SwitchHandle, out: impl Fn(Vec<u8>, u64)) {
     let mut cap = Capturer::new(monitor, prefer_dxgi);
     crate::logs::log(format!("Vídeo: captura con {} de {}", cap.backend_name(), cap.monitor().name));
     let start = Instant::now();
@@ -77,6 +88,14 @@ fn send_loop(monitor: Monitor, prefer_dxgi: bool, stop: &AtomicBool, keyframe: &
     let mut encode_time = Duration::ZERO;
     let mut tried = 0u32;
     while !stop.load(Ordering::Relaxed) {
+        // Otra pantalla: se cambia solo la captura; el codificador sigue si mide igual,
+        // y la primera imagen va como clave para que se vea al momento.
+        if let Some(m) = switch.lock().unwrap().take() {
+            cap = Capturer::new(m, prefer_dxgi);
+            crate::logs::log(format!("Vídeo: ahora se captura {}", cap.monitor().name));
+            keyframe.store(true, Ordering::Relaxed);
+            last_frame = Instant::now() - Duration::from_secs(1);
+        }
         let Some(frame) = cap.next(Duration::from_millis(16)) else { continue };
         // Tasa objetivo: el 85 % de lo estimado, dentro de unos márgenes.
         let target = (estimate.load(Ordering::Relaxed) * 85 / 100).clamp(MIN_BITRATE, MAX_BITRATE) as u32;

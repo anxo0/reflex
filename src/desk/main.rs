@@ -34,6 +34,8 @@ mod paths;
 mod update;
 
 #[cfg(windows)]
+mod admin;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod call;
@@ -62,6 +64,8 @@ mod rtc;
 #[cfg(windows)]
 mod signal;
 #[cfg(windows)]
+mod sound;
+#[cfg(windows)]
 mod store;
 #[cfg(windows)]
 mod session_io;
@@ -74,6 +78,15 @@ mod ui;
 
 #[cfg(windows)]
 fn main() -> eframe::Result<()> {
+    // Copia con permisos de administrador: solo aplica el ratón y el teclado que le
+    // pasa la app abierta, sin ventana, y se cierra con ella.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--admin") {
+        if let (Some(port), Some(key)) = (args.get(2), args.get(3)) {
+            admin::run_helper(port, key);
+        }
+        return Ok(());
+    }
     app_id::set(dev_profile().unwrap_or(&app_id::DESK));
     if !instance::acquire() {
         return Ok(()); // ya hay un Reflex Desk abierto: se le ha pedido que se muestre

@@ -39,6 +39,10 @@ pub enum Icon {
     Trash,
     Pencil,
     Monitor,
+    /// Altavoz con sonido.
+    Volume,
+    /// Altavoz silenciado.
+    VolumeOff,
 }
 
 fn arc(c: Pos2, r: f32, from_deg: f32, to_deg: f32, steps: usize) -> Vec<Pos2> {
@@ -199,6 +203,16 @@ pub fn icon(painter: &egui::Painter, ic: Icon, rect: Rect, color: Color32) {
             painter.rect_stroke(Rect::from_min_max(p(3.0, 4.0), p(21.0, 16.0)), 2.0 * s, st, StrokeKind::Middle);
             line(vec![p(12.0, 16.0), p(12.0, 20.0)]);
             line(vec![p(8.0, 20.0), p(16.0, 20.0)]);
+        }
+        Icon::Volume | Icon::VolumeOff => {
+            closed(vec![p(11.0, 5.0), p(6.0, 9.0), p(2.0, 9.0), p(2.0, 15.0), p(6.0, 15.0), p(11.0, 19.0)]);
+            if matches!(ic, Icon::Volume) {
+                line(arcp(12.0, 12.0, 5.0, -45.0, 45.0));
+                line(arcp(12.0, 12.0, 9.5, -45.0, 45.0));
+            } else {
+                line(vec![p(16.0, 9.0), p(22.0, 15.0)]);
+                line(vec![p(22.0, 9.0), p(16.0, 15.0)]);
+            }
         }
     }
 }
