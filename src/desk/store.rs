@@ -107,10 +107,12 @@ pub struct Settings {
     /// Si el portapapeles compartido viene activado al aceptar.
     pub clipboard_default: bool,
     pub theme: Theme,
-    /// «Abrir Reflex Desk al iniciar Windows». Desactivado por defecto.
+    /// «Iniciar con el PC». Desactivado por defecto.
     pub autostart: bool,
     /// «Guardar la última imagen de cada pantalla» para las conexiones rápidas.
     pub save_screens: bool,
+    /// Marco de color alrededor de la pantalla mientras alguien está en este PC.
+    pub show_frame: bool,
 }
 
 impl Default for Settings {
@@ -124,6 +126,7 @@ impl Default for Settings {
             theme: Theme::Light,
             autostart: false,
             save_screens: true,
+            show_frame: true,
         }
     }
 }

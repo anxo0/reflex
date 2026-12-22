@@ -152,8 +152,8 @@ pub fn icon(painter: &egui::Painter, ic: Icon, rect: Rect, color: Color32) {
             line(vec![p(2.0, 2.0), p(22.0, 22.0)]);
         }
         Icon::Eye => {
-            let mut pts = arcp(12.0, 22.0, 13.0, 205.0, 335.0);
-            pts.extend(arcp(12.0, 2.0, 13.0, 25.0, 155.0));
+            let mut pts = arcp(12.0, 17.5, 13.0, 205.0, 335.0);
+            pts.extend(arcp(12.0, 6.5, 13.0, 25.0, 155.0));
             closed(pts);
             circle(12.0, 12.0, 3.0);
         }

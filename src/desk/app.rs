@@ -153,6 +153,12 @@ impl DeskApp {
         let perms = Permissions { control: true, clipboard: store.settings.clipboard_default, audio: true };
         // Solo en depuración: `REFLEX_DESK_VISTA=ajustes` abre en Ajustes.
         let (shots_tx, shots_rx) = std::sync::mpsc::channel();
+        if std::env::args().any(|a| a == AT_START) {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        if store.settings.autostart && !cfg!(debug_assertions) {
+            refresh_autostart();
+        }
         let view = if cfg!(debug_assertions) && std::env::var("REFLEX_DESK_VISTA").is_ok_and(|v| v == "ajustes") { View::Settings } else { View::Home };
         Self {
             identity,
@@ -267,7 +273,9 @@ impl eframe::App for DeskApp {
 
         if helped_live {
             self.panel_view(ui, &p, &mut acts);
-            self.control_frame(&ctx, &p);
+            if self.store.settings.show_frame {
+                self.control_frame(&ctx, &p);
+            }
         } else if viewing {
             self.session_view(ui, &p, &mut acts);
         } else {
@@ -405,6 +413,10 @@ impl DeskApp {
         }
         if !cfg!(debug_assertions) {
             return;
+        }
+        // `REFLEX_DESK_MARCO`: quita el marco entre los segundos 3 y 6 de la sesión.
+        if let (State::Live { since, .. }, true) = (&self.call.state, std::env::var_os("REFLEX_DESK_MARCO").is_some()) {
+            self.store.settings.show_frame = !(3..6).contains(&since.elapsed().as_secs());
         }
         if let Some(secs) = std::env::var("REFLEX_DESK_CORTAR").ok().and_then(|s| s.parse::<u64>().ok()) {
             if let State::Live { since, .. } = &self.call.state {
@@ -1726,7 +1738,7 @@ fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Scre
 // ---------------------------------------------------------------------------
 // Tu PC en una conexión: panel flotante y marco.
 
-const PANEL_SIZE: egui::Vec2 = egui::Vec2::new(372.0, 400.0);
+const PANEL_SIZE: egui::Vec2 = egui::Vec2::new(372.0, 540.0);
 /// Tamaño mínimo de la ventana normal.
 pub const WINDOW_MIN: egui::Vec2 = egui::Vec2::new(480.0, 600.0);
 
@@ -1828,7 +1840,7 @@ impl DeskApp {
             // Permisos de administrador: solo con control, y solo los da quien está delante.
             if let Some(io) = self.call.io.as_ref().filter(|_| perms.control) {
                 use crate::admin::AdminState;
-                let y = r.top() + 270.0;
+                let y = r.top() + 238.0;
                 let state = io.admin().map(|a| a.state());
                 let (label, hint) = match state {
                     Some(AdminState::Asking) => ("Esperando…", "Acepta el aviso de Windows"),
@@ -1853,6 +1865,23 @@ impl DeskApp {
                 if state == Some(AdminState::Asking) || remote_busy {
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
+            }
+            // Ajustes rápidos: lo que se quiere tocar sin salir de la conexión.
+            let y = r.bottom() - 24.0 - 50.0 - 24.0 - 112.0;
+            ui.painter().text(pos2(x, y + 8.0), Align2::LEFT_CENTER, "Ajustes rápidos", font(15.0, Weight::Semibold), p.on_peer);
+            let mut quick = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, y + 26.0), vec2(w, 86.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+            quick.spacing_mut().item_spacing.y = 8.0;
+            let s = &mut self.store.settings;
+            let before = (s.show_frame, s.theme);
+            ui::switch_row(&mut quick, p, &mut s.show_frame, "Mostrar el marco en la pantalla", false, w);
+            // El marco avisa de que hay alguien dentro: no lo quita un clic del otro PC.
+            if before.0 && !s.show_frame && crate::input_inject::remote_click_recent() {
+                s.show_frame = true;
+            }
+            theme_picker(&mut quick, p, &mut s.theme, "Sistema");
+            let changed = before != (s.show_frame, s.theme);
+            if changed {
+                self.store.save_settings();
             }
             // Cortar.
             let cut = Button::new("Cortar", Variant::Danger).wide(w);
@@ -2055,6 +2084,19 @@ impl DeskApp {
             ui.allocate_exact_size(vec2(panel_w - 56.0, 72.0), Sense::hover());
         });
 
+        section(ui, p, "General", "", two_cols, panel_w, false, |ui| {
+            setting_row(ui, p, panel_w, "Iniciar con el PC", "Se abre minimizado al encender el PC, y así tu código funciona desde el principio.", |ui| {
+                if ui::switch(ui, p, &mut s.autostart, false, true).changed() {
+                    set_autostart(AUTOSTART_NAME, s.autostart);
+                    changed = true;
+                }
+            });
+            setting_row(ui, p, panel_w, "Tema", "", |ui| changed |= theme_picker(ui, p, &mut s.theme, "El del sistema"));
+            setting_row(ui, p, panel_w, "Mostrar el marco en la pantalla", "El borde de color y el aviso de arriba mientras alguien está en tu PC.", |ui| {
+                changed |= ui::switch(ui, p, &mut s.show_frame, false, true).changed();
+            });
+        });
+
         section(ui, p, "Cuando alguien quiera entrar", "Nunca entra nadie sin que lo aceptes en ese momento.", two_cols, panel_w, true, |ui| {
             use crate::store::AcceptMode as A;
             if ui::radio(ui, p, s.accept == A::AskAlways, "Preguntarme siempre", "Ves quién es y decides. Si no contestas en 30 segundos, se rechaza sola.", panel_w - 56.0).clicked() {
@@ -2088,27 +2130,6 @@ impl DeskApp {
         section(ui, p, "Portapapeles", "Lo que viene marcado al aceptar a alguien. Lo puedes cambiar en cada conexión.", two_cols, panel_w, false, |ui| {
             setting_row(ui, p, panel_w, "Dejar usar mi portapapeles", "Solo texto, en los dos sentidos.", |ui| {
                 if ui::switch(ui, p, &mut s.clipboard_default, false, true).changed() {
-                    changed = true;
-                }
-            });
-        });
-
-        section(ui, p, "General", "", two_cols, panel_w, false, |ui| {
-            use crate::store::Theme as T;
-            setting_row(ui, p, panel_w, "Tema", "", |ui| {
-                let cur = match s.theme {
-                    T::Light => 0,
-                    T::Dark => 1,
-                    T::System => 2,
-                };
-                if let Some(i) = ui::segmented(ui, p, cur, &["Claro", "Oscuro", "El del sistema"], 42.0) {
-                    s.theme = [T::Light, T::Dark, T::System][i];
-                    changed = true;
-                }
-            });
-            setting_row(ui, p, panel_w, "Abrir Reflex Desk al iniciar Windows", "Así tu código funciona desde que enciendes el PC.", |ui| {
-                if ui::switch(ui, p, &mut s.autostart, false, true).changed() {
-                    set_autostart(s.autostart);
                     changed = true;
                 }
             });
@@ -2407,23 +2428,82 @@ fn diagnostics(version: &str) -> String {
     format!("Reflex Desk {version}\n{os}\nServidor: {}\nPantallas: {monitors}\n", crate::config::server_url())
 }
 
-/// «Abrir Reflex Desk al iniciar Windows»: valor «Reflex Desk» en Run del usuario
-/// (el mismo nombre que usa el instalador).
-fn set_autostart(on: bool) {
+/// Claro, oscuro o el del sistema. Devuelve si ha cambiado.
+fn theme_picker(ui: &mut Ui, p: &Palette, theme: &mut crate::store::Theme, system: &str) -> bool {
+    use crate::store::Theme as T;
+    let all = [T::Light, T::Dark, T::System];
+    let cur = all.iter().position(|t| t == theme).unwrap_or(0);
+    match ui::segmented(ui, p, cur, &["Claro", "Oscuro", system], 42.0) {
+        Some(i) => {
+            *theme = all[i];
+            true
+        }
+        None => false,
+    }
+}
+
+/// Nombre del valor en Run. Las copias de pruebas no tocan el de la app de verdad.
+const AUTOSTART_NAME: &str = if cfg!(debug_assertions) { "Reflex Desk (pruebas)" } else { "Reflex Desk" };
+/// Con este argumento se abre minimizado: es como lo lanza Windows al encender.
+pub const AT_START: &str = "--inicio";
+
+/// «Iniciar con el PC»: un valor en Run del usuario.
+fn set_autostart(name: &str, on: bool) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    let result = if on {
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    // Aquí apunta el Administrador de tareas lo que se ha desactivado a mano: si queda,
+    // Windows no lo abre aunque esté en Run.
+    const APPROVED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    let reg = |args: &[&str]| std::process::Command::new("reg").args(args).creation_flags(CREATE_NO_WINDOW).output().map(|o| o.status.success());
+    let _ = reg(&["delete", APPROVED, "/v", name, "/f"]);
+    let done = if on {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-        std::process::Command::new("reg").args(["add", key, "/v", "Reflex Desk", "/t", "REG_SZ", "/d", &format!("\"{exe}\""), "/f"]).creation_flags(CREATE_NO_WINDOW).status()
+        reg(&["add", KEY, "/v", name, "/t", "REG_SZ", "/d", &format!("\"{exe}\" {AT_START}"), "/f"])
     } else {
-        std::process::Command::new("reg").args(["delete", key, "/v", "Reflex Desk", "/f"]).creation_flags(CREATE_NO_WINDOW).status()
+        reg(&["delete", KEY, "/v", name, "/f"])
     };
-    if let Err(e) = result {
-        crate::logs::log(format!("Arranque con Windows: {e}"));
+    match done {
+        Ok(true) => crate::logs::log(format!("Iniciar con el PC: {}", if on { "activado" } else { "desactivado" })),
+        Ok(false) => crate::logs::log("Iniciar con el PC: Windows no ha dejado cambiarlo"),
+        Err(e) => crate::logs::log(format!("Iniciar con el PC: {e}")),
     }
+}
+
+/// Si está activado, apunta el sitio donde está ahora el exe, por si se ha movido, y el
+/// arranque minimizado. No cambia lo que se haya desactivado en el Administrador de tareas.
+fn refresh_autostart() {
+    use std::os::windows::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let value = format!("\"{}\" {AT_START}", exe.display());
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("reg")
+            .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", AUTOSTART_NAME, "/t", "REG_SZ", "/d", &value, "/f"])
+            .creation_flags(0x0800_0000)
+            .output();
+    });
 }
 
 /// Menú de los tres puntos de las conexiones rápidas.
 const MENU_W: f32 = 232.0;
 const MENU_H: f32 = 8.0 + 44.0 * 3.0 + 8.0;
+
+#[cfg(test)]
+mod autostart_tests {
+    /// Pone y quita de verdad un valor de pruebas en Run.
+    #[test]
+    fn iniciar_con_el_pc_se_apunta_y_se_quita() {
+        let name = format!("Reflex Desk (test {})", std::process::id());
+        let read = || {
+            let o = std::process::Command::new("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", &name]).output().unwrap();
+            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        super::set_autostart(&name, true);
+        let on = read();
+        super::set_autostart(&name, false);
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.file_name().unwrap().to_string_lossy();
+        assert!(on.is_some_and(|v| v.contains(&format!("{exe}\" --inicio"))));
+        assert!(read().is_none());
+    }
+}
