@@ -19,7 +19,7 @@ pub struct AppId {
     /// Versión de esta app. Reflex usa la de Cargo.toml; Reflex Desk lleva la suya
     /// (`src/desk/VERSION`) porque se publica por separado.
     pub version: &'static str,
-    /// Comienzo de los tags de sus releases: `v0.1.8` para Reflex, `desk-v0.1.8` para Desk.
+    /// Comienzo de los tags de sus releases: `v0.1.8` para Reflex, `reflex-desk-v0.1.9` para Desk.
     pub tag_prefix: &'static str,
 }
 
@@ -41,7 +41,7 @@ pub const DESK: AppId = AppId {
     instance_tag: "ReflexDesk-7C41A9E2",
     asset_prefix: "ReflexDesk",
     version: include_str!("desk/VERSION"),
-    tag_prefix: "desk-v",
+    tag_prefix: "reflex-desk-v",
 };
 
 static CURRENT: OnceLock<&'static AppId> = OnceLock::new();

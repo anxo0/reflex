@@ -14,9 +14,9 @@ use openh264::formats::{BgraSliceU8, YUVBuffer};
 use crate::capture::Frame;
 use crate::h264::H264Decoder;
 
-/// Ancho máximo que se envía. Por encima (2K, 4K) se reduce a la mitad: con OpenH264
-/// por software, codificar pantallas más grandes no llega a 30 fps.
-pub const MAX_WIDTH: usize = 1920;
+/// Ancho máximo que se envía. Las pantallas 2K (2560) van enteras; por encima (4K) se
+/// reduce a la mitad: con OpenH264 por software no llegaría a 30 fps.
+pub const MAX_WIDTH: usize = 2560;
 
 pub struct Encoder {
     enc: openh264::encoder::Encoder,

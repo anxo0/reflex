@@ -3,12 +3,12 @@ name: CI
 # En cada push y PR: compilar y probar. Dos clases de versión, cada una con su release:
 # - Tag v* (v0.1.8): Reflex. Instalador y portable de Windows, APK de Android y binarios
 #   de Linux y macOS, con sus SHA-256 en las notas. Es siempre la «Latest».
-# - Tag desk-v* (desk-v0.1.8): Reflex Desk. Solo ReflexDesk.exe, compilado en Windows. Su
+# - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. Solo ReflexDesk.exe, compilado en Windows. Su
 #   versión está en src/desk/VERSION y tiene que coincidir con el tag.
 on:
   push:
     branches: [main]
-    tags: ["v*", "desk-v*"]
+    tags: ["v*", "reflex-desk-v*"]
   pull_request:
 
 permissions:
@@ -17,7 +17,7 @@ permissions:
 jobs:
   # Servidor de Reflex Desk (Cloudflare Workers): tipos y pruebas en workerd.
   server:
-    if: ${{ !startsWith(github.ref, 'refs/tags/desk-v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -34,7 +34,7 @@ jobs:
       - run: npx vitest run
 
   build:
-    if: ${{ !startsWith(github.ref, 'refs/tags/desk-v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
     strategy:
       fail-fast: false
       matrix:
@@ -118,7 +118,7 @@ jobs:
           files: ${{ matrix.artifact }}
 
   android:
-    if: ${{ !startsWith(github.ref, 'refs/tags/desk-v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -161,7 +161,7 @@ jobs:
   # Reflex Desk: solo el exe, en su propia release. No es la «Latest» (lo es la de Reflex,
   # que las versiones antiguas de Reflex leen de releases/latest).
   desk:
-    if: startsWith(github.ref, 'refs/tags/desk-v')
+    if: startsWith(github.ref, 'refs/tags/reflex-desk-v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -170,7 +170,7 @@ jobs:
       - name: Versión
         shell: bash
         run: |
-          v="${GITHUB_REF_NAME#desk-v}"
+          v="${GITHUB_REF_NAME#reflex-desk-v}"
           if [ "$(cat src/desk/VERSION)" != "$v" ]; then echo "src/desk/VERSION no es $v"; exit 1; fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
       - run: cargo test --bin ReflexDesk

@@ -15,9 +15,9 @@ use crate::capture::{Capturer, Monitor};
 use crate::codec::{Decoder, Encoder, Rgba};
 
 /// Tasa con la que se empieza, antes de que llegue la primera estimación.
-const START_BITRATE: u64 = 3_000_000;
+const START_BITRATE: u64 = 5_000_000;
 const MIN_BITRATE: u64 = 400_000;
-const MAX_BITRATE: u64 = 8_000_000;
+const MAX_BITRATE: u64 = 16_000_000;
 
 pub struct Sender {
     stop: Arc<AtomicBool>,
@@ -57,8 +57,9 @@ impl Drop for Sender {
 /// bajan primero los fps (como RustDesk) y la nitidez se mantiene.
 fn fps_for(bps: u64) -> f32 {
     match bps {
-        0..800_000 => 10.0,
-        800_000..1_500_000 => 15.0,
+        0..1_500_000 => 10.0,
+        1_500_000..3_000_000 => 15.0,
+        3_000_000..5_000_000 => 24.0,
         _ => 30.0,
     }
 }

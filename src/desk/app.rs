@@ -73,6 +73,8 @@ pub struct DeskApp {
     sent_monitor: Option<crate::capture::Monitor>,
     /// Viendo otro PC a pantalla completa.
     fullscreen: bool,
+    /// Si la ventana estaba maximizada al entrar en pantalla completa.
+    was_maximized: bool,
     /// Último aviso de ventana de administrador sin cerrar (sesión).
     session_warning: Option<String>,
     /// Última imagen de la pantalla de cada equipo (`None`: no hay).
@@ -154,6 +156,7 @@ impl DeskApp {
             panel: None,
             sent_monitor: None,
             fullscreen: false,
+            was_maximized: false,
             session_warning: None,
             thumbs: Default::default(),
             menu: None,
@@ -1253,7 +1256,10 @@ impl DeskApp {
         let mut ctrl_alt_del = false;
         let mut cut = false;
         let mut toggle_full = false;
+        let mut choose: Option<usize> = None;
         let full = self.fullscreen;
+        // Pantallas del otro PC: el selector solo sale si tiene más de una.
+        let screens = self.call.io.as_ref().and_then(|io| io.screens()).filter(|s| s.list.len() > 1);
 
         if !full {
             egui::Panel::top("barra-sesion").exact_size(64.0).frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
@@ -1297,6 +1303,12 @@ impl DeskApp {
                 if cad.show_at(ui, p, pos2(right, cy - 21.0)).clicked() {
                     ctrl_alt_del = true;
                 }
+                if let Some(sc) = &screens {
+                    right -= 8.0 + screen_picker_width(sc);
+                    if let Some(i) = screen_picker(ui, p, pos2(right, cy - 21.0), sc, false) {
+                        choose = Some(i);
+                    }
+                }
                 ui::drag_area(ui, Rect::from_min_max(pos2(x, r.top()), pos2(right - 8.0, r.bottom())));
                 if let Some(a) = ui::window_buttons(ui, p, r.right(), r.top() + 10.0) {
                     ui::apply_window_action(ui.ctx(), a);
@@ -1332,39 +1344,80 @@ impl DeskApp {
                 ui::toast(ui, p, area.center().x, area.bottom() - 72.0 - 45.0, ToastKind::Normal, Icon::Eye, &msg, None);
             }
             if full {
-                // En pantalla completa: arriba, al acercar el ratón, salir y cortar.
-                let hover = ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| h.y < area.top() + 60.0);
-                if hover {
-                    // El ancho sale de lo que lleva dentro: con un nombre largo no se monta.
+                // En pantalla completa: arriba, al acercar el ratón, una isla que baja con
+                // salir, el nombre, las pantallas, Ctrl+Alt+Supr y cortar.
+                let hover_y = ui.input(|i| i.pointer.hover_pos()).map(|h| h.y);
+                // Sale al tocar el borde de arriba y se queda mientras el ratón esté cerca.
+                let key = ui.scope_id().with("isla");
+                let open_before = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+                let near = hover_y.is_some_and(|y| y < area.top() + if open_before { 84.0 } else { 6.0 });
+                ui.ctx().data_mut(|d| d.insert_temp(key, near));
+                let t = ui.ctx().animate_bool_with_time_and_easing(key, near, 0.22, egui::emath::easing::cubic_out);
+                if t > 0.0 {
                     let nf = font(14.0, Weight::Semibold);
-                    let cut_r = Button::new("Cortar", Variant::Danger).icon(Icon::Unplug).height(36.0);
+                    let cut_r = Button::new("Cortar", Variant::Danger).height(36.0);
+                    let cad_r = Button::new("Ctrl+Alt+Supr", Variant::Quiet).height(36.0).enabled(control);
                     let cw = cut_r.size(ui).x;
-                    let nw = ui::text_size(ui, &name, &nf).x.min(360.0);
-                    let w = 6.0 + 36.0 + 10.0 + nw + 20.0 + cw + 6.0;
-                    let r = Rect::from_center_size(pos2(area.center().x, area.top() + 30.0), vec2(w, 48.0));
-                    ui::card(ui, p, r, 24.0);
+                    let kw = cad_r.size(ui).x;
+                    let sw = screens.as_ref().map(|s| screen_picker_width(s) + 10.0).unwrap_or(0.0);
+                    let nw = ui::text_size(ui, &name, &nf).x.min(320.0);
+                    let w = 6.0 + 36.0 + 10.0 + nw + 20.0 + sw + kw + 8.0 + cw + 6.0;
+                    // Baja desde fuera de la pantalla y aparece a la vez.
+                    let y = area.top() - 40.0 + 70.0 * t;
+                    let r = Rect::from_center_size(pos2(area.center().x, y), vec2(w, 48.0));
+                    let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("isla-capa"));
+                    let mut bar = ui.new_child(UiBuilder::new().layer_id(layer).max_rect(r));
+                    bar.set_opacity(t);
+                    ui::card(&mut bar, p, r, 24.0);
                     let exit = Rect::from_min_size(pos2(r.left() + 6.0, r.center().y - 18.0), vec2(36.0, 36.0));
-                    let eresp = ui.interact(exit, ui.scope_id().with("salir-completa"), Sense::click());
-                    ui::paint_icon_button(ui, p, Icon::Minimize, exit, &eresp, 16.0, p.ink, 18.0);
+                    let eresp = bar.interact(exit, bar.scope_id().with("salir-completa"), Sense::click());
+                    ui::paint_icon_button(&mut bar, p, Icon::Minimize, exit, &eresp, 16.0, p.ink, 18.0);
                     if eresp.clicked() {
                         toggle_full = true;
                     }
                     let name_rect = Rect::from_min_size(pos2(exit.right() + 10.0, r.top()), vec2(nw, r.height()));
-                    ui.painter().with_clip_rect(name_rect).text(pos2(name_rect.left(), r.center().y), Align2::LEFT_CENTER, &name, nf, p.ink);
-                    if cut_r.show_at(ui, p, pos2(r.right() - 6.0 - cw, r.center().y - 18.0)).clicked() {
+                    bar.painter().with_clip_rect(name_rect).text(pos2(name_rect.left(), r.center().y), Align2::LEFT_CENTER, &name, nf, p.ink);
+                    let mut x = name_rect.right() + 20.0;
+                    if let Some(sc) = &screens {
+                        if let Some(i) = screen_picker(&mut bar, p, pos2(x, r.center().y - 18.0), sc, true) {
+                            choose = Some(i);
+                        }
+                        x += sw;
+                    }
+                    if cad_r.show_at(&mut bar, p, pos2(x, r.center().y - 18.0)).clicked() {
+                        ctrl_alt_del = true;
+                    }
+                    if cut_r.show_at(&mut bar, p, pos2(r.right() - 6.0 - cw, r.center().y - 18.0)).clicked() {
                         cut = true;
                     }
                     // Los clics en la barra son para la barra, no para el otro PC.
-                    if ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| r.contains(h)) {
+                    if ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| r.expand(8.0).contains(h)) {
                         over_bar = true;
                     }
+                    ui.ctx().request_repaint();
                 }
             }
         });
-        drive_remote_input(&mut self.remote_input, &self.call, &ctx, if over_bar { None } else { image_rect }, ctrl_alt_del);
+        drive_remote_input(&mut self.remote_input, &self.call, &ctx, image_rect, over_bar, ctrl_alt_del);
+        if let Some(i) = choose {
+            self.call.choose_screen(i);
+        }
         if toggle_full {
             self.fullscreen = !self.fullscreen;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            if self.fullscreen {
+                // Maximizada, Windows le deja el tamaño sin la barra de tareas y queda
+                // una franja abajo: se quita el maximizado antes y se vuelve a poner al salir.
+                self.was_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                if self.was_maximized {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                if self.was_maximized {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                }
+            }
         }
         if cut {
             acts.push(Act::HangUp);
@@ -1373,9 +1426,10 @@ impl DeskApp {
     }
 }
 
-/// Manda ratón y teclado al otro PC si nos deja controlarlo. El teclado solo se
-/// captura con la ventana enfocada y el puntero sobre la imagen.
-fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context, image: Option<Rect>, ctrl_alt_del: bool) {
+/// Manda ratón y teclado al otro PC si nos deja controlarlo. El teclado va al otro PC
+/// siempre que la ventana de la sesión esté delante (como en AnyDesk), esté donde esté
+/// el ratón. El ratón solo cuenta sobre la imagen y fuera de la barra.
+fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context, image: Option<Rect>, over_bar: bool, ctrl_alt_del: bool) {
     let Some(sink) = call.input_sink() else { return };
     let send = move |ev: crate::input::InputEvent| sink(ev.channel(), ev.encode());
     let control = call.io.as_ref().and_then(|io| io.remote_perms()).is_some_and(|p| p.control);
@@ -1391,16 +1445,17 @@ fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context,
             Err(e) => crate::logs::log(format!("Teclado: no se pudo capturar ({e:#})")),
         }
     }
-    let (focused, hover) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.pointer.hover_pos()));
-    let over = hover.is_some_and(|p| image.contains(p));
+    let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
     if let Some(k) = &input.keyboard {
-        k.set_active(focused && over);
+        k.set_active(focused);
     }
-    let events = ctx.input(|i| input.pointer.translate_events(&i.events, i.pointer.hover_pos(), image));
-    for ev in events {
-        send(ev);
+    if !over_bar {
+        let events = ctx.input(|i| input.pointer.translate_events(&i.events, i.pointer.hover_pos(), image));
+        for ev in events {
+            send(ev);
+        }
     }
-    if !focused {
+    if !focused || over_bar {
         for ev in input.pointer.release() {
             send(ev);
         }
@@ -1408,6 +1463,37 @@ fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context,
     if ctrl_alt_del {
         send(crate::input::InputEvent::CtrlAltDel);
     }
+}
+
+/// Ancho del selector de pantallas.
+fn screen_picker_width(s: &crate::session_io::Screens) -> f32 {
+    4.0 + s.list.len() as f32 * 40.0
+}
+
+/// Botones «1», «2»... con la pantalla que se ve marcada. Devuelve la que se pulse.
+fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Screens, light: bool) -> Option<usize> {
+    let w = screen_picker_width(s);
+    let r = Rect::from_min_size(at, vec2(w, 36.0));
+    ui.painter().rect_filled(r, CornerRadius::same(18), if light { p.well } else { p.peer_slot });
+    let mut picked = None;
+    for (i, info) in s.list.iter().enumerate() {
+        let b = Rect::from_min_size(pos2(r.left() + 2.0 + i as f32 * 40.0, r.top() + 2.0), vec2(40.0, 32.0));
+        let resp = ui.interact(b, ui.scope_id().with(("pantalla", i)), Sense::click()).on_hover_text(format!(
+            "Pantalla {}{}: {}x{}",
+            i + 1,
+            if info.primary { " (principal)" } else { "" },
+            info.width,
+            info.height
+        ));
+        let on = i == s.current;
+        let (fill, ink) = if on { (p.brand, p.on_brand) } else if resp.hovered() { (p.hover, if light { p.ink } else { p.on_peer }) } else { (Color32::TRANSPARENT, if light { p.ink } else { p.on_peer }) };
+        ui.painter().rect_filled(b, CornerRadius::same(16), fill);
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, (i + 1).to_string(), font(14.0, Weight::Semibold), ink);
+        if resp.clicked() && !on {
+            picked = Some(i);
+        }
+    }
+    picked
 }
 
 // ---------------------------------------------------------------------------
@@ -1497,6 +1583,10 @@ impl DeskApp {
         let name = self.name_of(&remote.code, &remote.name);
         let control = self.call.perms.control;
         let ppp = ctx.pixels_per_point();
+        // La pantalla que se envía puede cambiar si el otro PC elige otra.
+        if let Some(m) = self.call.io.as_ref().and_then(|io| io.monitor()) {
+            self.sent_monitor = Some(m);
+        }
         let (pos, size) = match &self.sent_monitor {
             Some(m) => (pos2(m.left as f32 / ppp, m.top as f32 / ppp), vec2(m.width as f32 / ppp, m.height as f32 / ppp)),
             None => (pos2(0.0, 0.0), ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1920.0, 1080.0))),

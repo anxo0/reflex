@@ -336,6 +336,7 @@ impl Call {
     /// Eventos de la sesión WebRTC. Devuelve los datos recibidos para que los
     /// atiendan la entrada, el portapapeles, etc.
     pub fn poll_session(&mut self) -> Vec<(Channel, Vec<u8>)> {
+        self.switch_screen();
         let mut data = Vec::new();
         let mut closed = None;
         let mut connected = false;
@@ -387,7 +388,8 @@ impl Call {
                 let mut sent_monitor = None;
                 let media = match role {
                     Role::Helped => {
-                        let monitor = crate::capture::monitors().into_iter().next();
+                        let mons = crate::capture::monitors();
+                        let monitor = mons.iter().find(|m| m.primary).or(mons.first()).cloned();
                         match monitor {
                             Some(m) => {
                                 sent_monitor = Some(m.clone());
@@ -406,7 +408,8 @@ impl Call {
                     }
                 };
                 let shared = crate::session_io::Shared::new(self.perms);
-                session.set_hook(Some(Box::new(crate::session_io::SessionIo::new(role, shared.clone(), sent_monitor, session.data_sink()))));
+                shared.set_monitor(sent_monitor);
+                session.set_hook(Some(Box::new(crate::session_io::SessionIo::new(role, shared.clone(), session.data_sink()))));
                 self.io = Some(shared);
                 self.state = State::Live { remote, role, session, since: Instant::now(), media };
             }
@@ -425,6 +428,25 @@ impl Call {
             self.io = None;
         }
         data
+    }
+
+    /// Ayudado: si el otro PC ha pedido ver otra pantalla, se cambia la captura.
+    fn switch_screen(&mut self) {
+        let Some(io) = &self.io else { return };
+        let State::Live { session, media: media @ Media::Sending(_), .. } = &mut self.state else { return };
+        let Some(i) = io.take_switch() else { return };
+        let Some(m) = crate::capture::monitors().get(i).cloned() else { return };
+        if io.monitor().as_ref() == Some(&m) {
+            return;
+        }
+        crate::logs::log(format!("Vídeo: se cambia a la pantalla {} ({}x{})", i + 1, m.width, m.height));
+        io.set_monitor(Some(m.clone()));
+        *media = Media::Sending(crate::stream::Sender::start(m, true, session.video_sink()));
+    }
+
+    /// Que ayuda: pide ver otra pantalla del otro PC.
+    pub fn choose_screen(&self, i: usize) {
+        self.send(Channel::Ctl, crate::session_io::encode_choose(i));
     }
 
     /// Termina por algo que no es un clic de aquí, rellenando la duración.

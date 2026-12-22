@@ -22,7 +22,7 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, MSG, PM_NOREMOVE,
     WH_KEYBOARD_LL, WM_QUIT,
 };
@@ -52,7 +52,15 @@ impl Shared {
             return false;
         }
         let w = self.window.load(Ordering::Acquire);
-        w == 0 || unsafe { GetForegroundWindow() } as isize == w
+        let fg = unsafe { GetForegroundWindow() };
+        if w != 0 {
+            return fg as isize == w;
+        }
+        // Solo si la ventana de delante es nuestra: si la app tarda un fotograma en
+        // desactivar, las teclas de otra ventana no se pierden.
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(fg, &mut pid) };
+        pid == std::process::id()
     }
 
     /// Manda soltar todas las teclas que el otro PC tiene pulsadas por nosotros.
@@ -119,6 +127,9 @@ impl KeyboardCapture {
     /// seguían pulsadas. Se puede llamar en cada fotograma: si no cambia, no hace nada.
     pub fn set_active(&self, on: bool) {
         let was = self.shared.active.swap(on, Ordering::AcqRel);
+        if was != on {
+            crate::logs::log(format!("Teclado: captura {}", if on { "activa" } else { "parada" }));
+        }
         if was && !on {
             self.shared.release_pressed();
         }
@@ -158,6 +169,7 @@ fn hook_thread(ready: std::sync::mpsc::Sender<Result<u32>>) {
             return;
         }
         let _ = ready.send(Ok(GetCurrentThreadId()));
+        crate::logs::log("Teclado: gancho puesto");
         loop {
             let r = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
             if r == 0 || r == -1 {
@@ -170,6 +182,8 @@ fn hook_thread(ready: std::sync::mpsc::Sender<Result<u32>>) {
     }
 }
 
+static LOGGED_KEY: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
@@ -180,6 +194,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                 let down = k.flags & LLKHF_UP == 0;
                 if shared.capturing() {
                     if down {
+                        if !LOGGED_KEY.swap(true, Ordering::Relaxed) {
+                            crate::logs::log("Teclado: primera tecla mandada al otro PC");
+                        }
                         shared.pressed.lock().unwrap().insert(key);
                         (shared.sink)(InputEvent::Key { sc: key.0, extended: key.1, down: true });
                         return 1; // tragada: no llega a este PC
@@ -204,9 +221,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
 
 /// Tecla física de un evento del gancho, o `None` si no se debe mandar.
 fn hook_key(k: &KBDLLHOOKSTRUCT) -> Option<PhysKey> {
-    // Lo que inyectan otros programas (o nosotros, si este PC también es el ayudado)
-    // no es del teclado de la persona.
-    if k.flags & LLKHF_INJECTED != 0 {
+    // Lo que mete Reflex Desk (si este PC también es el ayudado) no es de la persona.
+    // Lo que inyectan otros programas sí se manda: los que remapean el teclado
+    // (PowerToys, AutoHotkey, el software del teclado) reescriben cada pulsación.
+    if k.flags & LLKHF_INJECTED != 0 && k.dwExtraInfo == super::input_inject::EXTRA_INFO {
         return None;
     }
     physical_key(k.vkCode, k.scanCode, k.flags & LLKHF_EXTENDED != 0)

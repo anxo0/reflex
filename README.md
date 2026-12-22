@@ -6,14 +6,19 @@
 <p align="center">
   <a href="https://github.com/anxo0/reflex/releases/latest"><img src="assets/download-reflex.svg" alt="Download Reflex" height="64"></a>
   &nbsp;
-  <a href="https://github.com/anxo0/reflex/releases?q=desk-v&expanded=true"><img src="assets/download-reflex-desk.svg" alt="Download Reflex Desk" height="64"></a>
+  <a href="https://github.com/anxo0/reflex/releases?q=reflex-desk-v&expanded=true"><img src="assets/download-reflex-desk.svg" alt="Download Reflex Desk" height="64"></a>
 </p>
 
 <p align="center"><b>Reflex</b> mirrors and controls your phone on your PC. <b>Reflex Desk</b> is a remote desktop for Windows: one <code>ReflexDesk.exe</code>, nothing to install, and it updates itself.</p>
 
-Mirror and control your phone's screen on your PC. **Free, open source, no time limits**: no accounts, no ads, no watermarks.
+**Free, open source, no time limits**: no accounts, no ads, no watermarks. Written in Rust.
 
-Written in Rust. Runs on Windows, Linux and macOS. Available in English and Spanish (it follows your system language and can be changed in Settings).
+- [Reflex](#reflex): your phone's screen on your PC
+- [Reflex Desk](#reflex-desk): another PC's screen on yours
+
+## Reflex
+
+Mirror and control your phone's screen on your PC. Runs on Windows, Linux and macOS. Available in English and Spanish (it follows your system language and can be changed in Settings).
 
 | Platform | Status |
 |---|---|
@@ -21,7 +26,7 @@ Written in Rust. Runs on Windows, Linux and macOS. Available in English and Span
 | Android, cast from the phone (Miracast or Reflex app) | Beta |
 | iPhone / iPad (AirPlay) | Testing: video and audio, see [docs/IPHONE.md](docs/IPHONE.md) |
 
-## Features (Android)
+### Features (Android)
 
 - Real-time screen mirroring (H.264, up to 120 fps)
 - **Full mouse and keyboard control**: tap, swipe, scroll and type
@@ -36,7 +41,7 @@ Written in Rust. Runs on Windows, Linux and macOS. Available in English and Span
 - Full screen (F11)
 - Nothing to install on the phone
 
-## Getting started
+## Getting started with Reflex
 
 1. Download Reflex from [Releases](../../releases) and open it.
 2. The first time, click **Download and start** (Google's adb and the scrcpy server, about 15 MB).
@@ -85,6 +90,23 @@ Only one Reflex runs at a time: opening it again brings the open window to the f
 | F11 / Esc | Full screen / exit |
 
 Screenshots are saved to `Pictures/Reflex` and recordings to `Videos/Reflex`.
+
+## Reflex Desk
+
+Remote desktop for Windows, in the spirit of AnyDesk, without the limits. Download `ReflexDesk.exe` from [its releases](https://github.com/anxo0/reflex/releases?q=reflex-desk-v&expanded=true) and open it: nothing to install. The first time it adds itself to the Start menu, and it updates itself.
+
+- **Your code**: every PC has a 9-digit code. Give it to whoever will connect.
+- **Nobody gets in without you**: each connection asks first, and you decide whether they can use your mouse and keyboard and your clipboard. You can change it or cut at any time from the small panel that stays in a corner.
+- **You always know**: while someone is on your PC, a coloured frame around the screen says who. It is not sent in the image, so it does not get in their way.
+- **Direct between the two PCs**: the image, mouse, keyboard and clipboard travel encrypted (WebRTC) from one PC to the other. The server only puts them in touch.
+- **Sharp image**: H.264 that adapts to your connection, up to 2K without scaling down.
+- **Several screens**: if the other PC has more than one, choose which one you see from the bar.
+- **Full keyboard**: with the session window in front, every key goes to the other PC, Windows key and Alt+Tab included.
+- **Shared clipboard**: copy on one PC, paste on the other.
+- **Full screen** with a bar that slides down when you move the mouse to the top.
+- **Saved PCs** with their last picture, to connect again in one click.
+
+Reflex Desk is Windows only for now.
 
 ## Building
 

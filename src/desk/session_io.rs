@@ -31,6 +31,66 @@ pub struct Shared {
     remote: Mutex<Option<Permissions>>,
     /// Avisos para la interfaz.
     notices: Mutex<Vec<String>>,
+    /// Ayudado: el monitor que se envía (el ratón que llega se aplica sobre él).
+    monitor: Mutex<Option<Monitor>>,
+    /// Ayudado: pantalla que ha pedido el otro PC y aún no se ha cambiado.
+    switch_to: Mutex<Option<usize>>,
+    /// Que ayuda: las pantallas del otro PC y cuál se ve.
+    screens: Mutex<Option<Screens>>,
+}
+
+/// Pantallas del PC ayudado, para elegir cuál se ve.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Screens {
+    pub list: Vec<ScreenInfo>,
+    pub current: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ScreenInfo {
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ScreensMessage {
+    t: String,
+    screens: Screens,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChooseMessage {
+    t: String,
+    i: usize,
+}
+
+const SCREENS_TAG: &str = "screens";
+const CHOOSE_TAG: &str = "screen";
+
+/// Lista de pantallas de este PC, en el orden de `capture::monitors()`.
+pub fn local_screens(current: &Monitor) -> Screens {
+    let mons = crate::capture::monitors();
+    let current = mons.iter().position(|m| m == current).unwrap_or(0);
+    Screens { list: mons.iter().map(|m| ScreenInfo { width: m.width, height: m.height, primary: m.primary }).collect(), current }
+}
+
+pub fn encode_choose(i: usize) -> Vec<u8> {
+    serde_json::to_vec(&ChooseMessage { t: CHOOSE_TAG.into(), i }).unwrap_or_default()
+}
+
+fn decode_choose(bytes: &[u8]) -> Option<usize> {
+    let m: ChooseMessage = serde_json::from_slice(bytes).ok()?;
+    (m.t == CHOOSE_TAG).then_some(m.i)
+}
+
+fn encode_screens(s: &Screens) -> Vec<u8> {
+    serde_json::to_vec(&ScreensMessage { t: SCREENS_TAG.into(), screens: s.clone() }).unwrap_or_default()
+}
+
+fn decode_screens(bytes: &[u8]) -> Option<Screens> {
+    let m: ScreensMessage = serde_json::from_slice(bytes).ok()?;
+    (m.t == SCREENS_TAG && m.screens.current < m.screens.list.len().max(1)).then_some(m.screens)
 }
 
 impl Shared {
@@ -52,6 +112,24 @@ impl Shared {
 
     pub fn take_notices(&self) -> Vec<String> {
         std::mem::take(&mut *self.notices.lock().unwrap())
+    }
+
+    pub fn monitor(&self) -> Option<Monitor> {
+        self.monitor.lock().unwrap().clone()
+    }
+
+    pub fn set_monitor(&self, m: Option<Monitor>) {
+        *self.monitor.lock().unwrap() = m;
+    }
+
+    /// Ayudado: la pantalla que ha pedido el otro PC, si hay una pendiente.
+    pub fn take_switch(&self) -> Option<usize> {
+        self.switch_to.lock().unwrap().take()
+    }
+
+    /// Que ayuda: las pantallas del otro PC, si ya las ha mandado.
+    pub fn screens(&self) -> Option<Screens> {
+        self.screens.lock().unwrap().clone()
     }
 
     fn notice(&self, text: impl Into<String>) {
@@ -84,7 +162,6 @@ pub struct SessionIo {
     role: Role,
     shared: Arc<Shared>,
     injector: Option<Injector>,
-    monitor: Option<Monitor>,
     clip: Option<Arc<ClipboardSync>>,
     reasm: Reassembler,
     /// Permisos que se anunciaron por última vez (ayudado).
@@ -98,7 +175,7 @@ pub struct SessionIo {
 impl SessionIo {
     /// `monitor`: el que se está enviando (solo en el ayudado). `send` manda por la
     /// sesión desde cualquier hilo.
-    pub fn new(role: Role, shared: Arc<Shared>, monitor: Option<Monitor>, send: impl Fn(Channel, Vec<u8>) + Send + Sync + Clone + 'static) -> Self {
+    pub fn new(role: Role, shared: Arc<Shared>, send: impl Fn(Channel, Vec<u8>) + Send + Sync + Clone + 'static) -> Self {
         let next_id = Arc::new(AtomicU32::new(0));
         let notices = shared.clone();
         let enabled = role == Role::Helped && shared.clipboard.load(Ordering::Relaxed);
@@ -122,7 +199,7 @@ impl SessionIo {
             i.set_enabled(shared.control.load(Ordering::Relaxed));
             i
         });
-        Self { role, shared, injector, monitor, clip, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() }
+        Self { role, shared, injector, clip, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() }
     }
 
     fn perms(&self) -> Permissions {
@@ -147,11 +224,15 @@ impl DataHook for SessionIo {
         match self.role {
             Role::Helped => {
                 if let Some(ev) = InputEvent::decode(data) {
-                    if let (Some(inj), Some(m)) = (&mut self.injector, &self.monitor) {
-                        if let Some(notice) = inj.apply(&ev, m) {
+                    if let (Some(inj), Some(m)) = (&mut self.injector, self.shared.monitor()) {
+                        if let Some(notice) = inj.apply(&ev, &m) {
                             reply.push((notice.channel(), notice.encode()));
                         }
                     }
+                    return true;
+                }
+                if let Some(i) = decode_choose(data) {
+                    *self.shared.switch_to.lock().unwrap() = Some(i);
                     return true;
                 }
                 // Un ayudado no acepta permisos del otro lado.
@@ -166,6 +247,10 @@ impl DataHook for SessionIo {
                     if let Some(c) = &self.clip {
                         c.set_enabled(p.clipboard);
                     }
+                    return true;
+                }
+                if let Some(s) = decode_screens(data) {
+                    *self.shared.screens.lock().unwrap() = Some(s);
                     return true;
                 }
                 if let Some(n) = InputNotice::decode(data) {
@@ -195,6 +280,10 @@ impl DataHook for SessionIo {
         } else if self.announced_at.elapsed() >= Duration::from_secs(2) {
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
+            // Las pantallas van con los permisos: si se conecta o quita una, llega sola.
+            if let Some(m) = self.shared.monitor() {
+                reply.push((Channel::Ctl, encode_screens(&local_screens(&m))));
+            }
         }
         if self.last_injector_tick.elapsed() >= Duration::from_secs(1) {
             self.last_injector_tick = Instant::now();
@@ -220,7 +309,7 @@ mod tests {
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
         let shared = Shared::new(Permissions { control: false, clipboard: false });
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, monitor: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true }), &mut reply));
         assert_eq!(io.perms(), Permissions { control: false, clipboard: false });
@@ -233,7 +322,7 @@ mod tests {
     #[test]
     fn el_que_ayuda_apunta_los_permisos() {
         let shared = Shared::new(Permissions { control: true, clipboard: true });
-        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, monitor: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() };
+        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now() };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true }), &mut reply));
         assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true }));

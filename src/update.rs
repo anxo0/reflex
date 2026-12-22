@@ -11,7 +11,7 @@
 //! - Linux y macOS: abre la página de la versión para descargarla.
 //!
 //! Lo comparten Reflex y Reflex Desk, que se publican en releases separadas: Reflex con
-//! tags `v0.1.8` y Reflex Desk con `desk-v0.1.8`, cada una con su versión. Cada app mira
+//! tags `v0.1.8` y Reflex Desk con `reflex-desk-v0.1.9`, cada una con su versión. Cada app mira
 //! la última release con su prefijo de tag y busca sus archivos según
 //! `app_id::get().asset_prefix`:
 //! `Reflex-{v}-setup.exe` y `Reflex-{v}-portable-win-x64.zip` para Reflex,
@@ -528,13 +528,13 @@ mod tests {
     #[test]
     fn each_app_finds_its_own_releases() {
         let desk = |tag: &str| GhRelease { tag_name: tag.into(), html_url: String::new(), draft: false, prerelease: false, assets: vec![] };
-        let all = vec![desk("desk-v0.1.9"), gh("v0.2.0", Some(D)), desk("desk-v0.1.10"), gh("v0.1.7", Some(D))];
-        assert_eq!(latest_of(all, "desk-v").unwrap().tag_name, "desk-v0.1.10");
-        let all = vec![desk("desk-v0.3.0"), gh("v0.2.0", Some(D)), gh("v0.1.7", Some(D))];
+        let all = vec![desk("reflex-desk-v0.1.9"), gh("v0.2.0", Some(D)), desk("reflex-desk-v0.1.10"), gh("v0.1.7", Some(D))];
+        assert_eq!(latest_of(all, "reflex-desk-v").unwrap().tag_name, "reflex-desk-v0.1.10");
+        let all = vec![desk("reflex-desk-v0.3.0"), gh("v0.2.0", Some(D)), gh("v0.1.7", Some(D))];
         assert_eq!(latest_of(all, "v").unwrap().tag_name, "v0.2.0");
         // Un tag de Desk nunca cuenta como versión de Reflex, ni al revés.
-        assert!(newer_release(desk("desk-v9.0.0"), "0.1.0", Install::WindowsExe, "Reflex", "v").is_none());
-        assert!(newer_release(gh("v9.0.0", Some(D)), "0.1.0", Install::WindowsExe, "ReflexDesk", "desk-v").is_none());
+        assert!(newer_release(desk("reflex-desk-v9.0.0"), "0.1.0", Install::WindowsExe, "Reflex", "v").is_none());
+        assert!(newer_release(gh("v9.0.0", Some(D)), "0.1.0", Install::WindowsExe, "ReflexDesk", "reflex-desk-v").is_none());
     }
 
     #[test]

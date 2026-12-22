@@ -288,7 +288,7 @@ struct Net {
 impl Net {
     fn new(use_stun: bool) -> Result<Self> {
         str0m::crypto::from_feature_flags().install_process_default();
-        let mut rtc = Rtc::builder().clear_codecs().enable_h264(true).enable_bwe(Some(Bitrate::kbps(3000))).build(Instant::now());
+        let mut rtc = Rtc::builder().clear_codecs().enable_h264(true).enable_bwe(Some(Bitrate::kbps(5000))).build(Instant::now());
         let sockets = gather(&mut rtc, use_stun)?;
         Ok(Self { rtc, sockets, video_mid: None })
     }
@@ -423,7 +423,7 @@ fn run(mut net: Net, expected_fp: &str, commands: &Receiver<RtcCommand>, emit: &
                             Event::Connected => {
                                 connected = true;
                                 // Margen para el estimador: de 300 kbps a 8 Mbps.
-                                net.rtc.bwe().set_bitrate(Bitrate::kbps(300), Bitrate::kbps(8000));
+                                net.rtc.bwe().set_bitrate(Bitrate::kbps(300), Bitrate::kbps(16000));
                                 let seen = net.rtc.direct_api().remote_dtls_fingerprint().map(|f| f.to_string());
                                 if seen.as_deref() != Some(expected_fp) {
                                     crate::logs::log(format!("Huella DTLS distinta de la firmada: {seen:?}"));

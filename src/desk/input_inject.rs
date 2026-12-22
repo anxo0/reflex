@@ -34,7 +34,8 @@ use super::input::{seq_is_newer, InputEvent, InputNotice, MouseButton};
 pub const STALE_KEY: Duration = Duration::from_secs(30);
 
 /// Marca en `dwExtraInfo` de lo que inyectamos, por si hay que reconocerlo.
-const EXTRA_INFO: usize = 0x5245_464C; // «REFL»
+static LOGGED_KEY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const EXTRA_INFO: usize = 0x5245_464C; // «REFL»
 
 /// Rectángulo del escritorio virtual (todos los monitores), en píxeles físicos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +205,9 @@ impl Injector {
                 self.check_foreground()
             }
             InputEvent::Key { sc, extended, down } => {
+                if !LOGGED_KEY.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    crate::logs::log("Teclado: primera tecla recibida del otro PC");
+                }
                 if down {
                     self.pressed.key_down(sc, extended, Instant::now());
                 } else if !self.pressed.key_up(sc, extended) {
