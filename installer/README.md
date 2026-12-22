@@ -24,7 +24,7 @@ Copy-Item target\release\ReflexMirror.exe, LICENSE, README.md, THIRD_PARTY.md sa
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DVersion=0.1.0 /DOrigen="$PWD\salida\origen" /O"$PWD\salida" installer\reflex.iss
 ```
 
-Sale `salida\Reflex-0.1.0-setup.exe`. Si Inno Setup se instaló para todos los usuarios, `ISCC.exe` está en `C:\Program Files (x86)\Inno Setup 6\`. En GitHub Actions, con Inno Setup en el `PATH` (las imágenes de Windows de GitHub suelen traerlo; si no, `choco install innosetup -y`):
+Sale `salida\ReflexMirror-windows-x64-setup.exe`. Si Inno Setup se instaló para todos los usuarios, `ISCC.exe` está en `C:\Program Files (x86)\Inno Setup 6\`. En GitHub Actions, con Inno Setup en el `PATH` (las imágenes de Windows de GitHub suelen traerlo; si no, `choco install innosetup -y`):
 
 ```powershell
 iscc /DVersion=${{ env.VERSION }} /DOrigen="${{ github.workspace }}\salida\origen" /O"${{ github.workspace }}\salida" installer\reflex.iss
@@ -47,7 +47,7 @@ Necesita Python, Node 22 o posterior, Microsoft Edge e internet (Sora e Inter se
 ## Probar
 
 ```powershell
-salida\Reflex-0.1.0-setup.exe
+salida\ReflexMirror-windows-x64-setup.exe
 netsh advfirewall firewall show rule name=Reflex
 ```
 

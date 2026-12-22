@@ -14,7 +14,7 @@ pub struct AppId {
     pub log_name: &'static str,
     /// Parte fija de los nombres del mutex y del evento de una sola instancia.
     pub instance_tag: &'static str,
-    /// Prefijo de los archivos de la release: `Reflex-{versión}-setup.exe`, `ReflexDesk.exe`.
+    /// Prefijo de los archivos de la release: `ReflexMirror-windows-x64-setup.exe`, `ReflexDesk.exe`.
     pub asset_prefix: &'static str,
     /// Versión de esta app. Reflex usa la de Cargo.toml; Reflex Desk lleva la suya
     /// (`src/desk/VERSION`) porque se publica por separado.
@@ -28,7 +28,7 @@ pub const REFLEX: AppId = AppId {
     data_folder: "Reflex",
     log_name: "reflex",
     instance_tag: "Reflex-2F3DBCE5",
-    asset_prefix: "Reflex",
+    asset_prefix: "ReflexMirror",
     version: env!("CARGO_PKG_VERSION"),
     tag_prefix: "v",
 };

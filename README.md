@@ -4,24 +4,32 @@
 </picture>
 
 <p align="center">
-  <a href="https://github.com/anxo0/reflex/releases/latest"><img src="assets/download-reflex.svg" alt="Download Reflex" height="64"></a>
-  &nbsp;
+  <a href="https://github.com/anxo0/reflex/releases/latest"><img src="assets/download-reflex-mirror.svg" alt="Download Reflex Mirror" height="64"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/anxo0/reflex/releases/latest/download/ReflexMirror-windows-x64-setup.exe"><img src="assets/download-windows.svg" alt="Reflex Mirror for Windows 10 and 11" height="40"></a>
+  <a href="https://github.com/anxo0/reflex/releases/latest/download/ReflexMirror-macos-arm64"><img src="assets/download-macos.svg" alt="Reflex Mirror for macOS" height="40"></a>
+  <a href="https://github.com/anxo0/reflex/releases/latest/download/ReflexMirror-linux-x64"><img src="assets/download-linux.svg" alt="Reflex Mirror for Linux (beta)" height="40"></a>
+  <a href="https://github.com/anxo0/reflex/releases/latest/download/ReflexMirror-android.apk"><img src="assets/download-android.svg" alt="Reflex Mirror APK for Android" height="40"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe"><img src="assets/download-reflex-desk.svg" alt="Download Reflex Desk" height="64"></a>
 </p>
 
-<p align="center"><b>Reflex</b> mirrors and controls your phone on your PC. <b>Reflex Desk</b> is a remote desktop for Windows: one <code>ReflexDesk.exe</code>, nothing to install, and it updates itself.</p>
+<p align="center"><b>Reflex Mirror</b> mirrors and controls your phone on your PC. <b>Reflex Desk</b> is a remote desktop for Windows: one <code>ReflexDesk.exe</code>, nothing to install, and it updates itself.</p>
 
 **Free, open source, no time limits**: no accounts, no ads, no watermarks. Written in Rust.
 
-- [Reflex](#reflex): your phone's screen on your PC
+- [Reflex Mirror](#reflex-mirror): your phone's screen on your PC
 - [Reflex Desk](#reflex-desk): another PC's screen on yours
 
 Website: [Reflex Desk, free remote desktop](https://www.soyjulian.dev/en/reflex-desk) · [Reflex Mirror, your phone on your PC](https://www.soyjulian.dev/en/reflex-mirror)  
 En español: [Reflex Desk, escritorio remoto gratis](https://www.soyjulian.dev/reflex-desk) · [Reflex Mirror, el móvil en el PC](https://www.soyjulian.dev/reflex-mirror)
 
-## Reflex
+## Reflex Mirror
 
-Mirror and control your phone's screen on your PC. Runs on Windows, Linux and macOS. Available in English and Spanish (it follows your system language and can be changed in Settings).
+Mirror and control your phone's screen on your PC. Runs on Windows and macOS, and on Linux in beta: it is built and passes its tests on Ubuntu, but it has not been tried with a real phone there yet. Available in English and Spanish (it follows your system language and can be changed in Settings).
 
 | Platform | Status |
 |---|---|
@@ -34,7 +42,7 @@ Mirror and control your phone's screen on your PC. Runs on Windows, Linux and ma
 - Real-time screen mirroring (H.264, up to 120 fps)
 - **Full mouse and keyboard control**: tap, swipe, scroll and type
 - **Phone audio on the PC** (Android 11+), optionally also on the phone (Android 13+)
-- Connect over **USB cable** or **Wi-Fi**: just type the pairing code, Reflex finds the phone on your network
+- Connect over **USB cable** or **Wi-Fi**: just type the pairing code, Reflex Mirror finds the phone on your network
 - The window is the phone itself, with a floating control bar you can hide
 - Resize diagonally keeping the phone's shape, or with Ctrl + mouse wheel; the size is remembered
 - Back, Home, Recents, volume, power, rotate and notifications
@@ -44,17 +52,26 @@ Mirror and control your phone's screen on your PC. Runs on Windows, Linux and ma
 - Full screen (F11)
 - Nothing to install on the phone
 
-## Getting started with Reflex
+## Getting started with Reflex Mirror
 
-1. Download Reflex from [Releases](../../releases) and open it.
+1. Download Reflex Mirror for your system with the buttons above and open it. On Windows there is also a [portable version](https://github.com/anxo0/reflex/releases/latest/download/ReflexMirror-windows-x64-portable.zip), with nothing to install.
 2. The first time, click **Download and start** (Google's adb and the scrcpy server, about 15 MB).
 3. Enable **Developer options** on the phone: *Settings, About phone*, tap *Build number* 7 times.
+
+On macOS (Apple silicon) and Linux (x64) the download is the program itself, so it has to be allowed to run once. In a terminal, from the folder where it was saved:
+
+```sh
+chmod +x ReflexMirror-*
+xattr -d com.apple.quarantine ReflexMirror-macos-arm64   # macOS only
+```
+
+The APK is optional: it is for casting from the phone without a cable or developer options.
 
 ### Wireless (Android 11+)
 
 1. Connect the phone to the same Wi-Fi as your PC.
 2. In *Developer options*, turn on *Wireless debugging*, open it and tap **Pair device with pairing code**.
-3. In Reflex choose **Wireless** and type the 6-digit code. Done.
+3. In Reflex Mirror choose **Wireless** and type the 6-digit code. Done.
 
 ### With a cable
 
@@ -65,7 +82,7 @@ On Xiaomi, Redmi and POCO also enable *USB debugging (Security settings)* or tou
 
 ### iPhone / iPad
 
-1. Connect the iPhone to the same Wi-Fi as your PC and open **iPhone / iPad** on Reflex's home screen: the AirPlay receiver starts (Windows asks for network access the first time).
+1. Connect the iPhone to the same Wi-Fi as your PC and open **iPhone / iPad** on Reflex Mirror's home screen: the AirPlay receiver starts (Windows asks for network access the first time).
 2. On the iPhone: *Control Center, Screen Mirroring,* «Reflex».
 
 The iPhone's sound plays on the PC and follows its volume. It can only be watched and heard: Apple does not allow controlling an iPhone from outside. Screenshots, recordings (video only for now) and full screen work as on Android.
@@ -74,9 +91,9 @@ If the sound stays on the iPhone, it chose another output: Bluetooth headphones,
 
 ### Updates
 
-Reflex checks GitHub for a newer release when it opens and every 6 hours after that. When there is one, Home shows it. **Update** downloads the installer (or the portable zip), checks it against the SHA-256 that GitHub publishes for the file, installs it silently and opens Reflex again. On Linux and macOS it opens the release page instead. Set `REFLEX_NO_UPDATE=1` to turn the check off.
+Reflex Mirror checks GitHub for a newer release when it opens and every 6 hours after that. When there is one, Home shows it. **Update** downloads the installer (or the portable zip), checks it against the SHA-256 that GitHub publishes for the file, installs it silently and opens Reflex Mirror again. On Linux and macOS it opens the release page instead. Set `REFLEX_NO_UPDATE=1` to turn the check off.
 
-Only one Reflex runs at a time: opening it again brings the open window to the front. Otherwise two AirPlay receivers would show up on the iPhone.
+Only one Reflex Mirror runs at a time: opening it again brings the open window to the front. Otherwise two AirPlay receivers would show up on the iPhone.
 
 ### Controls
 
@@ -128,7 +145,7 @@ Tests: `cargo test` (some use `ffmpeg`, if installed, to generate real H.264 vid
 ## How it works
 
 ```
-┌──────────── PC (Reflex, Rust) ────────────┐        ┌────── Android ──────┐
+┌──────────── PC (Reflex Mirror, Rust) ─────┐        ┌────── Android ──────┐
 │ egui  ←  OpenH264  ←  video socket  ←─────┼─ adb ──┼── scrcpy-server     │
 │ cpal  ←  PCM 48 kHz ← audio socket  ←─────┼ tunnel ┼── (MediaCodec,      │
 │ mouse/keyboard → control socket ──────────┼───────→┼──  AudioRecord,     │
@@ -147,7 +164,7 @@ Tests: `cargo test` (some use `ffmpeg`, if installed, to generate real H.264 vid
 - `src/desk/`: Reflex Desk, its own program (see [docs/REFLEX_DESK.md](docs/REFLEX_DESK.md)). `server/`: the server that puts its two PCs in touch.
 - `src/update.rs`: update check and install. `src/instance.rs`: single instance.
 
-On the phone Reflex uses the [scrcpy](https://github.com/Genymobile/scrcpy) v5.0.1 server, downloaded from its official release and checked against its SHA-256. Everything on the PC side (interface, decoding, control, audio, recording) is Reflex's own code.
+On the phone Reflex Mirror uses the [scrcpy](https://github.com/Genymobile/scrcpy) v5.0.1 server, downloaded from its official release and checked against its SHA-256. Everything on the PC side (interface, decoding, control, audio, recording) is Reflex Mirror's own code.
 
 ## Brand
 

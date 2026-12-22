@@ -1,8 +1,10 @@
 name: CI
 
 # En cada push y PR: compilar y probar. Dos clases de versión, cada una con su release:
-# - Tag v* (v0.1.8): Reflex. Instalador y portable de Windows, APK de Android y binarios
+# - Tag v* (v0.1.8): Reflex Mirror. Instalador y portable de Windows, APK de Android y binarios
 #   de Linux y macOS, con sus SHA-256 en las notas. Es siempre la «Latest».
+#   Los nombres no llevan la versión: los botones del README enlazan a
+#   releases/latest/download/<nombre> y el actualizador los busca tal cual (src/update.rs).
 # - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. ReflexDesk.exe, compilado en Windows, y
 #   ReflexDesk-linux-x64, en Ubuntu. Su versión está en src/desk/VERSION y tiene que coincidir con el tag.
 on:
@@ -92,7 +94,7 @@ jobs:
           $port = "portable"
           Copy-Item -Recurse $dist $port
           "Reflex portable: los datos se guardan en la carpeta 'datos' de aquí al lado." | Out-File -Encoding utf8 "$port/portable.txt"
-          Compress-Archive "$port/*" "Reflex-$env:VERSION-portable-win-x64.zip"
+          Compress-Archive "$port/*" "ReflexMirror-windows-x64-portable.zip"
           if (Test-Path installer/reflex.iss) {
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
             if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
@@ -106,11 +108,22 @@ jobs:
           # Si falta alguno (por ejemplo, un nombre de Reflex Desk que no coincide), que falle
           # en vez de publicar la versión sin él.
           fail_on_unmatched_files: true
-          name: Reflex ${{ env.VERSION }}
+          name: Reflex Mirror ${{ env.VERSION }}
           make_latest: true
+          body: |
+            Reflex Mirror ${{ env.VERSION }}: the screen of your phone on your PC.
+
+            | Your system | File |
+            |---|---|
+            | Windows 10 and 11 | `ReflexMirror-windows-x64-setup.exe` (or the portable `.zip`, nothing to install) |
+            | macOS (Apple silicon) | `ReflexMirror-macos-arm64` |
+            | Linux (x64), beta | `ReflexMirror-linux-x64` |
+            | Android, to cast from the phone | `ReflexMirror-android.apk` |
+
+            Reflex Desk, the remote desktop, has its own releases: [download the latest one](https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe).
           files: |
-            Reflex-${{ env.VERSION }}-setup.exe
-            Reflex-${{ env.VERSION }}-portable-win-x64.zip
+            ReflexMirror-windows-x64-setup.exe
+            ReflexMirror-windows-x64-portable.zip
       - name: Publicar (Linux y macOS)
         if: startsWith(github.ref, 'refs/tags/v') && runner.os != 'Windows'
         uses: softprops/action-gh-release@v2
@@ -152,11 +165,12 @@ jobs:
       - name: Publicar la APK
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
-        run: mv Reflex.apk "Reflex-${GITHUB_REF_NAME#v}.apk"
+        run: mv Reflex.apk ReflexMirror-android.apk
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: Reflex-*.apk
+          fail_on_unmatched_files: true
+          files: ReflexMirror-android.apk
 
   # Deja guardadas las librerías ya compiladas de Reflex Desk para el job desk: GitHub no deja
   # que un tag use lo que guardó otro tag, pero sí lo que se guarda desde main. Tiene que
