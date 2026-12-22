@@ -64,6 +64,8 @@ pub struct DeskApp {
     adding: Option<(String, String)>,
     notices: Vec<Notice>,
     updater: crate::update::Updater,
+    /// Cuándo se abrió la app (para fingir una descarga en depuración).
+    started: Instant,
     remote_tex: Option<(egui::TextureHandle, u64)>,
     presence_at: Option<Instant>,
     remote_input: RemoteInput,
@@ -156,6 +158,7 @@ impl DeskApp {
             adding: None,
             notices: Vec::new(),
             updater: crate::update::Updater::start(cc.egui_ctx.clone()),
+            started: Instant::now(),
             remote_tex: None,
             presence_at: None,
             remote_input: RemoteInput::default(),
@@ -255,6 +258,12 @@ impl eframe::App for DeskApp {
                 self.fullscreen = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
+            // El pie va antes que la vista: así la vista ya cuenta con su hueco. En una
+            // petición de conexión no sale, para no distraer de la pregunta.
+            let asked = matches!(self.call.state, State::Incoming { .. } | State::Connecting { role: Role::Helped, .. });
+            if !asked {
+                self.footer(ui, &p);
+            }
             match self.view {
                 View::Home => self.home_view(ui, &p, &mut acts),
                 View::Settings => self.settings_view(ui, &p),
@@ -265,7 +274,7 @@ impl eframe::App for DeskApp {
         }
         self.paint_notices(ui, &p);
         if !helped_live && !viewing {
-            self.update_view(ui, &p);
+            self.run_update(&ctx);
         }
         self.apply(acts);
         self.record_finished();
@@ -641,7 +650,7 @@ impl DeskApp {
                 self.connect_column(&mut c, p, acts);
                 let head_bottom = left_bottom.max(c.min_rect().bottom());
 
-                let bottom_limit = origin + full.height() - 44.0;
+                let bottom_limit = origin + full.height() - 16.0;
                 let calling = matches!(self.call.state, State::Calling { .. } | State::Connecting { role: Role::Helper, .. });
                 let bottom = if calling || self.call.outcome.is_some() {
                     let card_top = head_bottom + 52.0;
@@ -653,7 +662,7 @@ impl DeskApp {
                     ui.painter().text(pos2(margin, heading), Align2::LEFT_TOP, "Conexiones rápidas", font(22.0, Weight::Semibold), p.on_peer);
                     self.quick_grid(ui, p, heading + 30.0 + 18.0, margin, inner_w, bottom_limit, acts)
                 };
-                ui.allocate_rect(Rect::from_min_max(pos2(0.0, origin), pos2(width, bottom + 44.0)), Sense::hover());
+                ui.allocate_rect(Rect::from_min_max(pos2(0.0, origin), pos2(width, bottom + 16.0)), Sense::hover());
             });
         });
         self.add_dialog(ui, p);
@@ -2010,43 +2019,96 @@ fn setting_row(ui: &mut Ui, p: &Palette, w: f32, title: &str, note: &str, contro
 // ---------------------------------------------------------------------------
 // Avisos y textos.
 
+/// Alto del pie de la ventana.
+const FOOTER_H: f32 = 44.0;
+
+/// Lo que enseña el pie sobre la actualización.
+enum UpdateLine {
+    Downloading { version: String, progress: f32 },
+    /// `installs`: se instala desde aquí; si no, solo se abre la página.
+    Available { version: String, installs: bool },
+    Failed { error: String },
+}
+
 impl DeskApp {
     /// Actualizaciones. El exe suelto y el portable se actualizan solos, pero nunca con
-    /// una llamada en marcha; el instalado pregunta, porque Windows pide permiso.
-    fn update_view(&mut self, ui: &mut Ui, p: &Palette) {
+    /// una llamada en marcha; el instalado pregunta en el pie, porque Windows pide permiso.
+    fn run_update(&mut self, ctx: &egui::Context) {
         use crate::update::Stage;
-        let ctx = ui.ctx().clone();
-        let stage = self.updater.stage();
-        let idle = self.call.is_idle();
-        let r = ctx.content_rect();
-        let (x, y) = (r.center().x, r.bottom() - 32.0 - 45.0 - 57.0 * self.notices.len() as f32);
-        match &stage {
-            Stage::Available(rel) if idle && rel.installs_silently() => self.updater.install(&ctx),
-            Stage::Available(rel) if idle => {
-                let text = format!("Hay una versión nueva. Reflex Desk {}.", rel.version);
-                let action = if rel.can_install() { "Actualizar" } else { "Descargar" };
-                if ui::toast(ui, p, x, y, ToastKind::Normal, Icon::Info, &text, Some(action)) {
-                    if rel.can_install() {
-                        self.updater.install(&ctx);
-                    } else {
-                        ctx.open_url(egui::OpenUrl::new_tab(&rel.page));
-                        self.updater.dismiss();
-                    }
-                }
-            }
-            Stage::Downloading { version, progress } => {
-                let text = format!("Actualizando a la {version}. {:.0} %, se volverá a abrir sola.", progress * 100.0);
-                ui::toast(ui, p, x, y, ToastKind::Normal, Icon::Info, &text, None);
-            }
+        match self.updater.stage() {
+            Stage::Available(rel) if self.call.is_idle() && rel.installs_silently() => self.updater.install(ctx),
             Stage::Restarting => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Stage::Failed { error, .. } => {
-                let text = format!("No se pudo actualizar. {error}");
-                if ui::toast(ui, p, x, y, ToastKind::Error, Icon::TriangleAlert, &text, Some("Cerrar")) {
-                    self.updater.dismiss();
-                }
-            }
             _ => {}
         }
+    }
+
+    /// Lo que cuenta el pie de la actualización, o `None` si no hay nada que contar.
+    fn update_line(&self) -> Option<UpdateLine> {
+        use crate::update::Stage;
+        // Solo en depuración: `REFLEX_DESK_ACTUALIZAR=bajando|hay|fallo` finge cada estado.
+        if cfg!(debug_assertions) {
+            if let Ok(v) = std::env::var("REFLEX_DESK_ACTUALIZAR") {
+                let version = "9.9.9".to_string();
+                return match v.as_str() {
+                    "bajando" => Some(UpdateLine::Downloading { version, progress: (self.started.elapsed().as_secs_f32() / 20.0) % 1.0 }),
+                    "hay" => Some(UpdateLine::Available { version, installs: true }),
+                    "fallo" => Some(UpdateLine::Failed { error: "Sin conexión con GitHub".into() }),
+                    _ => None,
+                };
+            }
+        }
+        match self.updater.stage() {
+            Stage::Available(rel) if self.call.is_idle() && !rel.installs_silently() => Some(UpdateLine::Available { version: rel.version.clone(), installs: rel.can_install() }),
+            Stage::Downloading { version, progress } => Some(UpdateLine::Downloading { version, progress }),
+            Stage::Failed { error, .. } => Some(UpdateLine::Failed { error }),
+            _ => None,
+        }
+    }
+
+    /// Pie de la ventana: la versión a la izquierda y la actualización a la derecha.
+    fn footer(&mut self, ui: &mut Ui, p: &Palette) {
+        egui::Panel::bottom("pie").exact_size(FOOTER_H).show_separator_line(false).frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
+            let r = ui.max_rect();
+            let cy = r.center().y;
+            ui.painter().text(pos2(r.left() + 16.0, cy), Align2::LEFT_CENTER, format!("Versión {}", crate::app_id::get().version), font(12.0, Weight::Regular), p.sub);
+            let Some(line) = self.update_line() else { return };
+            let area = Rect::from_min_max(pos2(r.left() + 120.0, r.top()), pos2(r.right() - 16.0, r.bottom()));
+            let mut c = ui.new_child(UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            c.spacing_mut().item_spacing = vec2(8.0, 0.0);
+            match line {
+                UpdateLine::Downloading { version, progress } => {
+                    // El porcentaje ocupa siempre lo mismo, para que el texto no baile.
+                    let (num, _) = c.allocate_exact_size(vec2(42.0, 24.0), Sense::hover());
+                    c.painter().text(num.right_center(), Align2::RIGHT_CENTER, format!("{:.0} %", progress * 100.0), font(15.0, Weight::Semibold), p.on_peer);
+                    text(&mut c, &format!("Actualizando a la {version}"), 15.0, Weight::Regular, p.sub);
+                    let (ring, _) = c.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    ui::progress_ring(c.painter(), ring, progress, p.brand, p.track_off);
+                    let hover = Rect::from_min_max(pos2(ring.left(), r.top()), area.max);
+                    c.interact(hover, c.scope_id().with("bajando"), Sense::hover()).on_hover_text("Al terminar, Reflex Desk se vuelve a abrir sola.");
+                    c.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+                UpdateLine::Available { version, installs } => {
+                    if ui::small_link(&mut c, p, if installs { "Actualizar" } else { "Descargar" }).clicked() {
+                        if installs {
+                            self.updater.install(c.ctx());
+                        } else if let Some(rel) = self.updater.stage().release() {
+                            c.ctx().open_url(egui::OpenUrl::new_tab(&rel.page));
+                            self.updater.dismiss();
+                        }
+                    }
+                    text(&mut c, &format!("Versión {version} disponible"), 15.0, Weight::Regular, p.sub);
+                }
+                UpdateLine::Failed { error } => {
+                    if ui::small_link(&mut c, p, "Cerrar").clicked() {
+                        self.updater.dismiss();
+                    }
+                    if ui::small_link(&mut c, p, "Reintentar").clicked() {
+                        self.updater.install(c.ctx());
+                    }
+                    c.label(egui::RichText::new("No se pudo actualizar").font(font(15.0, Weight::Regular)).color(p.danger)).on_hover_text(error);
+                }
+            }
+        });
     }
 
     fn paint_notices(&mut self, ui: &mut Ui, p: &Palette) {
@@ -2056,7 +2118,7 @@ impl DeskApp {
             return;
         }
         let r = ui.ctx().content_rect();
-        let mut y = r.bottom() - 32.0 - 45.0;
+        let mut y = r.bottom() - FOOTER_H - 12.0 - 45.0;
         let mut close = None;
         for (i, n) in self.notices.iter().enumerate().rev() {
             if ui::toast(ui, p, r.center().x, y, n.kind, n.icon, &n.text, Some("Cerrar")) {

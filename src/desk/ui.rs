@@ -426,6 +426,30 @@ pub fn link(ui: &mut Ui, p: &Palette, text: &str, trailing: Option<Icon>) -> Res
     resp
 }
 
+/// Enlace pequeño para el pie de la ventana.
+pub fn small_link(ui: &mut Ui, p: &Palette, text: &str) -> Response {
+    let f = font(15.0, Weight::Semibold);
+    let tw = text_size(ui, text, &f).x;
+    let (rect, resp) = ui.allocate_exact_size(vec2(tw + 16.0, 32.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    focus_ring(ui, p, &resp, rect, 8.0);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, f, p.on_peer);
+    resp
+}
+
+/// Anillo de progreso que se llena desde arriba. `t`: de 0 a 1.
+pub fn progress_ring(painter: &egui::Painter, rect: Rect, t: f32, color: Color32, track: Color32) {
+    let r = rect.width() / 2.0 - 1.0;
+    painter.circle_stroke(rect.center(), r, Stroke::new(2.0, track));
+    let t = t.clamp(0.0, 1.0);
+    if t > 0.0 {
+        painter.add(Shape::line(arc(rect.center(), r, -90.0, -90.0 + 360.0 * t, 40), Stroke::new(2.0, color)));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Interruptores, opciones y segmentado.
 
