@@ -100,7 +100,7 @@ Remote desktop for Windows, in the spirit of AnyDesk, without the limits. Downlo
 - **You always know**: while someone is on your PC, a coloured frame around the screen says who. It is not sent in the image, so it does not get in their way.
 - **Direct between the two PCs**: the image, mouse, keyboard and clipboard travel encrypted (WebRTC) from one PC to the other. The server only puts them in touch.
 - **Sharp image**: H.264 that adapts to your connection, up to 2K without scaling down.
-- **Several screens**: if the other PC has more than one, choose which one you see from the bar.
+- **Several screens**: if the other PC has more than one, choose which one you see from the bar. The person in front decides which ones you can see, and can change it at any time.
 - **Full keyboard**: with the session window in front, every key goes to the other PC, Windows key and Alt+Tab included.
 - **Shared clipboard**: copy on one PC, paste on the other.
 - **Sound**: hear what plays on the other PC, if they allow it, and mute it from the bar.
