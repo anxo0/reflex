@@ -481,6 +481,12 @@ impl DeskApp {
             let control = !(5..9).contains(&since.elapsed().as_secs());
             self.call.set_perms(Permissions { control, ..self.call.perms });
         }
+        // `REFLEX_DESK_RATON`: la persona de este PC usa su ratón entre los segundos 5 y 7.
+        if let (State::Live { role: Role::Helped, since, .. }, Some(io), true) = (&self.call.state, &self.call.io, std::env::var_os("REFLEX_DESK_RATON").is_some()) {
+            if (5..7).contains(&since.elapsed().as_secs()) {
+                io.person_mouse.note();
+            }
+        }
         // `REFLEX_DESK_MARCO`: quita el marco entre los segundos 3 y 6 de la sesión.
         if let (State::Live { since, .. }, true) = (&self.call.state, std::env::var_os("REFLEX_DESK_MARCO").is_some()) {
             self.store.settings.show_frame = !(3..6).contains(&since.elapsed().as_secs());
@@ -1634,6 +1640,12 @@ impl DeskApp {
             }
         });
         drive_remote_input(&mut self.remote_input, &self.call, &ctx, image_rect, over_bar, ctrl_alt_del);
+        // La persona del otro PC está usando su ratón: el nuestro no hace nada hasta que
+        // lo deje quieto (ver `local_mouse`).
+        let busy = control && self.call.io.as_ref().is_some_and(|io| io.mouse_busy());
+        if busy && !over_bar && ctx.input(|i| i.pointer.hover_pos()).zip(image_rect).is_some_and(|(h, r)| r.contains(h)) {
+            ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+        }
         if toggle_sound {
             if let Some(io) = &self.call.io {
                 io.set_listening(!io.listening());

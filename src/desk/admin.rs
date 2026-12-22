@@ -28,6 +28,7 @@ use std::time::Duration;
 use super::capture::Monitor;
 use super::input::InputEvent;
 use super::input_inject::Injector;
+use super::local_mouse::{Activity, MouseWatch};
 
 /// En qué punto está la copia elevada.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,12 +73,15 @@ fn line_of(f: &Forwarded) -> Vec<u8> {
 pub struct AdminLink {
     state: AtomicU8,
     stream: Mutex<Option<TcpStream>>,
+    /// Lo que ve la copia elevada del ratón de la persona (también sobre ventanas de
+    /// administrador, donde la app no lo ve).
+    person: Arc<Activity>,
 }
 
 impl AdminLink {
     /// Pide el aviso de Windows y espera a la copia elevada en otro hilo.
     pub fn start() -> Arc<Self> {
-        let link = Arc::new(Self { state: AtomicU8::new(0), stream: Mutex::new(None) });
+        let link = Arc::new(Self { state: AtomicU8::new(0), stream: Mutex::new(None), person: Default::default() });
         let l = link.clone();
         std::thread::Builder::new()
             .name("desk-admin".into())
@@ -110,6 +114,10 @@ impl AdminLink {
                     BufReader::new(s.try_clone()?).read_line(&mut line)?;
                     if line.trim() == key {
                         s.set_nodelay(true)?;
+                        // Cada línea que manda es que la persona ha usado su ratón.
+                        s.set_read_timeout(None)?;
+                        let (back, person) = (BufReader::new(s.try_clone()?), self.person.clone());
+                        std::thread::Builder::new().name("desk-admin-raton".into()).spawn(move || back.lines().map_while(Result::ok).for_each(|_| person.note()))?;
                         *self.stream.lock().unwrap() = Some(s);
                         self.state.store(1, Ordering::Release);
                         crate::logs::log("Administrador: permisos dados, el ratón y el teclado van como administrador");
@@ -126,6 +134,11 @@ impl AdminLink {
 
     pub fn state(&self) -> AdminState {
         AdminState::from_u8(self.state.load(Ordering::Acquire))
+    }
+
+    /// Última vez que la copia elevada vio a la persona usar su ratón.
+    pub fn person_mouse(&self) -> Option<std::time::Instant> {
+        self.person.last()
     }
 
     /// Manda un evento a la copia elevada. `false` si no está activa (entonces lo
@@ -209,6 +222,7 @@ pub fn run_helper(port: &str, key: &str) {
     }
     let mut inj = Injector::new();
     inj.set_enabled(true);
+    let _watch = report_mouse(&s);
     let reader = BufReader::new(s);
     for line in reader.lines() {
         let Ok(line) = line else { break };
@@ -224,6 +238,27 @@ pub fn run_helper(port: &str, key: &str) {
     inj.release_all();
 }
 
+/// La copia elevada avisa a la app (una línea) cuando la persona usa su ratón.
+fn report_mouse(s: &TcpStream) -> Option<MouseWatch> {
+    let mut out = s.try_clone().ok()?;
+    let activity = Arc::new(Activity::default());
+    let watch = MouseWatch::start(activity.clone()).ok()?;
+    std::thread::spawn(move || {
+        let mut told = None;
+        loop {
+            let last = activity.last();
+            if last != told {
+                told = last;
+                if out.write_all(b"raton\n").is_err() {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    });
+    Some(watch)
+}
+
 #[cfg(test)]
 impl AdminLink {
     /// Un enlace ya activo con un socket de prueba, y el otro extremo.
@@ -232,7 +267,7 @@ impl AdminLink {
         let far = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         far.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let near = listener.accept().unwrap().0;
-        (Arc::new(Self { state: AtomicU8::new(1), stream: Mutex::new(Some(near)) }), BufReader::new(far))
+        (Arc::new(Self { state: AtomicU8::new(1), stream: Mutex::new(Some(near)), person: Default::default() }), BufReader::new(far))
     }
 }
 

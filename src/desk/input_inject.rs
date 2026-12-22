@@ -205,7 +205,8 @@ impl Injector {
         match *ev {
             InputEvent::Move { x, y, seq } => {
                 if let Some(last) = self.last_seq {
-                    if !seq_is_newer(seq, last) {
+                    // El mismo otra vez es volver a llevar el puntero a su sitio (`local_mouse`).
+                    if seq != last && !seq_is_newer(seq, last) {
                         return None; // llegó tarde por el canal sin orden
                     }
                 }

@@ -58,6 +58,8 @@ mod input_capture;
 #[cfg(windows)]
 mod input_inject;
 #[cfg(windows)]
+mod local_mouse;
+#[cfg(windows)]
 mod protocol;
 #[cfg(windows)]
 mod rtc;
