@@ -16,6 +16,9 @@
 - [Reflex](#reflex): your phone's screen on your PC
 - [Reflex Desk](#reflex-desk): another PC's screen on yours
 
+Website: [Reflex Desk, free remote desktop](https://www.soyjulian.dev/en/reflex-desk) · [Reflex Mirror, your phone on your PC](https://www.soyjulian.dev/en/reflex-mirror)  
+En español: [Reflex Desk, escritorio remoto gratis](https://www.soyjulian.dev/reflex-desk) · [Reflex Mirror, el móvil en el PC](https://www.soyjulian.dev/reflex-mirror)
+
 ## Reflex
 
 Mirror and control your phone's screen on your PC. Runs on Windows, Linux and macOS. Available in English and Spanish (it follows your system language and can be changed in Settings).
@@ -93,7 +96,7 @@ Screenshots are saved to `Pictures/Reflex` and recordings to `Videos/Reflex`.
 
 ## Reflex Desk
 
-Remote desktop for Windows, in the spirit of AnyDesk, without the limits. Download `ReflexDesk.exe` from [its latest release](https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe) and open it: nothing to install. The first time it adds itself to the Start menu, and it updates itself.
+Free, open source remote desktop for Windows and an alternative to AnyDesk: connect to someone else's PC with a code, with no account and no time limit. Download `ReflexDesk.exe` from [its latest release](https://github.com/anxo0/reflex/releases/download/reflex-desk-latest/ReflexDesk.exe) and open it: nothing to install. The first time it adds itself to the Start menu, and it updates itself.
 
 - **Your code**: every PC has a 9-digit code. Give it to whoever will connect.
 - **Nobody gets in without you**: each connection asks first, and you decide whether they can use your mouse and keyboard and your clipboard. You can change it or cut at any time from the small panel that stays in a corner.
