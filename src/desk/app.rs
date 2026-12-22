@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use crate::call::{Call, Context, Outcome, Permissions, Role, State, Trust};
+use crate::i18n::{self, Lang, t as tr, tf};
 use crate::identity::{Identity, format_code, parse_code};
 use crate::signal::{Command, Event, SignalClient};
 use crate::store::{Direction, HistoryEntry, Store};
@@ -487,14 +488,14 @@ impl DeskApp {
             }
         }
         if let Some((gone, now)) = self.call.io.as_ref().and_then(|io| io.take_lost_screen()) {
-            self.notice(format!("Ya no puedes ver la pantalla {gone}. Ahora estás en la {now}."), ToastKind::Normal, Icon::EyeOff);
+            self.notice(tf!("Ya no puedes ver la pantalla {gone}. Ahora estás en la {now}.", "Screen {gone} is no longer shared with you. Switched to screen {now}."), ToastKind::Normal, Icon::EyeOff);
         }
         // Los finales normales se cuentan con un aviso; los fallos, en la pantalla.
         if let Some(o) = &self.call.outcome {
             let text = match o {
-                Outcome::Ended { by_me, seconds } => Some(if *by_me { format!("Has cortado la conexión. Ha durado {}.", duration_text(*seconds)) } else { format!("Se ha terminado la conexión. Ha durado {}.", duration_text(*seconds)) }),
-                Outcome::Lost { seconds } => Some(format!("Se ha perdido la conexión. Ha durado {}.", duration_text(*seconds))),
-                Outcome::Cancelled => Some("Petición cancelada.".to_string()),
+                Outcome::Ended { by_me, seconds } => Some(if *by_me { tf!("Has cortado la conexión. Ha durado {}.", "You disconnected after {}.", duration_text(*seconds)) } else { tf!("Se ha terminado la conexión. Ha durado {}.", "Session ended after {}.", duration_text(*seconds)) }),
+                Outcome::Lost { seconds } => Some(tf!("Se ha perdido la conexión. Ha durado {}.", "Connection lost after {}.", duration_text(*seconds))),
+                Outcome::Cancelled => Some(tr("Petición cancelada.", "Request cancelled.").to_string()),
                 _ => None,
             };
             if let Some(t) = text {
@@ -602,7 +603,7 @@ impl DeskApp {
             if let Act::NewCode = act {
                 self.signal.send(Command::NewCode);
                 self.confirm_new_code = false;
-                self.notice("Tienes un código nuevo. El anterior ya no sirve.", ToastKind::Ok, Icon::Check);
+                self.notice(tr("Tienes un código nuevo. El anterior ya no sirve.", "You have a new code. The old one won't work anymore."), ToastKind::Ok, Icon::Check);
                 continue;
             }
             let devices = self.store.devices.clone();
@@ -740,9 +741,9 @@ fn split_card(ui: &mut Ui, p: &Palette, rect: Rect, thumb: Option<&egui::Texture
             let size = fit_size(ui, "000 000 000", Weight::Bold, size, img.width() - 48.0);
             let c = img.center();
             if img.height() < 120.0 {
-                ui.painter().text(c, Align2::CENTER_CENTER, format!("Su código: {}", format_code(code)), font(22.0, Weight::Semibold), p.on_peer);
+                ui.painter().text(c, Align2::CENTER_CENTER, tf!("Su código: {}", "Their code: {}", format_code(code)), font(22.0, Weight::Semibold), p.on_peer);
             } else {
-            ui.painter().text(c - vec2(0.0, size * 0.62), Align2::CENTER_BOTTOM, "Su código", font(22.0, Weight::Medium), p.on_peer);
+            ui.painter().text(c - vec2(0.0, size * 0.62), Align2::CENTER_BOTTOM, tr("Su código", "Their code"), font(22.0, Weight::Medium), p.on_peer);
             ui.painter().text(c + vec2(0.0, size * 0.1), Align2::CENTER_CENTER, format_code(code), font(size, Weight::Bold), p.on_peer);
             }
         }
@@ -752,15 +753,31 @@ fn split_card(ui: &mut Ui, p: &Palette, rect: Rect, thumb: Option<&egui::Texture
     Rect::from_min_max(panel.min + vec2(pad, pad_y), panel.max - vec2(pad, pad_y))
 }
 
+fn weekday(d: chrono::Weekday) -> &'static str {
+    let i = d.num_days_from_monday() as usize;
+    tr(
+        ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"][i],
+        ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][i],
+    )
+}
+
+fn month(month0: u32) -> &'static str {
+    let i = month0 as usize;
+    tr(
+        ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"][i],
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][i],
+    )
+}
+
 /// «Hoy», «Ayer», «El sábado» o «12 dic».
 fn day_text(ts: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
     let Some(t) = Local.timestamp_opt(ts, 0).single() else { return String::new() };
     match (Local::now().date_naive() - t.date_naive()).num_days() {
-        0 => "Hoy".into(),
-        1 => "Ayer".into(),
-        2..=6 => format!("El {}", ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"][t.weekday().num_days_from_monday() as usize]),
-        _ => format!("{} {}", t.day(), ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"][t.month0() as usize]),
+        0 => tr("Hoy", "Today").into(),
+        1 => tr("Ayer", "Yesterday").into(),
+        2..=6 => tf!("El {}", "{}", weekday(t.weekday())),
+        _ => format!("{} {}", t.day(), month(t.month0())),
     }
 }
 
@@ -796,7 +813,7 @@ impl DeskApp {
                 ui.painter().rect_filled(r, 0.0, p.peer_slot);
             }
             ui::icon(ui.painter(), Icon::Sliders, Rect::from_center_size(pos2(r.left() + 14.0 + 8.0, r.center().y), vec2(16.0, 16.0)), p.on_peer);
-            ui.painter().text(pos2(r.left() + 14.0 + 16.0 + 8.0, r.center().y), Align2::LEFT_CENTER, "Ajustes", font(13.0, Weight::Medium), p.on_peer);
+            ui.painter().text(pos2(r.left() + 14.0 + 16.0 + 8.0, r.center().y), Align2::LEFT_CENTER, tr("Ajustes", "Settings"), font(13.0, Weight::Medium), p.on_peer);
             if resp.clicked() {
                 self.view = View::Settings;
             }
@@ -862,7 +879,7 @@ impl DeskApp {
                     rect.bottom()
                 } else {
                     let heading = head_bottom + 64.0;
-                    ui.painter().text(pos2(margin, heading), Align2::LEFT_TOP, "Conexiones rápidas", font(22.0, Weight::Semibold), p.on_peer);
+                    ui.painter().text(pos2(margin, heading), Align2::LEFT_TOP, tr("Conexiones rápidas", "Quick connections"), font(22.0, Weight::Semibold), p.on_peer);
                     self.quick_grid(ui, p, heading + 30.0 + 18.0, margin, inner_w, bottom_limit, acts)
                 };
                 ui.allocate_rect(Rect::from_min_max(pos2(0.0, origin), pos2(width, bottom + 16.0)), Sense::hover());
@@ -880,49 +897,49 @@ impl DeskApp {
         let note_w = w.min(520.0);
         if let Link::Offline { retry_at } = self.link {
             let retry = retry_at.saturating_duration_since(Instant::now()).as_secs();
-            status(ui, Some(Icon::WifiOff), "Sin conexión con el servidor", p.danger);
+            status(ui, Some(Icon::WifiOff), tr("Sin conexión con el servidor", "Can't reach the server"), p.danger);
             gap(ui, 6.0);
             let size = fit_size(ui, "000 000 000", Weight::Bold, big, w);
             text(ui, &format_code(&my_code), size, Weight::Bold, p.on_peer.gamma_multiply(0.4));
             gap(ui, 10.0);
-            ui.label(ui::job(&[Run("Tu código no funciona hasta que vuelva la conexión. Comprueba el wifi o el cable.", font(15.0, Weight::Regular), p.on_peer)], note_w));
+            ui.label(ui::job(&[Run(tr("Tu código no funciona hasta que vuelva la conexión. Comprueba el wifi o el cable.", "Nobody can use your code until you're back online. Check your Wi-Fi or network cable."), font(15.0, Weight::Regular), p.on_peer)], note_w));
             gap(ui, 22.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                if Button::new("Reintentar ahora", Variant::Primary).show(ui, p).clicked() {
+                if Button::new(tr("Reintentar ahora", "Retry now"), Variant::Primary).show(ui, p).clicked() {
                     self.signal.send(Command::RetryNow);
                     self.link = Link::Connecting;
                 }
                 if retry > 0 {
-                    status(ui, None, &format!("Otro intento en {retry} s"), p.on_peer);
+                    status(ui, None, &tf!("Otro intento en {retry} s", "Retrying in {retry} s"), p.on_peer);
                 }
             });
         } else if self.confirm_new_code {
-            text(ui, "Código nuevo", 22.0, Weight::Semibold, p.on_peer);
+            text(ui, tr("Código nuevo", "New code"), 22.0, Weight::Semibold, p.on_peer);
             gap(ui, 10.0);
-            let title = format!("¿Cambiar el {} por otro?", format_code(&my_code));
+            let title = tf!("¿Cambiar el {} por otro?", "Get a new code instead of {}?", format_code(&my_code));
             ui.label(ui::job(&[Run(&title, font((width * 0.035).clamp(34.0, 50.0), Weight::Bold), p.on_peer)], w));
             gap(ui, 12.0);
-            ui.label(ui::job(&[Run("El de ahora dejará de servir. Quien te tenga guardado tendrá que pedirte el nuevo.", font(15.0, Weight::Regular), p.on_peer)], note_w));
+            ui.label(ui::job(&[Run(tr("El de ahora dejará de servir. Quien te tenga guardado tendrá que pedirte el nuevo.", "Your current code will stop working. Anyone who saved it will need the new one from you."), font(15.0, Weight::Regular), p.on_peer)], note_w));
             gap(ui, 22.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                if Button::new("Cambiarlo", Variant::Primary).show(ui, p).clicked() {
+                if Button::new(tr("Cambiarlo", "Get a new code"), Variant::Primary).show(ui, p).clicked() {
                     acts.push(Act::NewCode);
                 }
-                if Button::new("Dejarlo como está", Variant::Quiet).show(ui, p).clicked() {
+                if Button::new(tr("Dejarlo como está", "Keep this one"), Variant::Quiet).show(ui, p).clicked() {
                     self.confirm_new_code = false;
                 }
             });
         } else {
             let connecting = self.link == Link::Connecting;
             let never = self.store.settings.accept == crate::store::AcceptMode::Never;
-            text(ui, "Tu código", 22.0, Weight::Semibold, p.on_peer);
+            text(ui, tr("Tu código", "Your code"), 22.0, Weight::Semibold, p.on_peer);
             gap(ui, 4.0);
             let size = fit_size(ui, "000 000 000", Weight::Bold, big, w);
             text(ui, &format_code(&my_code), size, Weight::Bold, if connecting { p.on_peer.gamma_multiply(0.5) } else { p.on_peer });
             gap(ui, 8.0);
-            let note = if never { "Ahora no aceptas conexiones. Puedes cambiarlo en Ajustes." } else { "Díctaselo a quien vaya a conectarse. Nadie entra sin que lo aceptes." };
+            let note = if never { tr("Ahora no aceptas conexiones. Puedes cambiarlo en Ajustes.", "You're not accepting connections. You can change this in Settings.") } else { tr("Díctaselo a quien vaya a conectarse. Nadie entra sin que lo aceptes.", "Share it with the person who's going to connect. Nobody gets in unless you accept.") };
             ui.label(ui::job(&[Run(note, font(15.0, Weight::Regular), p.on_peer)], note_w));
             gap(ui, 22.0);
             let mut copied = false;
@@ -932,15 +949,15 @@ impl DeskApp {
                 if just {
                     ui.ctx().request_repaint_after(Duration::from_millis(200));
                 }
-                if Button::new(if just { "Copiado" } else { "Copiar" }, Variant::Primary).show(ui, p).clicked() {
+                if Button::new(if just { tr("Copiado", "Copied") } else { tr("Copiar", "Copy") }, Variant::Primary).show(ui, p).clicked() {
                     ui.ctx().copy_text(format_code(&my_code));
                     copied = true;
                 }
-                if Button::new("Código nuevo", Variant::Quiet).show(ui, p).clicked() {
+                if Button::new(tr("Código nuevo", "New code"), Variant::Quiet).show(ui, p).clicked() {
                     self.confirm_new_code = true;
                 }
                 if connecting {
-                    status(ui, None, "Conectando", p.on_peer);
+                    status(ui, None, tr("Conectando", "Connecting"), p.on_peer);
                 }
             });
             if copied {
@@ -959,7 +976,7 @@ impl DeskApp {
         };
         let ready = self.link == Link::Ready;
         let offline = matches!(self.link, Link::Offline { .. });
-        text(ui, "Conectar a otro PC", 22.0, Weight::Semibold, p.on_peer);
+        text(ui, tr("Conectar a otro PC", "Connect to another PC"), 22.0, Weight::Semibold, p.on_peer);
         gap(ui, 12.0);
         let mut input = match &busy {
             Some(code) => format_code(code),
@@ -976,7 +993,7 @@ impl DeskApp {
         let target = parse_code(&input);
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         gap(ui, 22.0);
-        let go = Button::new("Conectar", Variant::Primary).enabled(target.is_some() && ready && busy.is_none()).show(ui, p);
+        let go = Button::new(tr("Conectar", "Connect"), Variant::Primary).enabled(target.is_some() && ready && busy.is_none()).show(ui, p);
         if (go.clicked() || enter) && ready && busy.is_none() {
             if let Some(t) = &target {
                 acts.push(Act::Call(t.clone()));
@@ -1019,42 +1036,42 @@ impl DeskApp {
             };
             match state {
                 CallKind::Calling => {
-                    line(ui, None, &format!("Quedan {secs} s"), &format!("Llamando a {name}"), "Le ha aparecido tu petición en su Reflex Desk. Si no contesta, se cancela sola.");
-                    if Button::new("Cancelar", Variant::Ghost).show(ui, p).clicked() {
+                    line(ui, None, &tf!("Quedan {secs} s", "{secs} s left"), &tf!("Llamando a {name}", "Calling {name}"), tr("Le ha aparecido tu petición en su Reflex Desk. Si no contesta, se cancela sola.", "They can see your request in Reflex Desk. If they don't answer, the call ends automatically."));
+                    if Button::new(tr("Cancelar", "Cancel"), Variant::Ghost).show(ui, p).clicked() {
                         acts.push(Act::HangUp);
                     }
                 }
                 CallKind::Connecting => {
-                    line(ui, None, "Ha aceptado", &format!("Conectando con {name}"), "Buscando el camino directo entre los dos PC. Tarda unos segundos.");
-                    if Button::new("Cancelar", Variant::Ghost).show(ui, p).clicked() {
+                    line(ui, None, tr("Ha aceptado", "Accepted"), &tf!("Conectando con {name}", "Connecting to {name}"), tr("Buscando el camino directo entre los dos PC. Tarda unos segundos.", "Setting up a direct connection between the two PCs. This takes a few seconds."));
+                    if Button::new(tr("Cancelar", "Cancel"), Variant::Ghost).show(ui, p).clicked() {
                         acts.push(Act::HangUp);
                     }
                 }
                 CallKind::Other => {
                     let Some(o) = &outcome else { return };
                     let (ic, s, title, note): (Option<Icon>, String, String, String) = match o {
-                        Outcome::Rejected => (Some(Icon::CircleX), "Conexión rechazada".into(), format!("{name} ha dicho que no"), "Mejor hablad antes de volver a intentarlo.".into()),
-                        Outcome::NoAnswer => (Some(Icon::Clock), "Han pasado 30 segundos".into(), format!("{name} no ha contestado"), "Puede que no esté delante del PC.".into()),
-                        Outcome::Offline => (Some(Icon::Info), last_seen_text(last_seen), format!("{name} no está disponible"), "Para entrar, ese PC tiene que estar encendido, con Reflex Desk abierto y alguien delante que lo acepte.".into()),
-                        Outcome::Busy => (Some(Icon::Clock), "Ya está en otra conexión".into(), format!("{name} está ocupado"), "Ese PC tiene ahora otra conexión. Prueba cuando termine.".into()),
-                        Outcome::KeyChanged { .. } => (Some(Icon::ShieldAlert), "Su identidad ha cambiado".into(), "No es el PC de siempre".into(), "Contesta con otra clave. Puede que haya reinstalado Reflex Desk o que alguien se haya quedado con su código. Confírmalo con esa persona antes de entrar.".into()),
-                        Outcome::Tampered => (Some(Icon::ShieldAlert), "La identidad no cuadra".into(), "Se ha cortado por seguridad".into(), "Lo que ha llegado no coincide con la clave de ese PC. Vuelve a intentarlo; si se repite, no entres.".into()),
-                        Outcome::NoRoute => (Some(Icon::WifiOff), "No hay camino directo".into(), "No se ha podido conectar".into(), "Alguna de las dos redes no deja la conexión directa entre PC. Prueba desde otra red o con los dos PC en la misma.".into()),
-                        Outcome::RateLimited | Outcome::Blocked => (Some(Icon::Clock), "Demasiados intentos".into(), "Espera un poco".into(), outcome_text(o)),
-                        _ => (Some(Icon::TriangleAlert), "Algo ha fallado".into(), "No se ha podido conectar".into(), outcome_text(o)),
+                        Outcome::Rejected => (Some(Icon::CircleX), tr("Conexión rechazada", "Request declined").into(), tf!("{name} ha dicho que no", "{name} declined"), tr("Mejor hablad antes de volver a intentarlo.", "Check with them before you try again.").into()),
+                        Outcome::NoAnswer => (Some(Icon::Clock), tr("Han pasado 30 segundos", "No answer after 30 seconds").into(), tf!("{name} no ha contestado", "{name} didn't answer"), tr("Puede que no esté delante del PC.", "They might be away from their PC.").into()),
+                        Outcome::Offline => (Some(Icon::Info), last_seen_text(last_seen), tf!("{name} no está disponible", "{name} isn't available"), tr("Para entrar, ese PC tiene que estar encendido, con Reflex Desk abierto y alguien delante que lo acepte.", "That PC needs to be on, with Reflex Desk open and someone there to accept.").into()),
+                        Outcome::Busy => (Some(Icon::Clock), tr("Ya está en otra conexión", "Already in a session").into(), tf!("{name} está ocupado", "{name} is busy"), tr("Ese PC tiene ahora otra conexión. Prueba cuando termine.", "That PC is in another session. Try again when it's over.").into()),
+                        Outcome::KeyChanged { .. } => (Some(Icon::ShieldAlert), tr("Su identidad ha cambiado", "Identity changed").into(), tr("No es el PC de siempre", "This may not be the same PC").into(), tr("Contesta con otra clave. Puede que haya reinstalado Reflex Desk o que alguien se haya quedado con su código. Confírmalo con esa persona antes de entrar.", "Its security key is different from last time. They may have reinstalled Reflex Desk, or someone else could be using their code. Check with them before you connect.").into()),
+                        Outcome::Tampered => (Some(Icon::ShieldAlert), tr("La identidad no cuadra", "Identity check failed").into(), tr("Se ha cortado por seguridad", "Connection blocked for your safety").into(), tr("Lo que ha llegado no coincide con la clave de ese PC. Vuelve a intentarlo; si se repite, no entres.", "The response doesn't match that PC's security key. Try again, and if it keeps happening, don't connect.").into()),
+                        Outcome::NoRoute => (Some(Icon::WifiOff), tr("No hay camino directo", "No direct connection").into(), tr("No se ha podido conectar", "Couldn't connect").into(), tr("Alguna de las dos redes no deja la conexión directa entre PC. Prueba desde otra red o con los dos PC en la misma.", "One of the two networks is blocking direct connections. Try a different network, or put both PCs on the same one.").into()),
+                        Outcome::RateLimited | Outcome::Blocked => (Some(Icon::Clock), tr("Demasiados intentos", "Too many attempts").into(), tr("Espera un poco", "Wait a moment").into(), outcome_text(o)),
+                        _ => (Some(Icon::TriangleAlert), tr("Algo ha fallado", "Something went wrong").into(), tr("No se ha podido conectar", "Couldn't connect").into(), outcome_text(o)),
                     };
                     line(ui, ic, &s, &title, &note);
                     let retry = !matches!(o, Outcome::Offline | Outcome::KeyChanged { .. } | Outcome::RateLimited | Outcome::Blocked);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         if let Outcome::KeyChanged { code, pubkey } = o {
-                            if Button::new("Es el mismo PC: entrar", Variant::OnBrand).show(ui, p).clicked() {
+                            if Button::new(tr("Es el mismo PC: entrar", "I trust this PC, connect"), Variant::OnBrand).show(ui, p).clicked() {
                                 acts.push(Act::TrustAgain(code.clone(), pubkey.clone()));
                             }
-                        } else if retry && !code.is_empty() && Button::new("Volver a llamar", Variant::OnBrand).show(ui, p).clicked() {
+                        } else if retry && !code.is_empty() && Button::new(tr("Volver a llamar", "Call again"), Variant::OnBrand).show(ui, p).clicked() {
                             acts.push(Act::Call(code.clone()));
                         }
-                        if Button::new("Cerrar", Variant::Ghost).show(ui, p).clicked() {
+                        if Button::new(tr("Cerrar", "Close"), Variant::Ghost).show(ui, p).clicked() {
                             acts.push(Act::DismissOutcome);
                         }
                     });
@@ -1107,25 +1124,25 @@ impl DeskApp {
                 let w = ui.available_width().min(480.0);
                 let small = full.height() < 720.0;
                 let Some(trust) = trust else {
-                    status(ui, None, "Conectando los dos PC", p.on_brand_soft);
+                    status(ui, None, tr("Conectando los dos PC", "Connecting the two PCs"), p.on_brand_soft);
                     gap(ui, 10.0);
-                    ui.label(ui::job(&[Run(&format!("{name} va a entrar"), font(title_size, Weight::Bold), p.on_brand)], w));
+                    ui.label(ui::job(&[Run(&tf!("{name} va a entrar", "{name} is connecting"), font(title_size, Weight::Bold), p.on_brand)], w));
                     gap(ui, 12.0);
-                    ui.label(ui::job(&[Run("En unos segundos verás el aviso de que está dentro. Puedes cortar cuando quieras.", font(15.0, Weight::Regular), p.on_brand_soft)], w));
+                    ui.label(ui::job(&[Run(tr("En unos segundos verás el aviso de que está dentro. Puedes cortar cuando quieras.", "You'll see a notice once they're in. You can disconnect them at any time."), font(15.0, Weight::Regular), p.on_brand_soft)], w));
                     gap(ui, 24.0);
-                    if Button::new("Cortar", Variant::Ghost).show(ui, p).clicked() {
+                    if Button::new(tr("Cortar", "Disconnect"), Variant::Ghost).show(ui, p).clicked() {
                         acts.push(Act::HangUp);
                     }
                     return;
                 };
-                ui.label(ui::job(&[Run(&format!("Se rechaza sola en {secs} s"), font(14.0, Weight::Semibold), p.on_brand_soft)], w));
+                ui.label(ui::job(&[Run(&tf!("Se rechaza sola en {secs} s", "Declines automatically in {secs} s"), font(14.0, Weight::Semibold), p.on_brand_soft)], w));
                 gap(ui, 10.0);
-                ui.label(ui::job(&[Run(&format!("{name} quiere entrar en tu PC"), font(title_size, Weight::Bold), p.on_brand)], w));
+                ui.label(ui::job(&[Run(&tf!("{name} quiere entrar en tu PC", "{name} wants to connect to your PC"), font(title_size, Weight::Bold), p.on_brand)], w));
                 gap(ui, 12.0);
                 let (ic, color, msg) = match trust {
-                    Trust::Known => (Icon::ShieldCheck, p.ok_on_brand, "Lo tienes guardado y su clave es la de siempre"),
-                    Trust::Unknown => (Icon::UserPlus, p.warn_on_brand, "Es la primera vez. Comprueba que el código es el suyo."),
-                    Trust::KeyChanged => (Icon::ShieldAlert, p.danger_on_brand, "Su clave ha cambiado, puede que no sea la misma persona. Si no esperabas la llamada, recházala."),
+                    Trust::Known => (Icon::ShieldCheck, p.ok_on_brand, tr("Lo tienes guardado y su clave es la de siempre", "Saved PC, identity verified")),
+                    Trust::Unknown => (Icon::UserPlus, p.warn_on_brand, tr("Es la primera vez. Comprueba que el código es el suyo.", "First time connecting. Make sure this is their code.")),
+                    Trust::KeyChanged => (Icon::ShieldAlert, p.danger_on_brand, tr("Su clave ha cambiado, puede que no sea la misma persona. Si no esperabas la llamada, recházala.", "Their security key has changed, so this may be someone else. If you weren't expecting them, decline.")),
                 };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -1142,20 +1159,20 @@ impl DeskApp {
                 // Lo de siempre en un bloque; lo de administrador, aparte.
                 let row = if small { 38.0 } else { 46.0 };
                 ui::ask_group(ui, p, w, row, &mut [
-                    ui::Ask { on: &mut perms.control, icon: Icon::Cursor, text: "Puede usar tu ratón y teclado", note: "", enabled: true },
-                    ui::Ask { on: &mut perms.clipboard, icon: Icon::Clipboard, text: "Puede usar tu portapapeles", note: "", enabled: true },
-                    ui::Ask { on: &mut perms.audio, icon: Icon::Volume, text: "Puede escuchar el audio de tu PC", note: "", enabled: true },
+                    ui::Ask { on: &mut perms.control, icon: Icon::Cursor, text: tr("Puede usar tu ratón y teclado", "Control your mouse and keyboard"), note: "", enabled: true },
+                    ui::Ask { on: &mut perms.clipboard, icon: Icon::Clipboard, text: tr("Puede usar tu portapapeles", "Use your clipboard"), note: "", enabled: true },
+                    ui::Ask { on: &mut perms.audio, icon: Icon::Volume, text: tr("Puede escuchar el audio de tu PC", "Hear your PC's sound"), note: "", enabled: true },
                 ]);
                 gap(ui, 8.0);
                 *ask_admin &= perms.control && crate::admin::NEEDED;
                 if crate::platform::SYSTEM_ASKS {
                     // El segundo aviso, el del escritorio, se explica antes de que salga.
-                    let text = if perms.control { "Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla y activa el interruptor que permite controlarla." } else { "Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla que quieres enseñar." };
+                    let text = if perms.control { tr("Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla y activa el interruptor que permite controlarla.", "Your system will ask you to confirm. Select the screen and turn on the switch that allows remote control.") } else { tr("Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla que quieres enseñar.", "Your system will ask you to confirm. Select the screen you want to share.") };
                     ui.add(egui::Label::new(ui::job(&[Run(text, font(14.0, Weight::Regular), p.on_brand_soft)], w)).wrap());
                 }
-                let note = if perms.control { "Al aceptar, Windows te pedirá confirmarlo" } else { "Necesita el ratón y el teclado" };
+                let note = if perms.control { tr("Al aceptar, Windows te pedirá confirmarlo", "Windows will ask you to confirm") } else { tr("Necesita el ratón y el teclado", "Requires mouse and keyboard control") };
                 if crate::admin::NEEDED {
-                    ui::ask_group(ui, p, w, if small { 50.0 } else { 60.0 }, &mut [ui::Ask { on: ask_admin, icon: Icon::Shield, text: "Puede usar ventanas de administrador", note, enabled: perms.control }]);
+                    ui::ask_group(ui, p, w, if small { 50.0 } else { 60.0 }, &mut [ui::Ask { on: ask_admin, icon: Icon::Shield, text: tr("Puede usar ventanas de administrador", "Use administrator windows"), note, enabled: perms.control }]);
                 }
                 if my_screens.len() > 1 {
                     gap(ui, if small { 12.0 } else { 18.0 });
@@ -1193,17 +1210,17 @@ impl DeskApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     if trust == Trust::KeyChanged {
-                        if Button::new("Rechazar", Variant::OnBrand).show(ui, p).clicked() {
+                        if Button::new(tr("Rechazar", "Decline"), Variant::OnBrand).show(ui, p).clicked() {
                             acts.push(Act::Reject);
                         }
-                        if Button::new("Dejar entrar igualmente", Variant::Ghost).show(ui, p).clicked() {
+                        if Button::new(tr("Dejar entrar igualmente", "Accept anyway"), Variant::Ghost).show(ui, p).clicked() {
                             acts.push(Act::Accept(perms, *ask_admin));
                         }
                     } else {
-                        if Button::new("Dejar entrar", Variant::OnBrand).show(ui, p).clicked() {
+                        if Button::new(tr("Dejar entrar", "Accept"), Variant::OnBrand).show(ui, p).clicked() {
                             acts.push(Act::Accept(perms, *ask_admin));
                         }
-                        if Button::new("Rechazar", Variant::Ghost).show(ui, p).clicked() {
+                        if Button::new(tr("Rechazar", "Decline"), Variant::Ghost).show(ui, p).clicked() {
                             acts.push(Act::Reject);
                         }
                     }
@@ -1229,11 +1246,11 @@ impl DeskApp {
             let mut open = false;
             centered(ui, inner, "sin-equipos", |ui| {
                 let tw = ui.available_width().min(560.0);
-                ui.label(ui::job(&[Run("Aún no hay ninguna", font(34.0, Weight::Bold), p.on_peer)], tw));
+                ui.label(ui::job(&[Run(tr("Aún no hay ninguna", "Nothing here yet"), font(34.0, Weight::Bold), p.on_peer)], tw));
                 gap(ui, 10.0);
-                ui.label(ui::job(&[Run("Cuando te conectes a un PC, se quedará aquí para volver a entrar con un clic.", font(15.0, Weight::Regular), p.on_peer)], tw));
+                ui.label(ui::job(&[Run(tr("Cuando te conectes a un PC, se quedará aquí para volver a entrar con un clic.", "PCs you connect to will show up here, so you can reconnect in one click."), font(15.0, Weight::Regular), p.on_peer)], tw));
                 gap(ui, 22.0);
-                open = Button::new("Añadir equipo", Variant::Primary).show(ui, p).clicked();
+                open = Button::new(tr("Añadir equipo", "Add PC"), Variant::Primary).show(ui, p).clicked();
             });
             if open {
                 self.adding = Some((String::new(), String::new()));
@@ -1283,7 +1300,7 @@ impl DeskApp {
         ui.painter().rect_filled(r, CornerRadius::same(20), fill);
         ui::focus_ring(ui, p, &resp, r, 20.0);
         ui::icon(ui.painter(), Icon::Plus, Rect::from_center_size(r.center() - vec2(0.0, 14.0), vec2(22.0, 22.0)), p.on_peer);
-        ui.painter().text(r.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, "Añadir equipo", font(15.0, Weight::Semibold), p.on_peer);
+        ui.painter().text(r.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, tr("Añadir equipo", "Add PC"), font(15.0, Weight::Semibold), p.on_peer);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -1314,7 +1331,7 @@ impl DeskApp {
         }
         ui::focus_ring(ui, p, &resp, rect, radius as f32);
         if ready {
-            let (label, bg, fg) = if online { ("Encendido", p.on_brand, p.brand_screen) } else { ("Apagado", p.brand_screen, p.on_brand_soft) };
+            let (label, bg, fg) = if online { (tr("Encendido", "Online"), p.on_brand, p.brand_screen) } else { (tr("Apagado", "Offline"), p.brand_screen, p.on_brand_soft) };
             let f = font(13.0, Weight::Semibold);
             let tw = ui::text_size(ui, label, &f).x;
             let pill = Rect::from_min_size(rect.min + vec2(if big { 20.0 } else { 12.0 }, if big { 20.0 } else { 12.0 }), vec2(tw + 24.0, 30.0));
@@ -1329,7 +1346,7 @@ impl DeskApp {
         let renaming = self.renaming.as_ref().is_some_and(|(c, _)| c == &d.code);
         let sub = match self.store.last_session(&d.code) {
             Some(h) => format!("{}, {}", day_text(h.started), duration_text(h.seconds)),
-            None => "Aún no has entrado".into(),
+            None => tr("Aún no has entrado", "Not connected yet").into(),
         };
         let name_size = fit_size(ui, &d.name, Weight::Bold, if big { 34.0 } else { 20.0 }, name_w).max(13.0);
         let (name_y, sub_y) = if big { (foot.center().y - 12.0, foot.center().y + 20.0) } else { (foot.center().y - 9.0, foot.center().y + 15.0) };
@@ -1338,7 +1355,7 @@ impl DeskApp {
             let mut c = ui.new_child(UiBuilder::new().max_rect(fr));
             let (code, text_now) = self.renaming.as_mut().unwrap();
             let code = code.clone();
-            let r = ui::field_fill(&mut c, p, text_now, fr.size(), font(16.0, Weight::Semibold), "Nombre", true, false, 10.0, p.band);
+            let r = ui::field_fill(&mut c, p, text_now, fr.size(), font(16.0, Weight::Semibold), tr("Nombre", "Name"), true, false, 10.0, p.band);
             if self.rename_focus {
                 r.request_focus();
                 self.rename_focus = false;
@@ -1415,7 +1432,7 @@ impl DeskApp {
             for dy in [-6.0, 0.0, 6.0] {
                 painter.circle_filled(dots.center() + vec2(0.0, dy), 2.0, p.ink);
             }
-            let items: [(&str, Icon, Color32); 3] = [("Conectar", Icon::Monitor, p.ink), ("Cambiar nombre", Icon::Pencil, p.ink), ("Olvidar equipo", Icon::Trash, p.danger)];
+            let items: [(&str, Icon, Color32); 3] = [(tr("Conectar", "Connect"), Icon::Monitor, p.ink), (tr("Cambiar nombre", "Rename"), Icon::Pencil, p.ink), (tr("Olvidar equipo", "Remove PC"), Icon::Trash, p.danger)];
             for (i, (label, ic, color)) in items.iter().enumerate() {
                 let r = Rect::from_min_size(menu.min + vec2(8.0, 8.0 + 44.0 * i as f32), vec2(MENU_W - 16.0, 44.0));
                 let resp = ui.interact(r, ui.scope_id().with(("item", i)), Sense::click());
@@ -1449,7 +1466,7 @@ impl DeskApp {
             Some(_) => {
                 self.store.remove_device(&code);
                 self.thumbs.remove(&code);
-                self.notice("Equipo olvidado.", ToastKind::Normal, Icon::Info);
+                self.notice(tr("Equipo olvidado.", "PC removed."), ToastKind::Normal, Icon::Info);
                 self.menu = None;
             }
             None if escape || (outside && ctx.cumulative_pass_nr() > opened) => self.menu = None,
@@ -1478,24 +1495,24 @@ impl DeskApp {
             let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(top + vec2(28.0, 28.0), vec2(w - 56.0, 600.0))).layout(egui::Layout::top_down(egui::Align::Min)));
             c.spacing_mut().item_spacing = vec2(10.0, 0.0);
             let iw = w - 56.0;
-            text(&mut c, "Añadir equipo", 22.0, Weight::Semibold, p.ink);
+            text(&mut c, tr("Añadir equipo", "Add PC"), 22.0, Weight::Semibold, p.ink);
             gap(&mut c, 18.0);
-            text(&mut c, "Su código", 14.0, Weight::Medium, p.sub);
+            text(&mut c, tr("Su código", "Their code"), 14.0, Weight::Medium, p.sub);
             gap(&mut c, 6.0);
             let r = ui::field(&mut c, p, &mut code, vec2(iw, 48.0), font(20.0, Weight::Semibold), "000 000 000", true, false, 14.0);
             if r.changed() {
                 ui::group_code(c.ctx(), &r, &mut code);
             }
             gap(&mut c, 14.0);
-            text(&mut c, "Nombre", 14.0, Weight::Medium, p.sub);
+            text(&mut c, tr("Nombre", "Name"), 14.0, Weight::Medium, p.sub);
             gap(&mut c, 6.0);
-            ui::field(&mut c, p, &mut name, vec2(iw, 48.0), font(16.0, Weight::Medium), "Mamá, Trabajo...", true, false, 14.0);
+            ui::field(&mut c, p, &mut name, vec2(iw, 48.0), font(16.0, Weight::Medium), tr("Mamá, Trabajo...", "Mom, Work..."), true, false, 14.0);
             gap(&mut c, 24.0);
             let valid = parse_code(&code).is_some() && !name.trim().is_empty();
             c.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                save = Button::new("Guardar", Variant::Primary).enabled(valid).show(ui, p).clicked();
-                if Button::new("Cancelar", Variant::Quiet).show(ui, p).clicked() {
+                save = Button::new(tr("Guardar", "Save"), Variant::Primary).enabled(valid).show(ui, p).clicked();
+                if Button::new(tr("Cancelar", "Cancel"), Variant::Quiet).show(ui, p).clicked() {
                     close = true;
                 }
             });
@@ -1591,7 +1608,7 @@ impl DeskApp {
 
                 // Controles a la derecha.
                 let mut right = r.right() - 138.0 - 12.0;
-                let cut_b = Button::new("Cortar", Variant::Danger).height(42.0);
+                let cut_b = Button::new(tr("Cortar", "Disconnect"), Variant::Danger).height(42.0);
                 right -= cut_b.size(ui).x;
                 if cut_b.show_at(ui, p, pos2(right, cy - 21.0)).clicked() {
                     cut = true;
@@ -1635,7 +1652,7 @@ impl DeskApp {
                 }
                 None => {
                     ui::spinner(ui, area.center() - vec2(0.0, 16.0), 24.0, p.on_peer);
-                    ui.painter().text(area.center() + vec2(0.0, 12.0), Align2::CENTER_TOP, format!("Esperando la imagen de {name}"), font(15.0, Weight::Medium), p.on_peer);
+                    ui.painter().text(area.center() + vec2(0.0, 12.0), Align2::CENTER_TOP, tf!("Esperando la imagen de {name}", "Waiting for {name}'s screen"), font(15.0, Weight::Medium), p.on_peer);
                 }
             }
             // Avisos sobre la imagen.
@@ -1652,7 +1669,7 @@ impl DeskApp {
                     self.notices.pop();
                 }
             } else if remote_perms.is_some() && !control {
-                ui::edge_tab(ui, p, area, ToastKind::Normal, Icon::Eye, "Solo puedes ver. No te han dejado usar el ratón ni el teclado.", false);
+                ui::edge_tab(ui, p, area, ToastKind::Normal, Icon::Eye, tr("Solo puedes ver. No te han dejado usar el ratón ni el teclado.", "View only. You haven't been given mouse and keyboard control."), false);
             }
             if full {
                 // En pantalla completa: arriba, al acercar el ratón, una isla que baja con
@@ -1673,7 +1690,7 @@ impl DeskApp {
                 let t = ui.ctx().animate_bool_with_time_and_easing(key, near, 0.22, egui::emath::easing::cubic_out);
                 if t > 0.0 {
                     let nf = font(15.0, Weight::Semibold);
-                    let cut_r = Button::new("Cortar", Variant::Danger).height(40.0);
+                    let cut_r = Button::new(tr("Cortar", "Disconnect"), Variant::Danger).height(40.0);
                     let cw = cut_r.size(ui).x;
                     let sw = screens.as_ref().map(|s| screen_picker_width(s) + 8.0).unwrap_or(0.0);
                     let nw = ui::text_size(ui, &name, &nf).x.min(320.0);
@@ -1803,9 +1820,9 @@ fn sound_button(ui: &mut Ui, p: &Palette, r: Rect, sound: &(bool, bool), ink: Co
     let (allowed, listening) = *sound;
     let resp = ui.interact(r, ui.scope_id().with("sonido"), if allowed { Sense::click() } else { Sense::hover() });
     let resp = resp.on_hover_text(match (allowed, listening) {
-        (false, _) => "El otro PC no deja escuchar su sonido",
-        (true, true) => "Silenciar el sonido del otro PC",
-        (true, false) => "Escuchar el sonido del otro PC",
+        (false, _) => tr("El otro PC no deja escuchar su sonido", "The other PC isn't sharing its sound"),
+        (true, true) => tr("Silenciar el sonido del otro PC", "Mute the other PC"),
+        (true, false) => tr("Escuchar el sonido del otro PC", "Unmute the other PC"),
     });
     let icon = if allowed && listening { Icon::Volume } else { Icon::VolumeOff };
     let color = if allowed { ink } else { ink.gamma_multiply(0.4) };
@@ -1845,10 +1862,10 @@ fn debug_screens(have: usize) -> Vec<crate::capture::Monitor> {
 /// Qué pantallas de este PC se van a ver, dicho en una frase.
 fn share_text(on: &[usize], total: usize) -> String {
     match on {
-        _ if on.len() == total => "Puede ver todas tus pantallas".into(),
-        [n] => format!("Solo puede ver la pantalla {n}"),
-        _ if total > 4 => format!("Puede ver {} de tus {total} pantallas", on.len()),
-        [rest @ .., last] => format!("Puede ver las pantallas {} y {last}", rest.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")),
+        _ if on.len() == total => tr("Puede ver todas tus pantallas", "All your screens are shared").into(),
+        [n] => tf!("Solo puede ver la pantalla {n}", "Only screen {n} is shared"),
+        _ if total > 4 => tf!("Puede ver {} de tus {total} pantallas", "{} of your {total} screens are shared", on.len()),
+        [rest @ .., last] => tf!("Puede ver las pantallas {} y {last}", "Screens {} and {last} are shared", rest.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")),
         [] => String::new(),
     }
 }
@@ -1864,9 +1881,9 @@ struct ShareTile {
 
 fn share_tile(n: usize, m: &crate::capture::Monitor, shown: bool, seen: bool, last: bool) -> ShareTile {
     let hint = if shown && last {
-        "Tiene que ver al menos una".to_string()
+        tr("Tiene que ver al menos una", "At least one screen has to be shared").to_string()
     } else {
-        format!("{} la pantalla {n}{} ({}x{})", if shown { "No enseñar" } else { "Enseñar" }, if m.primary { ", la principal" } else { "" }, m.width, m.height)
+        tf!("{} la pantalla {n}{} ({}x{})", "{} screen {n}{} ({}x{})", if shown { tr("No enseñar", "Stop sharing") } else { tr("Enseñar", "Share") }, if m.primary { tr(", la principal", ", main") } else { "" }, m.width, m.height)
     };
     ShareTile { n, hint, shown, seen }
 }
@@ -1919,7 +1936,7 @@ fn share_tiles(ui: &mut Ui, p: &Palette, tiles: &[ShareTile], rects: &[Rect], wi
         let c = r.center() - vec2(0.0, if t.seen { 8.0 } else { 0.0 });
         ui.painter().text(c, Align2::CENTER_CENTER, t.n.to_string(), font(20.0, Weight::Bold), text);
         if t.seen {
-            ui.painter().text(c + vec2(0.0, 21.0), Align2::CENTER_CENTER, "La ve ahora", font(13.0, Weight::Medium), text);
+            ui.painter().text(c + vec2(0.0, 21.0), Align2::CENTER_CENTER, tr("La ve ahora", "Viewing now"), font(13.0, Weight::Medium), text);
         }
         ui::focus_ring(ui, p, &resp, r, 10.0);
         if resp.clicked() {
@@ -1948,10 +1965,10 @@ fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Scre
     let mut picked = None;
     for (i, info) in s.list.iter().enumerate() {
         let b = Rect::from_min_size(pos2(at.x + i as f32 * SCREEN_BUTTON, at.y), vec2(SCREEN_BUTTON, 36.0));
-        let resp = ui.interact(b, ui.scope_id().with(("pantalla", i)), Sense::click()).on_hover_text(format!(
-            "Ver la pantalla {}{} ({}x{})",
+        let resp = ui.interact(b, ui.scope_id().with(("pantalla", i)), Sense::click()).on_hover_text(tf!(
+            "Ver la pantalla {}{} ({}x{})", "View screen {}{} ({}x{})",
             s.number(i),
-            if info.primary { ", la principal" } else { "" },
+            if info.primary { tr(", la principal", ", main") } else { "" },
             info.width,
             info.height
         ));
@@ -2186,29 +2203,29 @@ impl DeskApp {
             if self.quick_settings {
                 self.drag_panel(ui, Rect::from_min_max(pos2(x + 40.0, r.top()), pos2(r.right(), r.top() + 62.0)));
                 let back = button(x + 10.0);
-                let resp = ui.interact(back, ui.scope_id().with("volver"), Sense::click()).on_hover_text("Volver a los permisos");
+                let resp = ui.interact(back, ui.scope_id().with("volver"), Sense::click()).on_hover_text(tr("Volver a los permisos", "Back to permissions"));
                 ui::paint_icon_button(ui, p, Icon::ArrowLeft, back, &resp, 18.0, p.on_peer, 20.0);
                 if resp.clicked() {
                     self.quick_settings = false;
                 }
-                ui.painter().text(pos2(x + 36.0, head), Align2::LEFT_CENTER, "Ajustes rápidos", font(20.0, Weight::Semibold), p.on_peer);
+                ui.painter().text(pos2(x + 36.0, head), Align2::LEFT_CENTER, tr("Ajustes rápidos", "Quick settings"), font(20.0, Weight::Semibold), p.on_peer);
                 self.quick_settings_view(ui, p, Rect::from_min_max(pos2(x, r.top() + 76.0), pos2(x + w, r.bottom() - 90.0)));
             } else {
                 self.drag_panel(ui, Rect::from_min_max(r.min, pos2(r.right() - 98.0, r.top() + 62.0)));
                 let elapsed = since.elapsed().as_secs();
-                let time = if elapsed < 60 { "Conectado hace un momento".to_string() } else { format!("Conectado desde hace {}", duration_text(elapsed)) };
+                let time = if elapsed < 60 { tr("Conectado hace un momento", "Connected just now").to_string() } else { tf!("Conectado desde hace {}", "Connected for {}", duration_text(elapsed)) };
                 ui.painter().text(pos2(x, head - 8.0), Align2::LEFT_CENTER, "Reflex Desk", font(20.0, Weight::Semibold), p.on_peer);
                 ui.painter().text(pos2(x, head + 13.0), Align2::LEFT_CENTER, time, font(13.0, Weight::Regular), p.on_peer);
                 // El de encoger va en la esquina: es lo único que se puede tocar desde el
                 // otro PC sin permisos de administrador (ver `input_inject`).
                 let (sliders, small) = (button(r.right() - 74.0), button(r.right() - 34.0));
-                let resp = ui.interact(sliders, ui.scope_id().with("rapidos"), Sense::click()).on_hover_text("Ajustes rápidos");
+                let resp = ui.interact(sliders, ui.scope_id().with("rapidos"), Sense::click()).on_hover_text(tr("Ajustes rápidos", "Quick settings"));
                 ui::paint_icon_button(ui, p, Icon::Sliders, sliders, &resp, 18.0, p.on_peer, 20.0);
                 if resp.clicked() {
                     self.quick_settings = true;
                 }
                 self.panel_free.push(small);
-                let resp = ui.interact(small, ui.scope_id().with("encoger"), Sense::click()).on_hover_text("Minimizar");
+                let resp = ui.interact(small, ui.scope_id().with("encoger"), Sense::click()).on_hover_text(tr("Minimizar", "Minimize"));
                 ui::paint_icon_button(ui, p, Icon::Shrink, small, &resp, 18.0, p.on_peer, 20.0);
                 if resp.clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -2222,12 +2239,12 @@ impl DeskApp {
                 let half = (w - 8.0) / 2.0;
                 let tile = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
                 if share == (crate::platform::ShareState::Ready { control: true }) {
-                    let note = if perms.control { "Puede usarlos" } else { "Solo puede mirar" };
-                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut perms.control, Icon::Cursor, "Ratón y teclado", note);
+                    let note = if perms.control { tr("Puede usarlos", "Allowed") } else { tr("Solo puede mirar", "View only") };
+                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut perms.control, Icon::Cursor, tr("Ratón y teclado", "Mouse and keyboard"), note);
                 } else {
                     // Se compartió la pantalla sin activar el control en el aviso del sistema.
                     let mut on = false;
-                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut on, Icon::Cursor, "Ratón y teclado", "Solo mira. Pulsa para permitirlo");
+                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut on, Icon::Cursor, tr("Ratón y teclado", "Mouse and keyboard"), tr("Solo mira. Pulsa para permitirlo", "View only. Click to allow"));
                     if on {
                         perms.control = true;
                         crate::platform::ask_share_again();
@@ -2240,17 +2257,17 @@ impl DeskApp {
                 if perms.audio || self.off_by_other.1 {
                     self.panel_free.push(sound);
                 }
-                let note = if perms.clipboard { "Lo comparte" } else { "No lo comparte" };
-                ui::permission_tile(ui, p, tile(x, y + 84.0, half, 100.0), &mut perms.clipboard, Icon::Clipboard, "Portapapeles", note);
-                let note = if perms.audio { "Lo escucha" } else { "No lo escucha" };
-                ui::permission_tile(ui, p, sound, &mut perms.audio, Icon::Volume, "Sonido", note);
+                let note = if perms.clipboard { tr("Lo comparte", "Shared") } else { tr("No lo comparte", "Not shared") };
+                ui::permission_tile(ui, p, tile(x, y + 84.0, half, 100.0), &mut perms.clipboard, Icon::Clipboard, tr("Portapapeles", "Clipboard"), note);
+                let note = if perms.audio { tr("Lo escucha", "Shared") } else { tr("No lo escucha", "Not shared") };
+                ui::permission_tile(ui, p, sound, &mut perms.audio, Icon::Volume, tr("Sonido", "Sound"), note);
                 if crate::admin::NEEDED {
                     self.admin_tile(ui, p, tile(x, y + 192.0, w, 76.0), perms.control);
                 }
                 }
             }
             // Cortar.
-            let cut = Button::new("Cortar", Variant::Danger).wide(w);
+            let cut = Button::new(tr("Cortar", "Disconnect"), Variant::Danger).wide(w);
             if cut.show_at(ui, p, pos2(x, r.bottom() - 24.0 - 50.0)).clicked() {
                 acts.push(Act::HangUp);
             }
@@ -2278,15 +2295,15 @@ impl DeskApp {
     fn share_view(&mut self, ui: &mut Ui, p: &Palette, area: Rect, state: crate::platform::ShareState) {
         let refused = state == crate::platform::ShareState::Refused;
         let again = !refused && crate::platform::share_without_screen();
-        let title = if refused { "No se comparte la pantalla" } else if again { "No marcaste ninguna pantalla" } else { "Confirma en el aviso de tu sistema" };
-        let body = if refused { "Falta el permiso de tu sistema, así que el otro PC no ve nada. Puedes volver a pedirlo o cortar." } else if again { "El aviso ha vuelto a salir. Pulsa en el recuadro de la pantalla para que quede marcada, activa el interruptor y pulsa compartir." } else { "1. Pulsa en la pantalla para marcarla.\n2. Activa el interruptor de control.\n3. Pulsa compartir.\n\nSi ya no ves el aviso, vuelve a pedirlo." };
+        let title = if refused { tr("No se comparte la pantalla", "Your screen isn't being shared") } else if again { tr("No marcaste ninguna pantalla", "No screen selected") } else { tr("Confirma en el aviso de tu sistema", "Confirm in your system's prompt") };
+        let body = if refused { tr("Falta el permiso de tu sistema, así que el otro PC no ve nada. Puedes volver a pedirlo o cortar.", "Your system hasn't given permission, so the other PC can't see anything. Ask again or disconnect.") } else if again { tr("El aviso ha vuelto a salir. Pulsa en el recuadro de la pantalla para que quede marcada, activa el interruptor y pulsa compartir.", "The prompt is open again. Click a screen to select it, turn on the switch and click Share.") } else { tr("1. Pulsa en la pantalla para marcarla.\n2. Activa el interruptor de control.\n3. Pulsa compartir.\n\nSi ya no ves el aviso, vuelve a pedirlo.", "1. Click a screen to select it.\n2. Turn on the remote control switch.\n3. Click Share.\n\nCan't see the prompt anymore? Ask again.") };
         ui.painter().rect_filled(area, CornerRadius::same(20), p.peer_slot);
         let inner = area.shrink(18.0);
         let mut c = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         c.add(egui::Label::new(ui::job(&[Run(title, font(16.0, Weight::Semibold), p.on_peer)], inner.width())).wrap());
         c.add_space(8.0);
         c.add(egui::Label::new(ui::job(&[Run(body, font(14.0, Weight::Regular), p.on_peer)], inner.width())).wrap());
-        let again = Button::new("Volver a pedirlo", Variant::Primary).wide(inner.width());
+        let again = Button::new(tr("Volver a pedirlo", "Ask again"), Variant::Primary).wide(inner.width());
         if again.show_at(ui, p, pos2(inner.left(), inner.bottom() - 44.0)).clicked() {
             crate::platform::ask_share_again();
         }
@@ -2334,16 +2351,16 @@ impl DeskApp {
         let row = Rect::from_min_size(area.min + vec2(0.0, 4.0), vec2(area.width(), 44.0));
         if crate::platform::SYSTEM_ASKS {
             // Las pantallas se eligen en el aviso del sistema, y aquí no hay marco.
-            ui.painter().text(pos2(row.left(), row.top() + 12.0), Align2::LEFT_CENTER, "Pantallas", font(15.0, Weight::Semibold), p.on_peer);
-            ui.painter().text(pos2(row.left(), row.top() + 33.0), Align2::LEFT_CENTER, "Se eligen en el aviso del sistema", font(13.0, Weight::Regular), p.sub);
-            let b = Button::new("Cambiar", Variant::Quiet).enabled(!crate::input_inject::remote_click_recent());
+            ui.painter().text(pos2(row.left(), row.top() + 12.0), Align2::LEFT_CENTER, tr("Pantallas", "Screens"), font(15.0, Weight::Semibold), p.on_peer);
+            ui.painter().text(pos2(row.left(), row.top() + 33.0), Align2::LEFT_CENTER, tr("Se eligen en el aviso del sistema", "Chosen in your system's prompt"), font(13.0, Weight::Regular), p.sub);
+            let b = Button::new(tr("Cambiar", "Change"), Variant::Quiet).enabled(!crate::input_inject::remote_click_recent());
             if b.show_at(ui, p, pos2(row.right() - 96.0, row.top() + 1.0)).clicked() {
                 crate::platform::ask_share_again();
                 self.quick_settings = false;
             }
         } else {
-            ui.painter().text(pos2(row.left(), row.top() + 12.0), Align2::LEFT_CENTER, "Marco en la pantalla", font(15.0, Weight::Semibold), p.on_peer);
-            ui.painter().text(pos2(row.left(), row.top() + 33.0), Align2::LEFT_CENTER, "El borde azul mientras hay alguien dentro", font(13.0, Weight::Regular), p.sub);
+            ui.painter().text(pos2(row.left(), row.top() + 12.0), Align2::LEFT_CENTER, tr("Marco en la pantalla", "Screen border"), font(15.0, Weight::Semibold), p.on_peer);
+            ui.painter().text(pos2(row.left(), row.top() + 33.0), Align2::LEFT_CENTER, tr("El borde azul mientras hay alguien dentro", "Shown while someone is connected"), font(13.0, Weight::Regular), p.sub);
             let mut c = ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
             ui::switch(&mut c, p, &mut s.show_frame, false, true);
             // El marco avisa de que hay alguien dentro: no lo quita un clic del otro PC.
@@ -2352,9 +2369,9 @@ impl DeskApp {
             }
         }
         let y = row.bottom() + 28.0;
-        ui.painter().text(pos2(area.left(), y), Align2::LEFT_CENTER, "Tema", font(15.0, Weight::Semibold), p.on_peer);
+        ui.painter().text(pos2(area.left(), y), Align2::LEFT_CENTER, tr("Tema", "Theme"), font(15.0, Weight::Semibold), p.on_peer);
         let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(area.left(), y + 18.0), vec2(area.width(), 42.0))));
-        theme_picker(&mut c, p, &mut s.theme, "Sistema", Some(area.width()));
+        theme_picker(&mut c, p, &mut s.theme, tr("Sistema", "System"), Some(area.width()));
         if before != (s.show_frame, s.theme) {
             self.store.save_settings();
         }
@@ -2370,11 +2387,11 @@ impl DeskApp {
         let active = given && control;
         let asking = state == Some(A::Asking);
         let note = match state {
-            Some(A::Asking) => "Acepta el aviso de Windows",
-            Some(A::Active) if control => "Puede usarlas",
-            Some(A::Active) => "En pausa, sin ratón ni teclado",
-            Some(A::Refused) => "No se dio el permiso",
-            _ => "No puede usarlas",
+            Some(A::Asking) => tr("Acepta el aviso de Windows", "Accept the Windows prompt"),
+            Some(A::Active) if control => tr("Puede usarlas", "Allowed"),
+            Some(A::Active) => tr("En pausa, sin ratón ni teclado", "Paused without mouse and keyboard"),
+            Some(A::Refused) => tr("No se dio el permiso", "Permission denied"),
+            _ => tr("No puede usarlas", "Not allowed"),
         };
         let (bg, ink) = ui::tile_colors(p, active);
         ui.painter().rect_filled(rect, CornerRadius::same(20), bg);
@@ -2384,14 +2401,14 @@ impl DeskApp {
         } else {
             ui::icon(ui.painter(), if active { Icon::ShieldCheck } else { Icon::Shield }, ic, ink);
         }
-        ui::tile_text(ui, pos2(rect.left() + 48.0, rect.center().y), "Ventanas de administrador", note, 14.0, ink);
+        ui::tile_text(ui, pos2(rect.left() + 48.0, rect.center().y), tr("Ventanas de administrador", "Administrator windows"), note, 14.0, ink);
         if asking || !(control || given) {
             return;
         }
         // Si el otro PC acaba de hacer clic, el clic podría ser suyo: no cuenta para dar
         // permisos (para quitarlos, sí).
         let remote_busy = !given && crate::input_inject::remote_click_recent();
-        let label = if given { "Quitar" } else { "Permitir" };
+        let label = if given { tr("Quitar", "Remove") } else { tr("Permitir", "Allow") };
         let f = font(13.0, Weight::Semibold);
         let bw = ui::text_size(ui, label, &f).x + 24.0;
         let b = Rect::from_min_size(pos2(rect.right() - 12.0 - bw, rect.center().y - 18.0), vec2(bw, 36.0));
@@ -2496,7 +2513,7 @@ impl DeskApp {
             .with_inner_size(*self.frame_size.get_or_insert(size));
         let io = self.call.io.clone();
         let sent = self.sent_monitor.clone();
-        let tab = if control { format!("{name} controla tu PC") } else { format!("{name} ve tu pantalla") };
+        let tab = if control { tf!("{name} controla tu PC", "{name} is controlling your PC") } else { tf!("{name} ve tu pantalla", "{name} is viewing your screen") };
         // Diferido y no inmediato: eframe no siempre puede crear una ventana inmediata
         // (si el fotograma no sale del bucle de eventos), y entonces egui se cae con
         // «the user callback was never called».
@@ -2533,9 +2550,9 @@ struct ScreenNumber {
 impl ScreenNumber {
     fn new(m: &crate::capture::Monitor, t: &ShareTile) -> Self {
         let note = match (t.seen, t.shown) {
-            (true, _) => "La ve ahora",
-            (_, true) => "Puede verla",
-            _ => "No puede verla",
+            (true, _) => tr("La ve ahora", "Viewing now"),
+            (_, true) => tr("Puede verla", "Shared"),
+            _ => tr("No puede verla", "Not shared"),
         };
         Self { n: t.n, monitor: m.clone(), shown: t.shown, note }
     }
@@ -2584,7 +2601,7 @@ impl DeskApp {
             if resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.view = View::Home;
             }
-            ui.label(ui::job(&[Run("Ajustes", font(34.0, Weight::Bold), p.on_peer)], f32::INFINITY));
+            ui.label(ui::job(&[Run(tr("Ajustes", "Settings"), font(34.0, Weight::Bold), p.on_peer)], f32::INFINITY));
         });
         gap(ui, 24.0);
         let panel_w = if two_cols { w - 280.0 - 48.0 } else { w };
@@ -2595,9 +2612,9 @@ impl DeskApp {
         let mut screens_off = false;
         let s = &mut self.store.settings;
 
-        section(ui, p, "Este PC", "Así te ven los demás cuando les pides entrar o te tienen guardado.", two_cols, panel_w, false, |ui| {
+        section(ui, p, tr("Este PC", "This PC"), tr("Así te ven los demás cuando les pides entrar o te tienen guardado.", "How you appear to other people when you connect or when they save your PC."), two_cols, panel_w, false, |ui| {
             row(ui, panel_w, |ui| {
-                text(ui, "Nombre", 14.0, Weight::Medium, p.on_peer);
+                text(ui, tr("Nombre", "Name"), 14.0, Weight::Medium, p.on_peer);
                 gap(ui, 6.0);
                 let mut name = if s.pc_name.is_empty() { crate::platform::pc_name() } else { s.pc_name.clone() };
                 let resp = ui::field(ui, p, &mut name, vec2(420.0f32.min(panel_w - 56.0), 44.0), font(15.0, Weight::Medium), "", true, false, 12.0);
@@ -2608,12 +2625,12 @@ impl DeskApp {
                     changed = true;
                 }
                 gap(ui, 6.0);
-                text(ui, "Lo ve quien te llama y quien te tiene guardado.", 13.0, Weight::Regular, p.sub);
+                text(ui, tr("Lo ve quien te llama y quien te tiene guardado.", "Visible to people who connect to you or have saved your PC."), 13.0, Weight::Regular, p.sub);
             });
             let top = ui.cursor().min;
-            ui.painter().text(top + vec2(0.0, 14.0), Align2::LEFT_TOP, "Tu código", font(15.0, Weight::Medium), p.on_peer);
+            ui.painter().text(top + vec2(0.0, 14.0), Align2::LEFT_TOP, tr("Tu código", "Your code"), font(15.0, Weight::Medium), p.on_peer);
             ui.painter().text(top + vec2(0.0, 36.0), Align2::LEFT_TOP, format_code(&code), font(22.0, Weight::Bold), p.on_peer);
-            let b = Button::new("Código nuevo", Variant::Quiet);
+            let b = Button::new(tr("Código nuevo", "New code"), Variant::Quiet);
             let bw = b.size(ui).x;
             if b.show_at(ui, p, pos2(top.x + panel_w - 56.0 - bw, top.y + 20.0)).clicked() {
                 go_new_code = true;
@@ -2622,36 +2639,44 @@ impl DeskApp {
         });
 
         section(ui, p, "General", "", two_cols, panel_w, false, |ui| {
-            setting_row(ui, p, panel_w, "Iniciar con el PC", "Se abre minimizado al encender el PC, y así tu código funciona desde el principio.", |ui| {
+            setting_row(ui, p, panel_w, tr("Iniciar con el PC", "Open at startup"), tr("Se abre minimizado al encender el PC, y así tu código funciona desde el principio.", "Opens minimized when you turn on your PC, so people can reach you right away."), |ui| {
                 if ui::switch(ui, p, &mut s.autostart, false, true).changed() {
                     crate::platform::set_autostart(crate::platform::AUTOSTART_NAME, s.autostart);
                     changed = true;
                 }
             });
-            setting_row(ui, p, panel_w, "Tema", "", |ui| changed |= theme_picker(ui, p, &mut s.theme, if panel_w > 520.0 { "El del sistema" } else { "Sistema" }, None));
+            setting_row(ui, p, panel_w, tr("Tema", "Theme"), "", |ui| changed |= theme_picker(ui, p, &mut s.theme, if panel_w > 520.0 { tr("El del sistema", "System") } else { tr("Sistema", "System") }, None));
+            // «Español» y «English» van siempre en su propio idioma.
+            setting_row(ui, p, panel_w, tr("Idioma", "Language"), "", |ui| {
+                let all = [Lang::Auto, Lang::Es, Lang::En];
+                let cur = all.iter().position(|l| *l == i18n::pref()).unwrap_or(0);
+                if let Some(i) = ui::segmented(ui, p, cur, &[tr("El del sistema", "System"), "Español", "English"], 42.0, None) {
+                    i18n::set(all[i]);
+                }
+            });
             // En Linux el aviso de que se comparte la pantalla lo pone el escritorio.
             if !crate::platform::SYSTEM_ASKS {
-                setting_row(ui, p, panel_w, "Mostrar el marco en la pantalla", "El borde de color y el aviso de arriba mientras alguien está en tu PC.", |ui| {
+                setting_row(ui, p, panel_w, tr("Mostrar el marco en la pantalla", "Show a border around the screen"), tr("El borde de color y el aviso de arriba mientras alguien está en tu PC.", "A border and a label at the top while someone is connected to your PC."), |ui| {
                     changed |= ui::switch(ui, p, &mut s.show_frame, false, true).changed();
                 });
             }
         });
 
-        section(ui, p, "Cuando alguien quiera entrar", "Nunca entra nadie sin que lo aceptes en ese momento.", two_cols, panel_w, true, |ui| {
+        section(ui, p, tr("Cuando alguien quiera entrar", "When someone wants to connect"), tr("Nunca entra nadie sin que lo aceptes en ese momento.", "Nobody gets in unless you accept each time."), two_cols, panel_w, true, |ui| {
             use crate::store::AcceptMode as A;
-            if ui::radio(ui, p, s.accept == A::AskAlways, "Preguntarme siempre", "Ves quién es y decides. Si no contestas en 30 segundos, se rechaza sola.", panel_w - 56.0).clicked() {
+            if ui::radio(ui, p, s.accept == A::AskAlways, tr("Preguntarme siempre", "Always ask"), tr("Ves quién es y decides. Si no contestas en 30 segundos, se rechaza sola.", "See who it is and decide. If you don't answer within 30 seconds, the request is declined."), panel_w - 56.0).clicked() {
                 s.accept = A::AskAlways;
                 changed = true;
             }
             gap(ui, 8.0);
-            if ui::radio(ui, p, s.accept == A::Never, "No aceptar conexiones", "Nadie puede pedirte entrar hasta que lo vuelvas a cambiar.", panel_w - 56.0).clicked() {
+            if ui::radio(ui, p, s.accept == A::Never, tr("No aceptar conexiones", "Don't accept connections"), tr("Nadie puede pedirte entrar hasta que lo vuelvas a cambiar.", "Nobody can send you a request until you change this."), panel_w - 56.0).clicked() {
                 s.accept = A::Never;
                 changed = true;
             }
         });
 
-        section(ui, p, "Conexiones rápidas", "Los equipos que aparecen en el inicio.", two_cols, panel_w, false, |ui| {
-            setting_row(ui, p, panel_w, "Guardar la última imagen de cada pantalla", "Se queda solo en este PC. Si lo desactivas, las tarjetas van sin imagen.", |ui| {
+        section(ui, p, tr("Conexiones rápidas", "Quick connections"), tr("Los equipos que aparecen en el inicio.", "The PCs on your home screen."), two_cols, panel_w, false, |ui| {
+            setting_row(ui, p, panel_w, tr("Guardar la última imagen de cada pantalla", "Save a preview of each PC"), tr("Se queda solo en este PC. Si lo desactivas, las tarjetas van sin imagen.", "Previews show the last thing you saw and never leave this PC."), |ui| {
                 if ui::switch(ui, p, &mut s.save_screens, false, true).changed() {
                     screens_off = !s.save_screens;
                     changed = true;
@@ -2659,16 +2684,16 @@ impl DeskApp {
             });
         });
 
-        section(ui, p, "Imagen", "Cómo ves el PC de los demás.", two_cols, panel_w, false, |ui| {
-            setting_row(ui, p, panel_w, "Usar la tarjeta gráfica para la imagen", "Desactívalo si la imagen se ve con fallos o rayas.", |ui| {
+        section(ui, p, tr("Imagen", "Display"), tr("Cómo ves el PC de los demás.", "How other PCs look on your screen."), two_cols, panel_w, false, |ui| {
+            setting_row(ui, p, panel_w, tr("Usar la tarjeta gráfica para la imagen", "Use hardware acceleration"), tr("Desactívalo si la imagen se ve con fallos o rayas.", "Turn this off if you see glitches or lines."), |ui| {
                 if ui::switch(ui, p, &mut s.use_gpu, false, true).changed() {
                     changed = true;
                 }
             });
         });
 
-        section(ui, p, "Portapapeles", "Lo que viene marcado al aceptar a alguien. Lo puedes cambiar en cada conexión.", two_cols, panel_w, false, |ui| {
-            setting_row(ui, p, panel_w, "Dejar usar mi portapapeles", "Solo texto, en los dos sentidos.", |ui| {
+        section(ui, p, tr("Portapapeles", "Clipboard"), tr("Lo que viene marcado al aceptar a alguien. Lo puedes cambiar en cada conexión.", "The default when you accept someone. You can change it for each connection."), two_cols, panel_w, false, |ui| {
+            setting_row(ui, p, panel_w, tr("Dejar usar mi portapapeles", "Share my clipboard"), tr("Solo texto, en los dos sentidos.", "Text only, in both directions."), |ui| {
                 if ui::switch(ui, p, &mut s.clipboard_default, false, true).changed() {
                     changed = true;
                 }
@@ -2676,14 +2701,14 @@ impl DeskApp {
         });
 
         let version = crate::app_id::get().version;
-        section(ui, p, "Acerca de", "", two_cols, panel_w, false, |ui| {
-            setting_row(ui, p, panel_w, &format!("Reflex Desk {version}"), "Libre, open source y sin límite de tiempo.", |ui| {
-                if ui::link(ui, p, "Ver el código", Some(Icon::ArrowUpRight)).clicked() {
+        section(ui, p, tr("Acerca de", "About"), "", two_cols, panel_w, false, |ui| {
+            setting_row(ui, p, panel_w, &format!("Reflex Desk {version}"), tr("Libre, open source y sin límite de tiempo.", "Free, open source, no time limits."), |ui| {
+                if ui::link(ui, p, tr("Ver el código", "View source code"), Some(Icon::ArrowUpRight)).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/anxo0/reflex"));
                 }
             });
-            setting_row(ui, p, panel_w, "Diagnóstico", "Datos técnicos para enviar si algo falla. No incluye nada de tu pantalla.", |ui| {
-                if Button::new("Copiar diagnóstico", Variant::Quiet).show(ui, p).clicked() {
+            setting_row(ui, p, panel_w, tr("Diagnóstico", "Diagnostics"), tr("Datos técnicos para enviar si algo falla. No incluye nada de tu pantalla.", "Technical details to send if something goes wrong. Nothing on your screen is included."), |ui| {
+                if Button::new(tr("Copiar diagnóstico", "Copy diagnostics"), Variant::Quiet).show(ui, p).clicked() {
                     ui.ctx().copy_text(diagnostics(version));
                     copied = true;
                 }
@@ -2701,7 +2726,7 @@ impl DeskApp {
             self.view = View::Home;
         }
         if copied {
-            self.notice("Diagnóstico copiado.", ToastKind::Ok, Icon::Check);
+            self.notice(tr("Diagnóstico copiado.", "Diagnostics copied."), ToastKind::Ok, Icon::Check);
         }
     }
 }
@@ -2803,7 +2828,7 @@ impl DeskApp {
                 return match v.as_str() {
                     "bajando" => Some(UpdateLine::Downloading { version, progress: (self.started.elapsed().as_secs_f32() / 20.0) % 1.0 }),
                     "hay" => Some(UpdateLine::Available { version, installs: true }),
-                    "fallo" => Some(UpdateLine::Failed { error: "Sin conexión con GitHub".into() }),
+                    "fallo" => Some(UpdateLine::Failed { error: tr("Sin conexión con GitHub", "Can't reach GitHub").into() }),
                     _ => None,
                 };
             }
@@ -2826,12 +2851,12 @@ impl DeskApp {
             let narrow = r.width() < 720.0;
             // En una ventana estrecha el aviso ocupa también el sitio de la versión.
             if self.notices.is_empty() || !narrow {
-                ui.painter().text(pos2(r.left() + 16.0, cy), Align2::LEFT_CENTER, format!("Versión {}", crate::app_id::get().version), font(12.0, Weight::Regular), p.sub);
+                ui.painter().text(pos2(r.left() + 16.0, cy), Align2::LEFT_CENTER, tf!("Versión {}", "Version {}", crate::app_id::get().version), font(12.0, Weight::Regular), p.sub);
             }
             if let Some(n) = self.notices.last() {
                 ui.ctx().request_repaint_after(n.until - now);
                 let x = Rect::from_center_size(pos2(r.right() - 16.0 - 14.0, cy), vec2(28.0, 28.0));
-                let close = ui.interact(x, ui.scope_id().with("cerrar-aviso"), Sense::click()).on_hover_text("Cerrar");
+                let close = ui.interact(x, ui.scope_id().with("cerrar-aviso"), Sense::click()).on_hover_text(tr("Cerrar", "Close"));
                 let left = r.left() + if narrow { 16.0 } else { 120.0 };
                 let galley = egui::WidgetText::from(egui::RichText::new(&n.text).font(font(15.0, Weight::Regular)).color(p.on_peer)).into_galley(ui, Some(egui::TextWrapMode::Truncate), x.left() - 8.0 - 26.0 - left, egui::FontSelection::Default);
                 let at = pos2(x.left() - 8.0 - galley.size().x, cy - galley.size().y / 2.0);
@@ -2861,15 +2886,15 @@ impl DeskApp {
                     // El porcentaje ocupa siempre lo mismo, para que el texto no baile.
                     let (num, _) = c.allocate_exact_size(vec2(42.0, 24.0), Sense::hover());
                     c.painter().text(num.right_center(), Align2::RIGHT_CENTER, format!("{:.0} %", progress * 100.0), font(15.0, Weight::Semibold), p.on_peer);
-                    text(&mut c, &format!("Actualizando a la {version}"), 15.0, Weight::Regular, p.sub);
+                    text(&mut c, &tf!("Actualizando a la {version}", "Updating to {version}"), 15.0, Weight::Regular, p.sub);
                     let (ring, _) = c.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                     ui::progress_ring(c.painter(), ring, progress, p.brand, p.track_off);
                     let hover = Rect::from_min_max(pos2(ring.left(), r.top()), area.max);
-                    c.interact(hover, c.scope_id().with("bajando"), Sense::hover()).on_hover_text("Al terminar, Reflex Desk se vuelve a abrir sola.");
+                    c.interact(hover, c.scope_id().with("bajando"), Sense::hover()).on_hover_text(tr("Al terminar, Reflex Desk se vuelve a abrir sola.", "Reflex Desk will restart when it's done."));
                     c.ctx().request_repaint_after(Duration::from_millis(100));
                 }
                 UpdateLine::Available { version, installs } => {
-                    if ui::small_link(&mut c, p, if installs { "Actualizar" } else { "Descargar" }).clicked() {
+                    if ui::small_link(&mut c, p, if installs { tr("Actualizar", "Update") } else { tr("Descargar", "Download") }).clicked() {
                         if installs {
                             self.updater.install(c.ctx());
                         } else if let Some(rel) = self.updater.stage().release() {
@@ -2877,16 +2902,16 @@ impl DeskApp {
                             self.updater.dismiss();
                         }
                     }
-                    text(&mut c, &format!("Versión {version} disponible"), 15.0, Weight::Regular, p.sub);
+                    text(&mut c, &tf!("Versión {version} disponible", "Version {version} available"), 15.0, Weight::Regular, p.sub);
                 }
                 UpdateLine::Failed { error } => {
-                    if ui::small_link(&mut c, p, "Cerrar").clicked() {
+                    if ui::small_link(&mut c, p, tr("Cerrar", "Close")).clicked() {
                         self.updater.dismiss();
                     }
-                    if ui::small_link(&mut c, p, "Reintentar").clicked() {
+                    if ui::small_link(&mut c, p, tr("Reintentar", "Try again")).clicked() {
                         self.updater.install(c.ctx());
                     }
-                    c.label(egui::RichText::new("No se pudo actualizar").font(font(15.0, Weight::Regular)).color(p.danger)).on_hover_text(error);
+                    c.label(egui::RichText::new(tr("No se pudo actualizar", "Update failed")).font(font(15.0, Weight::Regular)).color(p.danger)).on_hover_text(error);
                 }
             }
         });
@@ -2911,14 +2936,15 @@ pub fn when_text(ts: i64) -> String {
     let days = (Local::now().date_naive() - t.date_naive()).num_days();
     let hm = t.format("%H:%M");
     match days {
-        0 => format!("Hoy, {hm}"),
-        1 => format!("Ayer, {hm}"),
+        0 => tf!("Hoy, {hm}", "Today, {hm}"),
+        1 => tf!("Ayer, {hm}", "Yesterday, {hm}"),
         2..=6 => {
-            let d = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"][t.weekday().num_days_from_monday() as usize];
-            format!("{d}, {hm}")
+            let d = weekday(t.weekday());
+            let (first, rest) = d.split_at(1);
+            format!("{}{rest}, {hm}", first.to_uppercase())
         }
         _ => {
-            let m = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic"][t.month0() as usize];
+            let m = month(t.month0());
             format!("{} {m}, {hm}", t.day())
         }
     }
@@ -2926,44 +2952,44 @@ pub fn when_text(ts: i64) -> String {
 
 fn last_seen_text(ts: Option<i64>) -> String {
     use chrono::{Datelike, Local, TimeZone};
-    let Some(t) = ts.and_then(|ts| Local.timestamp_opt(ts, 0).single()) else { return "Apagado".into() };
+    let Some(t) = ts.and_then(|ts| Local.timestamp_opt(ts, 0).single()) else { return tr("Apagado", "Offline").into() };
     let days = (Local::now().date_naive() - t.date_naive()).num_days();
     match days {
-        0 => "Apagado desde hoy".into(),
-        1 => "Apagado desde ayer".into(),
+        0 => tr("Apagado desde hoy", "Last online today").into(),
+        1 => tr("Apagado desde ayer", "Last online yesterday").into(),
         2..=6 => {
-            let d = ["el lunes", "el martes", "el miércoles", "el jueves", "el viernes", "el sábado", "el domingo"][t.weekday().num_days_from_monday() as usize];
-            format!("Apagado desde {d}")
+            let d = weekday(t.weekday());
+            tf!("Apagado desde el {d}", "Last online {d}")
         }
-        _ => "Apagado".into(),
+        _ => tr("Apagado", "Offline").into(),
     }
 }
 
 pub fn outcome_text(o: &Outcome) -> String {
     match o {
-        Outcome::Offline => "Ese PC no tiene Reflex Desk abierto.".into(),
-        Outcome::Rejected => "No te ha dejado entrar.".into(),
-        Outcome::NoAnswer => "Nadie ha contestado.".into(),
-        Outcome::Busy => "Ese PC ya está en otra conexión.".into(),
-        Outcome::RateLimited => "Has hecho demasiados intentos seguidos. Espera un minuto y vuelve a probar.".into(),
-        Outcome::Blocked => "Ese PC ha rechazado varias veces seguidas. Prueba más tarde.".into(),
-        Outcome::Cancelled => "Conexión cancelada.".into(),
-        Outcome::NoRoute => "No se ha podido conectar directamente con ese PC. Puede que su red lo impida.".into(),
-        Outcome::Tampered => "La identidad de ese PC no cuadra. Se ha cortado por seguridad.".into(),
-        Outcome::KeyChanged { .. } => "La identidad de ese PC ha cambiado desde la última vez. Puede que alguien se haya quedado con su código. No se ha entrado.".into(),
+        Outcome::Offline => tr("Ese PC no tiene Reflex Desk abierto.", "Reflex Desk isn't open on that PC.").into(),
+        Outcome::Rejected => tr("No te ha dejado entrar.", "Your request was declined.").into(),
+        Outcome::NoAnswer => tr("Nadie ha contestado.", "Nobody answered.").into(),
+        Outcome::Busy => tr("Ese PC ya está en otra conexión.", "That PC is already in another session.").into(),
+        Outcome::RateLimited => tr("Has hecho demasiados intentos seguidos. Espera un minuto y vuelve a probar.", "Too many attempts in a row. Wait a minute and try again.").into(),
+        Outcome::Blocked => tr("Ese PC ha rechazado varias veces seguidas. Prueba más tarde.", "That PC has declined several times in a row. Try again later.").into(),
+        Outcome::Cancelled => tr("Conexión cancelada.", "Connection cancelled.").into(),
+        Outcome::NoRoute => tr("No se ha podido conectar directamente con ese PC. Puede que su red lo impida.", "Couldn't connect directly to that PC. Its network may be blocking the connection.").into(),
+        Outcome::Tampered => tr("La identidad de ese PC no cuadra. Se ha cortado por seguridad.", "That PC's identity check failed. The connection was blocked for your safety.").into(),
+        Outcome::KeyChanged { .. } => tr("La identidad de ese PC ha cambiado desde la última vez. Puede que alguien se haya quedado con su código. No se ha entrado.", "That PC's identity has changed since last time. Someone else could be using their code, so you weren't connected.").into(),
         Outcome::Ended { by_me, seconds } => {
-            let who = if *by_me { "Has cortado" } else { "El otro PC ha cortado" };
-            format!("{who} la conexión ({}).", duration_text(*seconds))
+            let who = if *by_me { tr("Has cortado", "You disconnected") } else { tr("El otro PC ha cortado", "The other PC disconnected") };
+            tf!("{who} la conexión ({}).", "{who} ({}).", duration_text(*seconds))
         }
-        Outcome::Lost { seconds } => format!("Se ha perdido la conexión ({}).", duration_text(*seconds)),
-        Outcome::Error(e) => format!("Algo ha fallado: {e}"),
+        Outcome::Lost { seconds } => tf!("Se ha perdido la conexión ({}).", "Connection lost ({}).", duration_text(*seconds)),
+        Outcome::Error(e) => tf!("Algo ha fallado: {e}", "Something went wrong: {e}"),
     }
 }
 
 fn diagnostics(version: &str) -> String {
     let os = crate::platform::os_version();
     let monitors = crate::capture::monitors().iter().map(|m| format!("{}x{}", m.width, m.height)).collect::<Vec<_>>().join(", ");
-    format!("Reflex Desk {version}\n{os}\nServidor: {}\nPantallas: {monitors}\n", crate::config::server_url())
+    tf!("Reflex Desk {version}\n{os}\nServidor: {}\nPantallas: {monitors}\n", "Reflex Desk {version}\n{os}\nServer: {}\nScreens: {monitors}\n", crate::config::server_url())
 }
 
 /// Claro, oscuro, grafito o el del sistema. Devuelve si ha cambiado.
@@ -2971,7 +2997,7 @@ fn theme_picker(ui: &mut Ui, p: &Palette, theme: &mut crate::store::Theme, syste
     use crate::store::Theme as T;
     let all = [T::Light, T::Dark, T::Graphite, T::System];
     let cur = all.iter().position(|t| t == theme).unwrap_or(0);
-    match ui::segmented(ui, p, cur, &["Claro", "Oscuro", "Grafito", system], 42.0, width) {
+    match ui::segmented(ui, p, cur, &[tr("Claro", "Light"), tr("Oscuro", "Dark"), tr("Grafito", "Graphite"), system], 42.0, width) {
         Some(i) => {
             *theme = all[i];
             true

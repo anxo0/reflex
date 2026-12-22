@@ -1,6 +1,7 @@
 //! Lo que Reflex Desk le pide a Windows fuera de la imagen, el ratón y el teclado.
 
 use super::AT_START;
+use crate::i18n::t as tr;
 
 /// Windows 11 pinta un borde de 1 px en las ventanas sin marco, que en pantalla completa
 /// se ve como una raya clara arriba. Se quita (DWMWA_COLOR_NONE).
@@ -25,7 +26,7 @@ pub fn os_version() -> String {
 }
 
 pub fn pc_name() -> String {
-    std::env::var("COMPUTERNAME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "Este PC".into())
+    std::env::var("COMPUTERNAME").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| tr("Este PC", "This PC").into())
 }
 
 /// Nombre del valor en Run. Las copias de pruebas no tocan el de la app de verdad.
@@ -92,7 +93,7 @@ pub fn start_menu_shortcut() {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
                 link.SetPath(&HSTRING::from(exe.as_path()))?;
                 link.SetWorkingDirectory(&HSTRING::from(dir.as_path()))?;
-                link.SetDescription(&HSTRING::from("Escritorio remoto de la familia Reflex"))?;
+                link.SetDescription(&HSTRING::from(tr("Escritorio remoto de la familia Reflex", "Free remote desktop")))?;
                 link.cast::<IPersistFile>()?.Save(&HSTRING::from(programs.join("Reflex Desk.lnk").as_path()), true)?;
                 Ok(())
             })();

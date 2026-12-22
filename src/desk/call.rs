@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::i18n::t as tr;
 use crate::identity::Identity;
 use crate::protocol::{ErrorCode, SignalKind};
 use crate::rtc::{AnswerData, Channel, CloseReason, OfferData, PendingCall, Peers, RtcEvent, RtcSession};
@@ -276,7 +277,7 @@ impl Call {
             Event::Offline { .. } => {
                 if matches!(self.state, State::Calling { .. } | State::Incoming { .. }) {
                     self.state = State::Idle;
-                    self.outcome = Some(Outcome::Error("se perdió la conexión con el servidor".into()));
+                    self.outcome = Some(Outcome::Error(tr("se perdió la conexión con el servidor", "lost connection to the server").into()));
                 }
             }
             _ => {}

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use super::{APP_ID, AT_START};
+use crate::i18n::{t as tr, tf};
 use crate::logs::log;
 
 /// Nombre del archivo de arranque. Las copias de pruebas no tocan el de la app de verdad.
@@ -22,7 +23,7 @@ pub fn os_version() -> String {
 
 pub fn pc_name() -> String {
     let read = |p: &str| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    read("/etc/hostname").or_else(|| read("/proc/sys/kernel/hostname")).unwrap_or_else(|| "Este PC".into())
+    read("/etc/hostname").or_else(|| read("/proc/sys/kernel/hostname")).unwrap_or_else(|| tr("Este PC", "This PC").into())
 }
 
 /// El programa que abrió la persona (ver `update::linux_program`).
@@ -34,7 +35,7 @@ fn program() -> Option<PathBuf> {
 fn desktop_entry(program: &str, args: &str) -> String {
     let path: String = program.chars().flat_map(|c| if matches!(c, '"' | '`' | '$' | '\\') { vec!['\\', '\\', c] } else if c == '%' { vec!['%', '%'] } else { vec![c] }).collect();
     let exec = format!("\"{path}\" {args}");
-    format!("[Desktop Entry]\nType=Application\nName=Reflex Desk\nComment=Escritorio remoto de la familia Reflex\nExec={}\nIcon={APP_ID}\nTerminal=false\nCategories=Network;RemoteAccess;\nStartupWMClass={APP_ID}\n", exec.trim_end())
+    format!("[Desktop Entry]\nType=Application\nName=Reflex Desk\nComment=Free remote desktop\nComment[es]=Escritorio remoto de la familia Reflex\nExec={}\nIcon={APP_ID}\nTerminal=false\nCategories=Network;RemoteAccess;\nStartupWMClass={APP_ID}\n", exec.trim_end())
 }
 
 fn autostart_file(name: &str) -> Option<PathBuf> {
@@ -109,9 +110,9 @@ pub fn call_notice(who: &str) {
         let r = (|| -> zbus::Result<()> {
             let conn = zbus::blocking::Connection::session()?;
             let hints = std::collections::HashMap::from([("urgency", zbus::zvariant::Value::from(2u8)), ("desktop-entry", APP_ID.into())]);
-            let body = format!("{who} quiere entrar en este PC. Ábrelo para aceptar o rechazar.");
+            let body = tf!("{who} quiere entrar en este PC. Ábrelo para aceptar o rechazar.", "{who} wants to connect to this PC. Open Reflex Desk to accept or decline.");
             let none: Vec<&str> = Vec::new();
-            let msg = conn.call_method(Some(NOTIFICATIONS), "/org/freedesktop/Notifications", Some(NOTIFICATIONS), "Notify", &("Reflex Desk", 0u32, APP_ID, "Quieren conectarse", body, none, hints, 0i32))?;
+            let msg = conn.call_method(Some(NOTIFICATIONS), "/org/freedesktop/Notifications", Some(NOTIFICATIONS), "Notify", &("Reflex Desk", 0u32, APP_ID, tr("Quieren conectarse", "Connection request"), body, none, hints, 0i32))?;
             *NOTICE.lock().unwrap() = Some((conn, msg.body().deserialize()?));
             Ok(())
         })();

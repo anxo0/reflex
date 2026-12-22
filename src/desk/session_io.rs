@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use crate::call::{Permissions, Role};
 use crate::capture::Monitor;
 use crate::clipboard::{self, ClipboardEvent, ClipboardSync, Reassembler};
+use crate::i18n::t as tr;
 use crate::input::{InputEvent, InputNotice};
 use crate::input_inject::Injector;
 use crate::local_mouse::{self, Activity, MouseWatch, Turn};
@@ -417,7 +418,7 @@ impl SessionIo {
                     send(Channel::Ctl, m);
                 }
             }
-            ClipboardEvent::TooBig { .. } => notices.notice("Lo que has copiado es demasiado grande para pasarlo al otro PC (más de 1 MB)."),
+            ClipboardEvent::TooBig { .. } => notices.notice(tr("Lo que has copiado es demasiado grande para pasarlo al otro PC (más de 1 MB).", "What you copied is too large to share with the other PC (over 1 MB).")),
         }) {
             Ok(c) => Some(Arc::new(c)),
             Err(e) => {

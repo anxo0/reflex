@@ -13,6 +13,8 @@ pub enum Lang {
 
 // 0 = español, 1 = inglés (el idioma efectivo, ya resuelto).
 static CURRENT: AtomicU8 = AtomicU8::new(0);
+// La preferencia guardada, con los mismos valores que `Lang`.
+static PREF: AtomicU8 = AtomicU8::new(0);
 
 fn config_path() -> std::path::PathBuf {
     paths::data_dir().join("idioma.txt")
@@ -44,7 +46,18 @@ pub fn set(pref: Lang) {
     let _ = std::fs::write(config_path(), v);
 }
 
+/// La preferencia actual (no el idioma efectivo).
+#[allow(dead_code)] // solo lo usa Reflex Desk
+pub fn pref() -> Lang {
+    match PREF.load(Ordering::Relaxed) {
+        1 => Lang::Es,
+        2 => Lang::En,
+        _ => Lang::Auto,
+    }
+}
+
 fn apply(pref: Lang) {
+    PREF.store(pref as u8, Ordering::Relaxed);
     let english = match pref {
         Lang::Es => false,
         Lang::En => true,
@@ -55,5 +68,17 @@ fn apply(pref: Lang) {
 
 /// Devuelve el texto en el idioma activo.
 pub fn t(es: &'static str, en: &'static str) -> &'static str {
-    if CURRENT.load(Ordering::Relaxed) == 1 { en } else { es }
+    if english() { en } else { es }
 }
+
+pub fn english() -> bool {
+    CURRENT.load(Ordering::Relaxed) == 1
+}
+
+/// `format!` en el idioma activo: primero en español y luego en inglés.
+macro_rules! tf {
+    ($es:literal, $en:literal $(, $arg:expr)* $(,)?) => {
+        if $crate::i18n::english() { format!($en $(, $arg)*) } else { format!($es $(, $arg)*) }
+    };
+}
+pub(crate) use tf;

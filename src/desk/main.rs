@@ -18,6 +18,9 @@ mod h264;
 #[path = "../mf_h264.rs"]
 mod mf_h264;
 #[cfg(any(windows, target_os = "linux"))]
+#[path = "../i18n.rs"]
+mod i18n;
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "../instance.rs"]
 mod instance;
 #[cfg(any(windows, target_os = "linux"))]
@@ -101,6 +104,7 @@ fn main() -> eframe::Result<()> {
     }
     logs::init();
     logs::install_crash_log();
+    i18n::init();
     platform::start_menu_shortcut();
     let size = eframe::egui::vec2(1320.0, 920.0);
     #[cfg(target_os = "linux")]

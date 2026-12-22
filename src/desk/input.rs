@@ -26,6 +26,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::rtc::Channel;
+use crate::i18n::t as tr;
 
 /// Botón del ratón.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -132,10 +133,10 @@ impl InputNotice {
     /// Texto para el que ayuda.
     pub fn message(&self) -> &'static str {
         match self {
-            InputNotice::ElevatedWindow => "Esa ventana es de administrador. Solo la puede usar la persona del otro PC.",
-            InputNotice::CtrlAltDelUnavailable => "Ese atajo solo lo puede pulsar la persona del otro PC.",
-            InputNotice::ProtectedPanel => "Para tocar el panel de Reflex Desk, la otra persona tiene que darte permisos de administrador. Sin ellos, solo puedes minimizarlo.",
-            InputNotice::LocalPanel => "Eso solo lo puede cambiar la persona del otro PC.",
+            InputNotice::ElevatedWindow => tr("Esa ventana es de administrador. Solo la puede usar la persona del otro PC.", "That's an administrator window. Only the person at the other PC can use it."),
+            InputNotice::CtrlAltDelUnavailable => tr("Ese atajo solo lo puede pulsar la persona del otro PC.", "Only the person at the other PC can use that shortcut."),
+            InputNotice::ProtectedPanel => tr("Para tocar el panel de Reflex Desk, la otra persona tiene que darte permisos de administrador. Sin ellos, solo puedes minimizarlo.", "You need administrator permission from the other person to use the Reflex Desk panel. Without it, you can only minimize it."),
+            InputNotice::LocalPanel => tr("Eso solo lo puede cambiar la persona del otro PC.", "Only the person at the other PC can change that."),
         }
     }
 

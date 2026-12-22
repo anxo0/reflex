@@ -46,6 +46,7 @@ use eframe::egui;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::i18n::{t as tr, tf};
 use crate::logs::log;
 
 const RELEASES: &str = "https://api.github.com/repos/anxo0/reflex/releases?per_page=30";
@@ -209,10 +210,10 @@ fn check() -> Result<Option<Release>> {
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", concat!("Reflex/", env!("CARGO_PKG_VERSION")))
         .call()
-        .context("GitHub no respondió")?
+        .context(tr("GitHub no respondió", "GitHub didn't respond"))?
         .body_mut()
         .read_to_string()?;
-    let all: Vec<GhRelease> = serde_json::from_str(&body).context("respuesta de GitHub no válida")?;
+    let all: Vec<GhRelease> = serde_json::from_str(&body).context(tr("respuesta de GitHub no válida", "invalid response from GitHub"))?;
     let app = crate::app_id::get();
     Ok(latest_of(all, app.tag_prefix).and_then(|gh| newer_release(gh, app.version, Install::current(), app.asset_prefix, app.tag_prefix)))
 }
@@ -351,7 +352,7 @@ fn download(asset: &Asset, mut progress: impl FnMut(f32)) -> Result<PathBuf> {
     let mut resp = ureq::get(&asset.url)
         .header("User-Agent", concat!("Reflex/", env!("CARGO_PKG_VERSION")))
         .call()
-        .context("no se pudo descargar la actualización")?;
+        .context(tr("no se pudo descargar la actualización", "couldn't download the update"))?;
     let mut reader = resp.body_mut().with_config().limit(asset.size + 1).reader();
     let mut data = Vec::with_capacity(asset.size as usize);
     let mut buf = vec![0u8; 64 * 1024];
@@ -374,10 +375,10 @@ fn download(asset: &Asset, mut progress: impl FnMut(f32)) -> Result<PathBuf> {
 
 fn verify(data: &[u8], asset: &Asset) -> Result<()> {
     if data.len() as u64 != asset.size {
-        bail!("descarga incompleta ({} de {} bytes)", data.len(), asset.size);
+        bail!("{}", tf!("descarga incompleta ({} de {} bytes)", "incomplete download ({} of {} bytes)", data.len(), asset.size));
     }
     if Sha256::digest(data).as_slice() != asset.sha256 {
-        bail!("la descarga no coincide con la publicada (SHA-256 distinto)");
+        bail!("{}", tr("la descarga no coincide con la publicada (SHA-256 distinto)", "the download doesn't match the published file (SHA-256 mismatch)"));
     }
     Ok(())
 }
@@ -390,10 +391,10 @@ fn apply(asset: &Asset, file: &Path) -> Result<()> {
         // El exe suelto: el mismo nombre en cada release, la versión la da el tag.
         let exe = std::env::current_exe()?;
         let new = exe.with_file_name(format!("{}.nuevo", exe.file_name().context("nombre del ejecutable")?.to_string_lossy()));
-        std::fs::copy(file, &new).context("no se pudo copiar el ejecutable nuevo junto al actual")?;
+        std::fs::copy(file, &new).context(tr("no se pudo copiar el ejecutable nuevo junto al actual", "couldn't copy the new version next to the current one"))?;
         swap_and_restart(&exe, &new)
     } else if asset.name.ends_with(LINUX_SUFFIX) {
-        let exe = linux_program().context("no se sabe dónde está el programa")?;
+        let exe = linux_program().context(tr("no se sabe dónde está el programa", "couldn't find where the app is"))?;
         replace_linux(exe, file)?;
         restart(exe)
     } else {
@@ -416,7 +417,7 @@ fn run_installer(file: &Path) -> Result<()> {
     // ShellExecute (no CreateProcess) para que Windows pida permiso de administrador.
     let r = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), path.as_ptr(), args.as_ptr(), std::ptr::null(), SW_SHOWNORMAL) };
     if r as usize <= 32 {
-        bail!("no se pudo abrir el instalador (código {})", r as usize);
+        bail!("{}", tf!("no se pudo abrir el instalador (código {})", "couldn't open the installer (code {})", r as usize));
     }
     Ok(())
 }
@@ -461,7 +462,7 @@ fn replace_linux(exe: &Path, file: &Path) -> Result<()> {
         std::fs::set_permissions(&new, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
         std::fs::rename(&new, exe)
     };
-    put().inspect_err(|_| _ = std::fs::remove_file(&new)).context("no se pudo poner el ejecutable nuevo")
+    put().inspect_err(|_| _ = std::fs::remove_file(&new)).context(tr("no se pudo poner el ejecutable nuevo", "couldn't replace the app with the new version"))
 }
 
 /// Aparta el ejecutable en uso (Windows deja renombrarlo), pone el nuevo en su sitio y lo abre.
@@ -470,10 +471,10 @@ fn swap_and_restart(exe: &Path, new: &Path) -> Result<()> {
     let name = exe.file_name().context("nombre del ejecutable")?.to_string_lossy().to_string();
     let old = dir.join(format!("{name}.anterior"));
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).context("no se pudo apartar el ejecutable actual")?;
+    std::fs::rename(exe, &old).context(tr("no se pudo apartar el ejecutable actual", "couldn't move the current version out of the way"))?;
     if let Err(e) = std::fs::rename(new, exe) {
         let _ = std::fs::rename(&old, exe);
-        return Err(e).context("no se pudo poner el ejecutable nuevo");
+        return Err(e).context(tr("no se pudo poner el ejecutable nuevo", "couldn't replace the app with the new version"));
     }
     restart(exe)
 }
@@ -481,7 +482,7 @@ fn swap_and_restart(exe: &Path, new: &Path) -> Result<()> {
 /// Abre la versión nueva, que espera a que esta se cierre (ver `instance::acquire`).
 fn restart(exe: &Path) -> Result<()> {
     let dir = exe.parent().context("carpeta del ejecutable")?;
-    std::process::Command::new(exe).arg(crate::instance::AFTER_UPDATE).current_dir(dir).spawn().context("no se pudo abrir la versión nueva")?;
+    std::process::Command::new(exe).arg(crate::instance::AFTER_UPDATE).current_dir(dir).spawn().context(tr("no se pudo abrir la versión nueva", "couldn't open the new version"))?;
     Ok(())
 }
 

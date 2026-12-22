@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
+use crate::i18n::t as tr;
 use crate::theme::{Palette, Person, Weight, font};
 
 // ---------------------------------------------------------------------------
@@ -871,7 +872,7 @@ pub fn edge_tab(ui: &mut Ui, p: &Palette, area: Rect, kind: ToastKind, ic: Icon,
         return false;
     }
     let x = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(28.0, 28.0));
-    let resp = ui.interact(x, ui.scope_id().with("cerrar-pestaña"), Sense::click()).on_hover_text("Cerrar");
+    let resp = ui.interact(x, ui.scope_id().with("cerrar-pestaña"), Sense::click()).on_hover_text(tr("Cerrar", "Close"));
     if resp.hovered() {
         ui.painter().rect_filled(x, CornerRadius::same(14), p.toast_action.gamma_multiply(0.2));
     }

@@ -31,6 +31,7 @@ use str0m::media::{Direction, KeyframeRequestKind, MediaKind, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
+use crate::i18n::t as tr;
 use crate::identity::Identity;
 
 /// Tiempo máximo para que ICE y DTLS se pongan de acuerdo.
@@ -92,9 +93,9 @@ fn binding(role: &str, session: &str, from: &str, to: &str, fp: &str) -> String 
 
 fn verify(pubkey_b64: &str, msg: &str, sig_b64: &str) -> Result<()> {
     use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-    let pk: [u8; 32] = B64.decode(pubkey_b64)?.try_into().map_err(|_| anyhow!("clave pública de tamaño incorrecto"))?;
-    let sig: [u8; 64] = B64.decode(sig_b64)?.try_into().map_err(|_| anyhow!("firma de tamaño incorrecto"))?;
-    VerifyingKey::from_bytes(&pk)?.verify(msg.as_bytes(), &Signature::from_bytes(&sig)).map_err(|_| anyhow!("la firma de la conexión no es válida"))
+    let pk: [u8; 32] = B64.decode(pubkey_b64)?.try_into().map_err(|_| anyhow!("{}", tr("clave pública de tamaño incorrecto", "public key of the wrong size")))?;
+    let sig: [u8; 64] = B64.decode(sig_b64)?.try_into().map_err(|_| anyhow!("{}", tr("firma de tamaño incorrecto", "signature of the wrong size")))?;
+    VerifyingKey::from_bytes(&pk)?.verify(msg.as_bytes(), &Signature::from_bytes(&sig)).map_err(|_| anyhow!("{}", tr("la firma de la conexión no es válida", "the connection's signature is not valid")))
 }
 
 /// Datos de las dos puntas que la sesión necesita conocer.
@@ -129,7 +130,7 @@ impl PendingCall {
             ..Default::default()
         });
         let mid = change.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
-        let (offer, pending) = change.apply().ok_or_else(|| anyhow!("la oferta salió vacía"))?;
+        let (offer, pending) = change.apply().ok_or_else(|| anyhow!("{}", tr("la oferta salió vacía", "the offer came out empty")))?;
         net.video_mid = Some(mid);
         let session = random_hex(8);
         let fp = net.rtc.direct_api().local_dtls_fingerprint().to_string();
@@ -142,11 +143,11 @@ impl PendingCall {
     /// que contesta, ya autenticado).
     pub fn complete(mut self, answer: &AnswerData, remote_pubkey: &str, wake: impl Fn() + Send + 'static) -> Result<RtcSession> {
         if answer.session != self.session {
-            bail!("la respuesta es de otra sesión");
+            bail!("{}", tr("la respuesta es de otra sesión", "the answer belongs to another session"));
         }
         verify(remote_pubkey, &binding("answer", &self.session, &self.remote_code, &self.my_code, &answer.fp), &answer.sig)?;
-        let sdp = SdpAnswer::from_sdp_string(&answer.sdp).context("respuesta SDP no válida")?;
-        self.net.rtc.sdp_api().accept_answer(self.pending, sdp).context("str0m rechazó la respuesta")?;
+        let sdp = SdpAnswer::from_sdp_string(&answer.sdp).context(tr("respuesta SDP no válida", "invalid SDP answer"))?;
+        self.net.rtc.sdp_api().accept_answer(self.pending, sdp).context(tr("str0m rechazó la respuesta", "str0m rejected the answer"))?;
         Ok(RtcSession::spawn(self.net, answer.fp.clone(), wake))
     }
 }
@@ -156,8 +157,8 @@ impl PendingCall {
 pub fn answer(p: Peers<'_>, offer: &OfferData, remote_pubkey: &str, use_stun: bool, wake: impl Fn() + Send + 'static) -> Result<(RtcSession, AnswerData)> {
     verify(remote_pubkey, &binding("offer", &offer.session, p.remote_code, &p.identity.code, &offer.fp), &offer.sig)?;
     let mut net = Net::new(use_stun)?;
-    let sdp = SdpOffer::from_sdp_string(&offer.sdp).context("oferta SDP no válida")?;
-    let answer = net.rtc.sdp_api().accept_offer(sdp).context("str0m rechazó la oferta")?;
+    let sdp = SdpOffer::from_sdp_string(&offer.sdp).context(tr("oferta SDP no válida", "invalid SDP offer"))?;
+    let answer = net.rtc.sdp_api().accept_offer(sdp).context(tr("str0m rechazó la oferta", "str0m rejected the offer"))?;
     let fp = net.rtc.direct_api().local_dtls_fingerprint().to_string();
     let sig = p.identity.sign_b64(binding("answer", &offer.session, &p.identity.code, p.remote_code, &fp).as_bytes());
     let data = AnswerData { sdp: answer.to_sdp_string(), session: offer.session.clone(), name: p.my_name.to_string(), fp, sig };
@@ -298,7 +299,7 @@ impl Net {
 /// contesta, el candidato con la dirección pública.
 fn gather(rtc: &mut Rtc, use_stun: bool) -> Result<Vec<UdpSocket>> {
     let mut sockets = Vec::new();
-    for iface in if_addrs::get_if_addrs().context("no se pudieron leer las interfaces de red")? {
+    for iface in if_addrs::get_if_addrs().context(tr("no se pudieron leer las interfaces de red", "couldn't read the network interfaces"))? {
         let IpAddr::V4(ip) = iface.ip() else { continue };
         if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
             continue;
@@ -312,7 +313,7 @@ fn gather(rtc: &mut Rtc, use_stun: bool) -> Result<Vec<UdpSocket>> {
         }
     }
     if sockets.is_empty() {
-        bail!("este PC no tiene ninguna red conectada");
+        bail!("{}", tr("este PC no tiene ninguna red conectada", "this PC isn't connected to a network"));
     }
     if use_stun {
         for (mapped, base) in stun_all(&sockets) {
