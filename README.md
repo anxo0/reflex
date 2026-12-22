@@ -33,34 +33,48 @@ En español: [Reflex Desk, escritorio remoto gratis](https://www.soyjulian.dev/r
 
 ## Reflex Mirror
 
-Mirror and control your phone's screen on your PC. Runs on Windows and macOS, and on Linux in beta: it is built and passes its tests on Ubuntu, but it has not been tried with a real phone there yet. Available in English and Spanish (it follows your system language and can be changed in Settings).
+Mirror and control your phone's screen on your computer. Runs on Windows and macOS, and on Linux in beta: it is built and passes its tests on Ubuntu, but it has not been tried with a real phone there yet. Available in English and Spanish (it follows your system language and can be changed in Settings).
 
-| Platform | Status |
+| You share | You see it on | What you can do |
+|---|---|---|
+| Android | Windows or Mac | See it, hear it and control it |
+| iPhone or iPad | Windows or Mac | See it and hear it |
+| Mac | Windows | See its screen |
+
+| Way to connect | Status |
 |---|---|
-| Android (USB and Wi-Fi) | Available |
-| Android, cast from the phone (Miracast or Reflex app) | Beta |
-| iPhone / iPad (AirPlay) | Testing: video and audio, see [docs/IPHONE.md](docs/IPHONE.md) |
+| Android with the Reflex app (APK), recommended | Available |
+| Android over USB or Wi-Fi debugging | Available |
+| Android with its own screen cast (Miracast, Windows only) | Beta |
+| iPhone, iPad and Mac (AirPlay) | Experimental, see [docs/IPHONE.md](docs/IPHONE.md) |
 
 ### Features (Android)
 
-- Real-time screen mirroring (H.264, up to 120 fps)
-- **Full mouse and keyboard control**: tap, swipe, scroll and type
-- **Phone audio on the PC** (Android 11+), optionally also on the phone (Android 13+)
-- Connect over **USB cable** or **Wi-Fi**: just type the pairing code, Reflex Mirror finds the phone on your network
+With the APK and with USB or Wi-Fi debugging:
+
+- Real-time screen mirroring (H.264)
+- **Control with the mouse**: tap and swipe, plus Back, Home, Recents, notifications and screen lock
+- **Phone audio on the PC** (Android 10+ with the APK, Android 11+ with debugging)
 - The window is the phone itself, with a floating control bar you can hide
 - Resize diagonally keeping the phone's shape, or with Ctrl + mouse wheel; the size is remembered
-- Back, Home, Recents, volume, power, rotate and notifications
 - **Screenshots** (PNG) and **recordings** (MP4, original quality, no re-encoding)
-- Shared clipboard: Ctrl+C / Ctrl+V between PC and phone
-- Turn off the phone's screen while you keep mirroring
 - Full screen (F11)
+
+Only with USB or Wi-Fi debugging:
+
+- **Type with the PC keyboard** and scroll with the mouse wheel
+- Shared clipboard: Ctrl+C / Ctrl+V between PC and phone
+- Up to 120 fps
+- Volume and rotate buttons, and waking the screen
+- Turn off the phone's screen while you keep mirroring
+- Audio on the PC and the phone at once (Android 13+)
 - Nothing to install on the phone
 
 ## Getting started with Reflex Mirror
 
 1. Download Reflex Mirror for your system with the buttons above and open it. On Windows there is also a [portable version](https://github.com/anxo0/reflex/releases/latest/download/ReflexMirror-windows-x64-portable.zip), with nothing to install.
 2. The first time, click **Download and start** (Google's adb and the scrcpy server, about 15 MB).
-3. Enable **Developer options** on the phone: *Settings, About phone*, tap *Build number* 7 times.
+3. Connect the phone. On Android, the APK is the easiest way.
 
 On macOS (Apple silicon) and Linux (x64) the download is the program itself, so it has to be allowed to run once. In a terminal, from the folder where it was saved:
 
@@ -69,7 +83,17 @@ chmod +x ReflexMirror-*
 xattr -d com.apple.quarantine ReflexMirror-macos-arm64   # macOS only
 ```
 
-The APK is optional: it is for casting from the phone without a cable or developer options.
+### Android with the APK (recommended)
+
+The easiest way, because you do not have to turn on the developer options. It works on Android 8 or newer.
+
+1. Install the [APK](https://github.com/anxo0/reflex/releases/latest/download/ReflexMirror-android.apk) on the phone and open it, on the same Wi-Fi as your computer.
+2. In Reflex Mirror, on the computer, open **From the phone**.
+3. On the phone, pick your computer from the list, scan the QR code or type the code, and accept the prompt.
+
+To control the phone from the computer, give the app the accessibility permission it asks for.
+
+If you would rather not install anything on the phone, use Wi-Fi debugging or a cable. Both need the **Developer options**: on the phone, go to *Settings, About phone* and tap *Build number* 7 times.
 
 ### Wireless (Android 11+)
 
@@ -84,12 +108,14 @@ The APK is optional: it is for casting from the phone without a cable or develop
 
 On Xiaomi, Redmi and POCO also enable *USB debugging (Security settings)* or touches will not work.
 
-### iPhone / iPad
+### iPhone, iPad and Mac
 
 1. Connect the iPhone to the same Wi-Fi as your PC and open **iPhone / iPad** on Reflex Mirror's home screen: the AirPlay receiver starts (Windows asks for network access the first time).
 2. On the iPhone: *Control Center, Screen Mirroring,* «Reflex».
 
 The iPhone's sound plays on the PC and follows its volume. It can only be watched and heard: Apple does not allow controlling an iPhone from outside. Screenshots, recordings (video only for now) and full screen work as on Android.
+
+You can also see a Mac's screen on a Windows PC, the same way: put both on the same Wi-Fi, open **iPhone / iPad** in Reflex Mirror and, on the Mac, choose *Control Center, Screen Mirroring,* «Reflex». You can only watch it, not control it.
 
 If the sound stays on the iPhone, it chose another output: Bluetooth headphones, for example, or iOS 26's *Keep Audio with Headphones*. Apps with protected video (Netflix, Apple TV) show black: Apple does not send that video to any mirroring receiver.
 
@@ -100,6 +126,8 @@ Reflex Mirror checks GitHub for a newer release when it opens and every 6 hours 
 Only one Reflex Mirror runs at a time: opening it again brings the open window to the front. Otherwise two AirPlay receivers would show up on the iPhone.
 
 ### Controls
+
+With the APK only the clicks and drags of this table reach the phone. The rest need USB or Wi-Fi debugging, except the last two rows, which always work.
 
 | On the PC | On the phone |
 |---|---|
