@@ -219,6 +219,16 @@ impl Call {
     /// El ayudado cambia los permisos en plena sesión: se aplican aquí al momento y
     /// se avisa al otro lado.
     pub fn set_perms(&mut self, perms: Permissions) {
+        if perms != self.perms {
+            let yn = |b: bool| if b { "sí" } else { "no" };
+            crate::logs::log(format!(
+                "Permisos cambiados en el panel: control {}, portapapeles {}, audio {}{}",
+                yn(perms.control),
+                yn(perms.clipboard),
+                yn(perms.audio),
+                if crate::input_inject::remote_click_recent() { " (justo después de un clic del otro PC)" } else { "" }
+            ));
+        }
         self.perms = perms;
         if let (Some(io), State::Live { role: Role::Helped, .. }) = (&self.io, &self.state) {
             io.set_perms(perms);

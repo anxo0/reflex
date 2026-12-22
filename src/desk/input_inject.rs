@@ -360,6 +360,14 @@ pub fn panel_guard(ev: &InputEvent) -> Option<InputNotice> {
         InputEvent::Key { down: true, .. } => foreground_is_ours(),
         _ => false,
     };
+    // Para el registro: si los clics llegan y si es el panel quien no los deja pasar.
+    if let InputEvent::Button { down: true, .. } = *ev {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static LOGGED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+        if !LOGGED[blocked as usize].swap(true, Ordering::Relaxed) {
+            crate::logs::log(if blocked { "Ratón: clic del otro PC bloqueado, está sobre el panel de Reflex Desk" } else { "Ratón: primer clic recibido del otro PC" });
+        }
+    }
     blocked.then_some(InputNotice::ProtectedPanel)
 }
 
