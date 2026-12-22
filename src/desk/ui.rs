@@ -34,6 +34,9 @@ pub enum Icon {
     Info,
     Shrink,
     Pointer,
+    /// Puntero solo con el contorno (permiso de ratón y teclado).
+    Cursor,
+    Clipboard,
     Copy,
     Plus,
     Trash,
@@ -117,7 +120,25 @@ pub fn icon(painter: &egui::Painter, ic: Icon, rect: Rect, color: Color32) {
             line(vec![p(12.5, 16.0), p(14.5, 14.0)]);
         }
         Icon::Shield | Icon::ShieldCheck | Icon::ShieldAlert => {
-            closed(vec![p(12.0, 2.5), p(20.0, 5.5), p(20.0, 12.0), p(18.0, 16.5), p(12.0, 21.5), p(6.0, 16.5), p(4.0, 12.0), p(4.0, 5.5)]);
+            let mut pts = Vec::new();
+            for [a, b, c, d] in [
+                [(20.0, 13.0), (20.0, 18.0), (16.5, 20.5), (12.34, 21.95)],
+                [(11.67, 21.94), (7.5, 20.5), (4.0, 18.0), (4.0, 13.0)],
+                [(5.0, 5.0), (7.0, 5.0), (9.5, 3.8), (11.24, 2.28)],
+                [(12.76, 2.28), (14.51, 3.81), (17.0, 5.0), (19.0, 5.0)],
+            ] {
+                if a == (5.0, 5.0) {
+                    pts.extend([p(4.0, 6.0), p(4.3, 5.3)]);
+                }
+                pts.extend((0..=8).map(|i| {
+                    let t = i as f32 / 8.0;
+                    let k = [(1.0 - t).powi(3), 3.0 * t * (1.0 - t).powi(2), 3.0 * t * t * (1.0 - t), t.powi(3)];
+                    let at = |f: fn((f32, f32)) -> f32| f(a) * k[0] + f(b) * k[1] + f(c) * k[2] + f(d) * k[3];
+                    p(at(|q| q.0), at(|q| q.1))
+                }));
+            }
+            pts.extend([p(19.7, 5.3), p(20.0, 6.0)]);
+            closed(pts);
             match ic {
                 Icon::ShieldCheck => {
                     line(vec![p(9.0, 12.0), p(11.0, 14.0), p(15.0, 10.0)]);
@@ -185,6 +206,13 @@ pub fn icon(painter: &egui::Painter, ic: Icon, rect: Rect, color: Color32) {
             let pts = vec![p(4.0, 4.0), p(11.0, 21.0), p(13.5, 13.5), p(21.0, 11.0)];
             painter.add(Shape::convex_polygon(pts.clone(), Color32::WHITE, Stroke::NONE));
             closed(pts);
+        }
+        Icon::Cursor => {
+            closed(vec![p(21.4, 10.1), p(4.4, 3.1), p(3.4, 3.4), p(3.1, 4.4), p(10.1, 21.4), p(11.0, 22.0), p(11.9, 21.3), p(14.0, 15.8), p(14.6, 14.6), p(15.8, 14.0), p(21.5, 11.9), p(22.0, 11.0)]);
+        }
+        Icon::Clipboard => {
+            painter.rect_stroke(Rect::from_min_max(p(8.0, 2.0), p(16.0, 6.0)), 1.0 * s, st, StrokeKind::Middle);
+            line(vec![p(16.0, 4.0), p(18.5, 4.0), p(19.6, 4.6), p(20.0, 6.0), p(20.0, 20.0), p(19.4, 21.4), p(18.0, 22.0), p(6.0, 22.0), p(4.6, 21.4), p(4.0, 20.0), p(4.0, 6.0), p(4.6, 4.6), p(6.0, 4.0), p(8.0, 4.0)]);
         }
         Icon::Copy => {
             painter.rect_stroke(Rect::from_min_max(p(8.0, 8.0), p(21.0, 21.0)), 2.0 * s, st, StrokeKind::Middle);
@@ -321,7 +349,7 @@ impl<'a> Button<'a> {
         match self.variant {
             Variant::OnBrand => (p.on_brand, p.brand_screen),
             Variant::Ghost => (p.on_brand_ghost, p.on_brand),
-            Variant::Primary => (p.on_peer, p.plug_btn_ink),
+            Variant::Primary => (p.action, p.plug_btn_ink),
             Variant::Quiet => (p.peer_slot, p.on_peer),
             Variant::Danger => (p.danger, p.on_danger),
         }
@@ -362,7 +390,7 @@ impl<'a> Button<'a> {
             fg = fg.gamma_multiply(0.45);
         } else if resp.hovered() {
             bg = match self.variant {
-                Variant::Primary => p.on_peer.lerp_to_gamma(p.bg, 0.14),
+                Variant::Primary => p.action.lerp_to_gamma(p.bg, 0.14),
                 Variant::Ghost => p.on_brand.gamma_multiply(0.22),
                 Variant::Quiet => p.peer_slot.lerp_to_gamma(p.on_peer, 0.1),
                 _ => bg.gamma_multiply(0.92),
@@ -481,17 +509,18 @@ fn paint_switch(ui: &Ui, p: &Palette, rect: Rect, on: bool, on_brand: bool, enab
 }
 
 /// Fila «Permiso» (sobre azul) o «Interruptor» con texto: toda la fila se pulsa.
-pub fn switch_row(ui: &mut Ui, p: &Palette, on: &mut bool, text: &str, on_brand: bool, width: f32) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+pub fn switch_row(ui: &mut Ui, p: &Palette, on: &mut bool, text: &str, on_brand: bool, width: f32, enabled: bool) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 36.0), if enabled { Sense::click() } else { Sense::hover() });
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     let sw = Rect::from_min_size(pos2(rect.left(), rect.center().y - 12.0), vec2(40.0, 24.0));
-    paint_switch(ui, p, sw, *on, on_brand, true, &resp);
+    paint_switch(ui, p, sw, *on, on_brand, enabled, &resp);
     let color = if on_brand { p.on_brand } else { p.on_peer };
+    let color = if enabled { color } else { color.gamma_multiply(0.45) };
     ui.painter().text(pos2(sw.right() + 12.0, rect.center().y), Align2::LEFT_CENTER, text, font(15.0, Weight::Medium), color);
-    if resp.hovered() {
+    if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
@@ -517,12 +546,49 @@ pub fn radio(ui: &mut Ui, p: &Palette, selected: bool, title: &str, note: &str, 
     resp
 }
 
-/// «Segmentado». Devuelve el elegido si cambia.
-pub fn segmented(ui: &mut Ui, p: &Palette, selected: usize, items: &[&str], height: f32) -> Option<usize> {
+/// Bloque de permiso: encendido va del color de la acción; apagado, del hueco.
+/// Ancho, con el icono a la izquierda; estrecho, con el icono encima.
+pub fn permission_tile(ui: &mut Ui, p: &Palette, rect: Rect, on: &mut bool, ic: Icon, title: &str, note: &str) {
+    let resp = ui.interact(rect, ui.scope_id().with(("permiso", title)), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+    }
+    let (mut bg, ink) = tile_colors(p, *on);
+    if resp.hovered() {
+        bg = bg.lerp_to_gamma(ink, 0.08);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    ui.painter().rect_filled(rect, CornerRadius::same(20), bg);
+    focus_ring(ui, p, &resp, rect, 20.0);
+    let wide = rect.width() > 200.0;
+    let at = if wide { pos2(rect.left() + 16.0, rect.center().y - 11.0) } else { rect.min + vec2(16.0, 14.0) };
+    icon(ui.painter(), ic, Rect::from_min_size(at, vec2(22.0, 22.0)), ink);
+    let text = if wide { pos2(rect.left() + 50.0, rect.center().y) } else { pos2(rect.left() + 16.0, rect.bottom() - 33.0) };
+    tile_text(ui, text, title, note, 15.0, ink);
+}
+
+/// Fondo y tinta de un bloque de permiso.
+pub fn tile_colors(p: &Palette, on: bool) -> (Color32, Color32) {
+    if on { (p.action, p.plug_btn_ink) } else { (p.peer_slot, p.on_peer) }
+}
+
+/// Título y nota de un bloque de permiso, centrados en vertical en `at`.
+pub fn tile_text(ui: &Ui, at: Pos2, title: &str, note: &str, size: f32, ink: Color32) {
+    ui.painter().text(at - vec2(0.0, 9.5), Align2::LEFT_CENTER, title, font(size, Weight::Semibold), ink);
+    ui.painter().text(at + vec2(0.0, 9.5), Align2::LEFT_CENTER, note, font(13.0, Weight::Regular), ink);
+}
+
+/// «Segmentado». Devuelve el elegido si cambia. Con `width`, todas las opciones miden
+/// lo mismo y lo llenan.
+pub fn segmented(ui: &mut Ui, p: &Palette, selected: usize, items: &[&str], height: f32, width: Option<f32>) -> Option<usize> {
     let f = font(14.0, Weight::Medium);
     let fs = font(14.0, Weight::Semibold);
-    let widths: Vec<f32> = items.iter().map(|t| text_size(ui, t, &fs).x + 28.0).collect();
-    let total = widths.iter().sum::<f32>() + 2.0 * (items.len() as f32 - 1.0) + 8.0;
+    let gaps = 2.0 * (items.len() as f32 - 1.0) + 8.0;
+    let widths: Vec<f32> = match width {
+        Some(w) => vec![(w - gaps) / items.len() as f32; items.len()],
+        None => items.iter().map(|t| text_size(ui, t, &fs).x + 28.0).collect(),
+    };
+    let total = widths.iter().sum::<f32>() + gaps;
     let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
     let r_out = (height / 2.0) as u8;
     let r_in = ((height - 8.0) / 2.0) as u8;
@@ -533,7 +599,7 @@ pub fn segmented(ui: &mut Ui, p: &Palette, selected: usize, items: &[&str], heig
         let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(*w, height - 8.0));
         let resp = ui.interact(r, ui.scope_id().with(("segmento", rect.left() as i32, i)), Sense::click());
         if i == selected {
-            ui.painter().rect_filled(r, CornerRadius::same(r_in), p.on_peer);
+            ui.painter().rect_filled(r, CornerRadius::same(r_in), p.action);
         } else if resp.hovered() {
             ui.painter().rect_filled(r, CornerRadius::same(r_in), p.on_peer.gamma_multiply(0.08));
         }

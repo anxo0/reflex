@@ -109,12 +109,19 @@ pub fn dxgi_monitors() -> Vec<Monitor> {
     out
 }
 
+/// Primera espera antes de volver a probar DXGI.
+const RETRY_DXGI: Duration = Duration::from_secs(2);
+
 /// Captura de un monitor, con DXGI o GDI.
 pub struct Capturer {
     monitor: Monitor,
     backend: Backend,
     /// Fallos seguidos de DXGI: con 3 en 10 s se pasa a GDI.
     dxgi_failures: Vec<Instant>,
+    /// Con GDI por un fallo de DXGI: cuándo se vuelve a probar y cuánto se espera la
+    /// próxima vez. Mientras está el aviso de administrador, DXGI no funciona.
+    retry: Option<(Instant, Duration)>,
+    gdi_logged: Option<Instant>,
     last: Option<Frame>,
     last_sent: Instant,
     cursor: CursorCache,
@@ -138,7 +145,8 @@ impl Capturer {
         } else {
             Backend::Gdi
         };
-        Self { monitor, backend, dxgi_failures: Vec::new(), last: None, last_sent: Instant::now(), cursor: CursorCache::default() }
+        let retry = (prefer_dxgi && matches!(backend, Backend::Gdi)).then(|| (Instant::now() + RETRY_DXGI, RETRY_DXGI));
+        Self { monitor, backend, dxgi_failures: Vec::new(), retry, gdi_logged: None, last: None, last_sent: Instant::now(), cursor: CursorCache::default() }
     }
 
     pub fn monitor(&self) -> &Monitor {
@@ -155,6 +163,18 @@ impl Capturer {
     /// Espera hasta `timeout` a una imagen nueva. `None` si no cambió nada; aun así,
     /// una vez por segundo repite la última, para que el otro lado sepa que seguimos.
     pub fn next(&mut self, timeout: Duration) -> Option<&Frame> {
+        if let (Backend::Gdi, Some((at, wait))) = (&self.backend, self.retry) {
+            if Instant::now() >= at {
+                // Cada vez más espaciado, por si en este PC no funciona nunca.
+                let wait = (wait * 2).min(Duration::from_secs(60));
+                self.retry = Some((Instant::now() + wait, wait));
+                if let Ok(d) = Dxgi::new(&self.monitor) {
+                    crate::logs::log("Captura: DXGI vuelve a funcionar");
+                    self.dxgi_failures.clear();
+                    self.backend = Backend::Dxgi(Box::new(d));
+                }
+            }
+        }
         let fresh = match &mut self.backend {
             Backend::Dxgi(d) => match d.capture(timeout) {
                 Ok(f) => f,
@@ -167,6 +187,8 @@ impl Capturer {
                     if self.dxgi_failures.len() >= 3 {
                         crate::logs::log("Captura: DXGI falla demasiado, se pasa a GDI");
                         self.backend = Backend::Gdi;
+                        let wait = self.retry.map_or(RETRY_DXGI, |(_, w)| w);
+                        self.retry = Some((now + wait, wait));
                     } else if let Ok(d2) = Dxgi::new(&self.monitor) {
                         // Pérdida de acceso (UAC, cambio de resolución, bloqueo): se recrea.
                         self.backend = Backend::Dxgi(Box::new(d2));
@@ -179,7 +201,10 @@ impl Capturer {
                 match gdi_capture(&self.monitor) {
                     Ok(f) => Some(f),
                     Err(e) => {
-                        crate::logs::log(format!("Captura GDI: {e:#}"));
+                        if self.gdi_logged.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+                            self.gdi_logged = Some(Instant::now());
+                            crate::logs::log(format!("Captura GDI: {e:#}"));
+                        }
                         None
                     }
                 }

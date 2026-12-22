@@ -92,6 +92,7 @@ pub enum Theme {
     #[default]
     Light,
     Dark,
+    Graphite,
     System,
 }
 

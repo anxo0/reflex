@@ -160,6 +160,17 @@ impl Drop for AdminLink {
 
 /// Abre este mismo exe como administrador con el aviso de Windows.
 fn run_elevated(args: &str) -> anyhow::Result<()> {
+    // Solo en depuración: `REFLEX_DESK_UAC=si|no|espera` contesta por la persona, sin
+    // aviso de Windows y sin elevar nada.
+    if let Some(v) = std::env::var("REFLEX_DESK_UAC").ok().filter(|_| cfg!(debug_assertions)) {
+        match v.as_str() {
+            "no" => anyhow::bail!("no se dieron los permisos (prueba)"),
+            "espera" => std::thread::sleep(Duration::from_secs(60)),
+            _ => std::thread::sleep(Duration::from_secs(1)),
+        }
+        std::process::Command::new(std::env::current_exe()?).args(args.split(' ')).spawn()?;
+        return Ok(());
+    }
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
     let exe = std::env::current_exe()?;

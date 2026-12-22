@@ -41,6 +41,11 @@ pub struct Shared {
     /// Ayudado: nombres de las pantallas que ha dejado ver (`None`: todas, también las
     /// que se conecten después).
     allowed: Mutex<Option<Vec<String>>>,
+    /// Ayudado: han cambiado las pantallas compartidas y hay que decírselo ya al otro PC.
+    screens_changed: AtomicBool,
+    /// Cambiar de pantalla y quitar el acceso no se pisan: si no, una pedida justo antes
+    /// de quitarla podría llegar a verse.
+    switching: Mutex<()>,
     /// Que ayuda: las pantallas del otro PC y cuál se ve.
     screens: Mutex<Option<Screens>>,
     /// Ayudado: la copia con permisos de administrador, si se han dado.
@@ -75,6 +80,20 @@ impl Screens {
 /// De las pantallas de este PC, las que se pueden enseñar, con su número.
 fn allowed_of(all: Vec<Monitor>, allowed: Option<&[String]>) -> Vec<(usize, Monitor)> {
     all.into_iter().enumerate().map(|(i, m)| (i + 1, m)).filter(|(_, m)| allowed.is_none_or(|a| a.contains(&m.name))).collect()
+}
+
+/// Lo compartido tras dar o quitar `name`. `None` si no se puede: no existe o es la última
+/// que queda. Con todas compartidas vuelve a «todas», también las que se conecten después.
+fn change_allowed(all: &[Monitor], allowed: Option<&[String]>, name: &str, on: bool) -> Option<Option<Vec<String>>> {
+    if !all.iter().any(|m| m.name == name) {
+        return None;
+    }
+    let names: Vec<String> = all.iter().map(|m| &m.name).filter(|n| if *n == name { on } else { allowed.is_none_or(|a| a.contains(n)) }).cloned().collect();
+    match names.len() {
+        0 => None,
+        n if n == all.len() => Some(None),
+        _ => Some(Some(names)),
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -169,6 +188,29 @@ impl Shared {
         *self.allowed.lock().unwrap() = names;
     }
 
+    /// Ayudado: las pantallas de este PC, con su número y si el otro las puede ver.
+    pub fn shared_screens(&self) -> Vec<(usize, Monitor, bool)> {
+        let allowed = self.allowed.lock().unwrap().clone();
+        crate::capture::monitors().into_iter().enumerate().map(|(i, m)| (i + 1, allowed.as_ref().is_none_or(|a| a.contains(&m.name)), m)).map(|(n, on, m)| (n, m, on)).collect()
+    }
+
+    /// Ayudado: da o quita el acceso a una pantalla en plena conexión. Si se quita la que
+    /// está viendo el otro PC, pasa al momento a la principal (o a la primera que quede).
+    /// La última no se puede quitar: devuelve si se ha hecho.
+    pub fn share_screen(&self, name: &str, on: bool) -> bool {
+        self.share_screen_in(crate::capture::monitors(), name, on)
+    }
+
+    fn share_screen_in(&self, all: Vec<Monitor>, name: &str, on: bool) -> bool {
+        let _guard = self.switching.lock().unwrap();
+        let Some(names) = change_allowed(&all, self.allowed.lock().unwrap().as_deref(), name, on) else { return false };
+        *self.allowed.lock().unwrap() = names;
+        crate::logs::log(format!("Pantallas: se {} una durante la conexión", if on { "comparte" } else { "deja de compartir" }));
+        self.keep_allowed(&all);
+        self.screens_changed.store(true, Ordering::Release);
+        true
+    }
+
     /// Ayudado: las pantallas que el otro PC puede ver ahora mismo.
     pub fn allowed_monitors(&self) -> Vec<(usize, Monitor)> {
         allowed_of(crate::capture::monitors(), self.allowed.lock().unwrap().as_deref())
@@ -177,6 +219,7 @@ impl Shared {
     /// Ayudado: el otro PC pide la pantalla `i` de las que puede ver. Se aplica desde el
     /// hilo de red, sin esperar a que la ventana se repinte (minimizada puede no hacerlo).
     fn switch_screen(&self, i: usize) {
+        let _guard = self.switching.lock().unwrap();
         let Some((n, m)) = self.allowed_monitors().get(i).cloned() else { return };
         if self.monitor().as_ref() != Some(&m) {
             self.show(n, m);
@@ -200,13 +243,18 @@ impl Shared {
     /// otra permitida. En su sitio puede haber quedado una que no se quería enseñar; si
     /// no queda ninguna permitida, no se manda imagen.
     fn check_screen(&self) {
-        let list = self.allowed_monitors();
+        let _guard = self.switching.lock().unwrap();
+        self.keep_allowed(&crate::capture::monitors());
+    }
+
+    fn keep_allowed(&self, all: &[Monitor]) {
+        let list = allowed_of(all.to_vec(), self.allowed.lock().unwrap().as_deref());
         let now = self.monitor();
         if now.as_ref().is_some_and(|m| list.iter().any(|(_, x)| x == m)) {
             return;
         }
         let same = now.as_ref().and_then(|m| list.iter().find(|(_, x)| x.name == m.name));
-        if let Some((n, m)) = same.or(list.first()).cloned() {
+        if let Some((n, m)) = same.or(list.iter().find(|(_, m)| m.primary)).or(list.first()).cloned() {
             self.show(n, m);
         } else if now.is_some() && self.allowed.lock().unwrap().is_some() {
             self.set_monitor(None);
@@ -251,6 +299,11 @@ impl Shared {
         if a.as_ref().is_none_or(|l| matches!(l.state(), crate::admin::AdminState::Refused | crate::admin::AdminState::Closed)) {
             *a = Some(crate::admin::AdminLink::start());
         }
+    }
+
+    /// Ayudado: los permisos que ya se pidieron al aceptar la conexión.
+    pub fn set_admin(&self, link: Arc<crate::admin::AdminLink>) {
+        *self.admin.lock().unwrap() = Some(link);
     }
 
     /// Ayudado: quita los permisos de administrador.
@@ -475,6 +528,11 @@ impl DataHook for SessionIo {
             self.last_screen_check = Instant::now();
             self.shared.check_screen();
         }
+        if self.shared.screens_changed.swap(false, Ordering::AcqRel) {
+            if let Some(m) = self.shared.monitor() {
+                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+            }
+        }
         let p = self.perms();
         if self.announced != Some(p) {
             self.announced = Some(p);
@@ -556,6 +614,31 @@ mod tests {
         // Lo que manda una versión anterior, sin números, se numera por orden.
         let old = decode_screens(br#"{"t":"screens","screens":{"list":[{"width":1,"height":1,"primary":true},{"width":1,"height":1,"primary":false}],"current":0}}"#).unwrap();
         assert_eq!((old.number(0), old.number(1)), (1, 2));
+    }
+
+    #[test]
+    fn quitar_la_pantalla_que_se_ve_pasa_a_la_principal() {
+        let mon = |name: &str, left: i32| Monitor { name: name.into(), left, top: 0, width: 1920, height: 1080, primary: name == "A" };
+        // La principal no es la primera de la lista.
+        let all = vec![mon("Z", -1920), mon("A", 0), mon("B", 1920)];
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false });
+        let video: crate::stream::SwitchHandle = Default::default();
+        shared.set_video_switch(video.clone());
+        shared.set_monitor(Some(all[2].clone()));
+        // Quitar una que no se está viendo no cambia nada de lo que se ve.
+        assert!(shared.share_screen_in(all.clone(), "Z", false));
+        assert_eq!((shared.monitor(), video.lock().unwrap().take()), (Some(all[2].clone()), None));
+        assert!(shared.screens_changed.swap(false, Ordering::Relaxed));
+        // Quitar la que se ve pasa a la principal, sin esperar.
+        assert!(shared.share_screen_in(all.clone(), "Z", true));
+        assert!(shared.share_screen_in(all.clone(), "B", false));
+        assert_eq!((shared.monitor(), video.lock().unwrap().take()), (Some(all[1].clone()), Some(crate::stream::Switch::To(all[1].clone()))));
+        // La última no se puede quitar, y al darlas todas vuelve a «todas».
+        assert!(shared.share_screen_in(all.clone(), "Z", false));
+        assert!(!shared.share_screen_in(all.clone(), "A", false));
+        assert!(!shared.share_screen_in(all.clone(), "no existe", true));
+        assert!(shared.share_screen_in(all.clone(), "Z", true) && shared.share_screen_in(all.clone(), "B", true));
+        assert_eq!(*shared.allowed.lock().unwrap(), None);
     }
 
     #[test]

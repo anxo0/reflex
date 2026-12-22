@@ -58,6 +58,12 @@ pub struct DeskApp {
     last_called: Option<String>,
     /// Permisos marcados en la petición entrante.
     perms: Permissions,
+    /// Permisos de administrador marcados en la petición entrante. Nunca vienen puestos.
+    ask_admin: bool,
+    /// Pedidos al aceptar, hasta que la conexión se abre y los coge.
+    pending_admin: Option<Arc<crate::admin::AdminLink>>,
+    /// En el panel flotante, los ajustes rápidos a la vista en vez de los permisos.
+    quick_settings: bool,
     /// Pantallas de este PC, para la petición, y cuándo se miraron.
     my_screens: (Vec<crate::capture::Monitor>, Option<Instant>),
     /// Las que se han quitado en la petición: no se van a enseñar.
@@ -170,6 +176,9 @@ impl DeskApp {
             code_input: String::new(),
             last_called: None,
             perms,
+            ask_admin: false,
+            pending_admin: None,
+            quick_settings: false,
             my_screens: (Vec::new(), None),
             hidden_screens: Default::default(),
             request_h: 0.0,
@@ -207,9 +216,13 @@ impl DeskApp {
         if cfg!(debug_assertions) && std::env::var("REFLEX_DESK_TEMA").is_ok_and(|v| v == "oscuro") {
             return theme::DARK;
         }
+        if cfg!(debug_assertions) && std::env::var("REFLEX_DESK_TEMA").is_ok_and(|v| v == "grafito") {
+            return theme::GRAPHITE;
+        }
         match self.store.settings.theme {
             T::Light => theme::LIGHT,
             T::Dark => theme::DARK,
+            T::Graphite => theme::GRAPHITE,
             T::System => match ctx.system_theme() {
                 Some(egui::Theme::Dark) => theme::DARK,
                 _ => theme::LIGHT,
@@ -233,7 +246,8 @@ impl DeskApp {
 /// Lo que la interfaz pide hacer a la llamada; se aplica al final del fotograma.
 enum Act {
     Call(String),
-    Accept(Permissions),
+    /// Permisos, y si también los de administrador.
+    Accept(Permissions, bool),
     Reject,
     HangUp,
     TrustAgain(String, String),
@@ -344,6 +358,7 @@ impl DeskApp {
                 self.view = View::Home;
                 self.my_screens.1 = None;
                 self.hidden_screens = debug_hidden_screens();
+                self.ask_admin = false;
                 self.perms = Permissions { control: true, clipboard: self.store.settings.clipboard_default, audio: true };
                 if let State::Incoming { trust: Trust::KeyChanged, .. } = self.call.state {
                     self.perms = Permissions { control: false, clipboard: false, audio: false };
@@ -361,6 +376,17 @@ impl DeskApp {
             }
         }
         self.call.tick(&cx);
+        // Lo pedido al aceptar pasa a la sesión en cuanto se abre; si no llega a abrirse,
+        // se suelta y la copia elevada se cierra.
+        match (&self.call.state, &self.call.io) {
+            (State::Live { role: Role::Helped, .. }, Some(io)) => {
+                if let Some(link) = self.pending_admin.take() {
+                    io.set_admin(link);
+                }
+            }
+            (State::Connecting { .. }, _) => {}
+            _ => self.pending_admin = None,
+        }
         drop(cx);
         drop(id);
         self.debug_helpers();
@@ -414,6 +440,21 @@ impl DeskApp {
         if !cfg!(debug_assertions) {
             return;
         }
+        // `REFLEX_DESK_QUITAR`: a los 4 s quita el acceso a la pantalla que se está viendo y
+        // a los 8 s lo devuelve.
+        if let (State::Live { role: Role::Helped, since, .. }, Some(io), true) = (&self.call.state, &self.call.io, std::env::var_os("REFLEX_DESK_QUITAR").is_some()) {
+            let list = io.shared_screens();
+            let s = since.elapsed().as_secs();
+            if s >= 8 {
+                list.iter().filter(|(_, _, on)| !on).for_each(|(_, m, _)| {
+                    io.share_screen(&m.name, true);
+                });
+            } else if s >= 4 && list.iter().all(|(_, _, on)| *on) {
+                if let Some(m) = io.monitor() {
+                    io.share_screen(&m.name, false);
+                }
+            }
+        }
         // `REFLEX_DESK_MARCO`: quita el marco entre los segundos 3 y 6 de la sesión.
         if let (State::Live { since, .. }, true) = (&self.call.state, std::env::var_os("REFLEX_DESK_MARCO").is_some()) {
             self.store.settings.show_frame = !(3..6).contains(&since.elapsed().as_secs());
@@ -438,7 +479,12 @@ impl DeskApp {
                     if std::env::var_os("REFLEX_DESK_SOLO_VER").is_some() {
                         perms = Permissions { control: false, clipboard: false, audio: false };
                     }
-                    self.apply(vec![Act::Accept(perms)]);
+                    // `REFLEX_DESK_UAC`: con control y permisos de administrador (ver `admin`).
+                    let admin = std::env::var_os("REFLEX_DESK_UAC").is_some();
+                    if admin {
+                        perms = Permissions { control: true, clipboard: false, audio: false };
+                    }
+                    self.apply(vec![Act::Accept(perms, admin)]);
                 }
             }
         }
@@ -470,10 +516,14 @@ impl DeskApp {
                     self.last_called = Some(code.clone());
                     self.call.call(&cx, &code);
                 }
-                Act::Accept(perms) => {
+                Act::Accept(perms, admin) => {
                     // Sin quitar ninguna, también valen las que se conecten después.
                     let names: Vec<String> = crate::capture::monitors().into_iter().map(|m| m.name).filter(|n| !self.hidden_screens.contains(n)).collect();
                     self.call.accept(&cx, perms, (!self.hidden_screens.is_empty()).then_some(names));
+                    // El aviso de Windows sale ya, con la persona delante, y no a mitad.
+                    if admin && perms.control && matches!(self.call.state, State::Connecting { .. }) {
+                        self.pending_admin = Some(crate::admin::AdminLink::start());
+                    }
                 }
                 Act::Reject => self.call.reject(&cx),
                 Act::HangUp => {
@@ -942,6 +992,7 @@ impl DeskApp {
             }
             let my_screens = &self.my_screens.0;
             let hidden = &mut self.hidden_screens;
+            let ask_admin = &mut self.ask_admin;
             // Si aun así no cabe, se puede bajar con la rueda.
             let mut area = ui.new_child(UiBuilder::new().max_rect(panel));
             let fits = self.request_h <= panel.height() + 0.5;
@@ -979,11 +1030,19 @@ impl DeskApp {
                     ui.add(egui::Label::new(ui::job(&[Run(msg, font(15.0, tw), p.on_brand)], w - 26.0)).wrap());
                 });
                 gap(ui, 16.0);
-                ui::switch_row(ui, p, &mut perms.control, "Puede usar tu ratón y teclado", true, w);
+                ui::switch_row(ui, p, &mut perms.control, "Puede usar tu ratón y teclado", true, w, true);
                 gap(ui, 4.0);
-                ui::switch_row(ui, p, &mut perms.clipboard, "Puede usar tu portapapeles", true, w);
+                ui::switch_row(ui, p, &mut perms.clipboard, "Puede usar tu portapapeles", true, w, true);
                 gap(ui, 4.0);
-                ui::switch_row(ui, p, &mut perms.audio, "Puede escuchar el audio de tu PC", true, w);
+                ui::switch_row(ui, p, &mut perms.audio, "Puede escuchar el audio de tu PC", true, w, true);
+                gap(ui, 4.0);
+                *ask_admin &= perms.control;
+                ui::switch_row(ui, p, ask_admin, "Puede usar ventanas de administrador", true, w, perms.control);
+                ui.horizontal(|ui| {
+                    ui.add_space(52.0);
+                    let note = if perms.control { "Al aceptar, Windows te pedirá confirmarlo" } else { "Necesita el ratón y el teclado" };
+                    ui.label(ui::job(&[Run(note, font(13.0, Weight::Regular), p.on_brand_soft)], w - 52.0));
+                });
                 if my_screens.len() > 1 {
                     gap(ui, 14.0);
                     share_screens(ui, p, my_screens, hidden, w, if full.height() < 720.0 { 44.0 } else { 60.0 });
@@ -996,11 +1055,11 @@ impl DeskApp {
                             acts.push(Act::Reject);
                         }
                         if Button::new("Dejar entrar igualmente", Variant::Ghost).show(ui, p).clicked() {
-                            acts.push(Act::Accept(perms));
+                            acts.push(Act::Accept(perms, *ask_admin));
                         }
                     } else {
                         if Button::new("Dejar entrar", Variant::OnBrand).show(ui, p).clicked() {
-                            acts.push(Act::Accept(perms));
+                            acts.push(Act::Accept(perms, *ask_admin));
                         }
                         if Button::new("Rechazar", Variant::Ghost).show(ui, p).clicked() {
                             acts.push(Act::Reject);
@@ -1738,9 +1797,9 @@ fn screen_picker(ui: &mut Ui, p: &Palette, at: Pos2, s: &crate::session_io::Scre
 // ---------------------------------------------------------------------------
 // Tu PC en una conexión: panel flotante y marco.
 
-const PANEL_SIZE: egui::Vec2 = egui::Vec2::new(372.0, 540.0);
+const PANEL_SIZE: egui::Vec2 = egui::Vec2::new(372.0, 436.0);
 /// Tamaño mínimo de la ventana normal.
-pub const WINDOW_MIN: egui::Vec2 = egui::Vec2::new(480.0, 600.0);
+pub const WINDOW_MIN: egui::Vec2 = egui::Vec2::new(480.0, 660.0);
 
 impl DeskApp {
     /// Pasa la ventana a panel flotante (siempre encima, abajo a la derecha) mientras
@@ -1754,6 +1813,7 @@ impl DeskApp {
                 // mide no vale para volver.
                 let size = info.inner_rect.map(|r| r.size()).filter(|s| s.x >= WINDOW_MIN.x - 1.0 && s.y >= WINDOW_MIN.y - 1.0).unwrap_or(vec2(1280.0, 860.0));
                 self.restoring = None;
+                self.quick_settings = cfg!(debug_assertions) && std::env::var("REFLEX_DESK_VISTA").is_ok_and(|v| v == "rapidos");
                 self.panel = Some(SavedWindow { size, pos: info.outer_rect.map(|r| r.min), maximized: info.maximized.unwrap_or(false) });
                 let monitor = info.monitor_size.unwrap_or(vec2(1920.0, 1080.0));
                 if info.maximized.unwrap_or(false) {
@@ -1817,71 +1877,50 @@ impl DeskApp {
         let mut perms = self.call.perms;
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
             let r = ui.max_rect();
-            ui::drag_area(ui, Rect::from_min_size(r.min, vec2(r.width() - 56.0, 52.0)));
             let x = r.left() + 24.0;
             let w = r.width() - 48.0;
-            // Cabecera.
-            ui.painter().text(pos2(x, r.top() + 30.0), Align2::LEFT_CENTER, "Reflex Desk", font(13.0, Weight::Medium), p.on_peer);
-            let small = Rect::from_min_size(pos2(r.right() - 24.0 - 32.0 + 6.0, r.top() + 14.0), vec2(32.0, 32.0));
-            let sresp = ui.interact(small, ui.scope_id().with("encoger"), Sense::click());
-            ui::paint_icon_button(ui, p, Icon::Shrink, small, &sresp, 16.0, p.on_peer, 16.0);
-            if sresp.clicked() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            }
-            let elapsed = since.elapsed().as_secs();
-            let title = if elapsed < 60 { "Conectado hace un momento".to_string() } else { format!("Conectado desde hace {}", duration_text(elapsed)) };
-            ui.painter().text(pos2(x, r.top() + 74.0), Align2::LEFT_CENTER, title, font(22.0, Weight::Semibold), p.on_peer);
-            // Interruptores.
-            let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, r.top() + 104.0), vec2(w, 150.0))).layout(egui::Layout::top_down(egui::Align::Min)));
-            child.spacing_mut().item_spacing.y = 4.0;
-            ui::switch_row(&mut child, p, &mut perms.control, "Puede usar tu ratón y teclado", false, w);
-            ui::switch_row(&mut child, p, &mut perms.clipboard, "Puede usar tu portapapeles", false, w);
-            ui::switch_row(&mut child, p, &mut perms.audio, "Puede escuchar el audio de tu PC", false, w);
-            // Permisos de administrador: solo con control, y solo los da quien está delante.
-            if let Some(io) = self.call.io.as_ref().filter(|_| perms.control) {
-                use crate::admin::AdminState;
-                let y = r.top() + 238.0;
-                let state = io.admin().map(|a| a.state());
-                let (label, hint) = match state {
-                    Some(AdminState::Asking) => ("Esperando…", "Acepta el aviso de Windows"),
-                    Some(AdminState::Active) => ("Quitar", "Con permisos de administrador"),
-                    Some(AdminState::Refused) => ("Reintentar", "No se dieron los permisos"),
-                    _ => ("Dar permisos", "Ventanas de administrador"),
-                };
-                ui.painter().text(pos2(x, y + 21.0), Align2::LEFT_CENTER, hint, font(14.0, Weight::Regular), p.on_peer);
-                let shield = if state == Some(AdminState::Active) { Icon::ShieldCheck } else { Icon::Shield };
-                // Si el otro PC acaba de hacer clic, el clic podría ser suyo: no cuenta para
-                // dar permisos (para quitarlos, sí).
-                let remote_busy = state != Some(AdminState::Active) && crate::input_inject::remote_click_recent();
-                let b = Button::new(label, Variant::Quiet).icon(shield).height(42.0).enabled(state != Some(AdminState::Asking) && !remote_busy);
-                let bw = b.size(ui).x;
-                if b.show_at(ui, p, pos2(x + w - bw, y)).clicked() {
-                    if state == Some(AdminState::Active) {
-                        io.drop_admin();
-                    } else {
-                        io.request_admin();
-                    }
+            let head = r.top() + 38.0;
+            let button = |x: f32| Rect::from_center_size(pos2(x, head), vec2(40.0, 40.0));
+            if self.quick_settings {
+                ui::drag_area(ui, Rect::from_min_max(pos2(x + 40.0, r.top()), pos2(r.right(), r.top() + 62.0)));
+                let back = button(x + 10.0);
+                let resp = ui.interact(back, ui.scope_id().with("volver"), Sense::click()).on_hover_text("Volver a los permisos");
+                ui::paint_icon_button(ui, p, Icon::ArrowLeft, back, &resp, 18.0, p.on_peer, 20.0);
+                if resp.clicked() {
+                    self.quick_settings = false;
                 }
-                if state == Some(AdminState::Asking) || remote_busy {
-                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                ui.painter().text(pos2(x + 36.0, head), Align2::LEFT_CENTER, "Ajustes rápidos", font(20.0, Weight::Semibold), p.on_peer);
+                self.quick_settings_view(ui, p, Rect::from_min_max(pos2(x, r.top() + 76.0), pos2(x + w, r.bottom() - 90.0)));
+            } else {
+                ui::drag_area(ui, Rect::from_min_max(r.min, pos2(r.right() - 98.0, r.top() + 62.0)));
+                let elapsed = since.elapsed().as_secs();
+                let time = if elapsed < 60 { "Conectado hace un momento".to_string() } else { format!("Conectado desde hace {}", duration_text(elapsed)) };
+                ui.painter().text(pos2(x, head - 8.0), Align2::LEFT_CENTER, "Reflex Desk", font(20.0, Weight::Semibold), p.on_peer);
+                ui.painter().text(pos2(x, head + 13.0), Align2::LEFT_CENTER, time, font(13.0, Weight::Regular), p.on_peer);
+                // El de encoger va en la esquina: es lo único que se puede tocar desde el
+                // otro PC sin permisos de administrador (ver `input_inject`).
+                let (sliders, small) = (button(r.right() - 74.0), button(r.right() - 34.0));
+                let resp = ui.interact(sliders, ui.scope_id().with("rapidos"), Sense::click()).on_hover_text("Ajustes rápidos");
+                ui::paint_icon_button(ui, p, Icon::Sliders, sliders, &resp, 18.0, p.on_peer, 20.0);
+                if resp.clicked() {
+                    self.quick_settings = true;
                 }
-            }
-            // Ajustes rápidos: lo que se quiere tocar sin salir de la conexión.
-            let y = r.bottom() - 24.0 - 50.0 - 24.0 - 112.0;
-            ui.painter().text(pos2(x, y + 8.0), Align2::LEFT_CENTER, "Ajustes rápidos", font(15.0, Weight::Semibold), p.on_peer);
-            let mut quick = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, y + 26.0), vec2(w, 86.0))).layout(egui::Layout::top_down(egui::Align::Min)));
-            quick.spacing_mut().item_spacing.y = 8.0;
-            let s = &mut self.store.settings;
-            let before = (s.show_frame, s.theme);
-            ui::switch_row(&mut quick, p, &mut s.show_frame, "Mostrar el marco en la pantalla", false, w);
-            // El marco avisa de que hay alguien dentro: no lo quita un clic del otro PC.
-            if before.0 && !s.show_frame && crate::input_inject::remote_click_recent() {
-                s.show_frame = true;
-            }
-            theme_picker(&mut quick, p, &mut s.theme, "Sistema");
-            let changed = before != (s.show_frame, s.theme);
-            if changed {
-                self.store.save_settings();
+                let resp = ui.interact(small, ui.scope_id().with("encoger"), Sense::click()).on_hover_text("Minimizar");
+                ui::paint_icon_button(ui, p, Icon::Shrink, small, &resp, 18.0, p.on_peer, 20.0);
+                if resp.clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                // Permisos: cada uno es un bloque que se pulsa.
+                let y = r.top() + 76.0;
+                let half = (w - 8.0) / 2.0;
+                let tile = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+                let note = if perms.control { "Puede usarlos" } else { "Solo puede mirar" };
+                ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut perms.control, Icon::Cursor, "Ratón y teclado", note);
+                let note = if perms.clipboard { "Lo comparte" } else { "No lo comparte" };
+                ui::permission_tile(ui, p, tile(x, y + 84.0, half, 100.0), &mut perms.clipboard, Icon::Clipboard, "Portapapeles", note);
+                let note = if perms.audio { "Lo escucha" } else { "No lo escucha" };
+                ui::permission_tile(ui, p, tile(x + half + 8.0, y + 84.0, half, 100.0), &mut perms.audio, Icon::Volume, "Sonido", note);
+                self.admin_tile(ui, p, tile(x, y + 192.0, w, 76.0), perms.control);
             }
             // Cortar.
             let cut = Button::new("Cortar", Variant::Danger).wide(w);
@@ -1893,6 +1932,78 @@ impl DeskApp {
             self.call.set_perms(perms);
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// Lo que se quiere tocar sin salir de la conexión: el marco y el tema.
+    fn quick_settings_view(&mut self, ui: &mut Ui, p: &Palette, area: Rect) {
+        let s = &mut self.store.settings;
+        let before = (s.show_frame, s.theme);
+        let row = Rect::from_min_size(area.min + vec2(0.0, 4.0), vec2(area.width(), 44.0));
+        ui.painter().text(pos2(row.left(), row.top() + 12.0), Align2::LEFT_CENTER, "Marco en la pantalla", font(15.0, Weight::Semibold), p.on_peer);
+        ui.painter().text(pos2(row.left(), row.top() + 33.0), Align2::LEFT_CENTER, "El borde azul mientras hay alguien dentro", font(13.0, Weight::Regular), p.sub);
+        let mut c = ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        ui::switch(&mut c, p, &mut s.show_frame, false, true);
+        // El marco avisa de que hay alguien dentro: no lo quita un clic del otro PC.
+        if before.0 && !s.show_frame && crate::input_inject::remote_click_recent() {
+            s.show_frame = true;
+        }
+        let y = row.bottom() + 28.0;
+        ui.painter().text(pos2(area.left(), y), Align2::LEFT_CENTER, "Tema", font(15.0, Weight::Semibold), p.on_peer);
+        let mut c = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(area.left(), y + 18.0), vec2(area.width(), 42.0))));
+        theme_picker(&mut c, p, &mut s.theme, "Sistema", Some(area.width()));
+        if before != (s.show_frame, s.theme) {
+            self.store.save_settings();
+        }
+    }
+
+    /// Bloque de las ventanas de administrador: solo con control, y solo las permite
+    /// quien está delante.
+    fn admin_tile(&mut self, ui: &mut Ui, p: &Palette, rect: Rect, control: bool) {
+        use crate::admin::AdminState as A;
+        let Some(io) = self.call.io.clone() else { return };
+        let state = io.admin().map(|a| a.state()).filter(|_| control);
+        let active = state == Some(A::Active);
+        let asking = state == Some(A::Asking);
+        let note = match state {
+            Some(A::Asking) => "Acepta el aviso de Windows",
+            Some(A::Active) => "Puede usarlas",
+            Some(A::Refused) => "No se dio el permiso",
+            _ => "No puede usarlas",
+        };
+        let (bg, ink) = ui::tile_colors(p, active);
+        ui.painter().rect_filled(rect, CornerRadius::same(20), bg);
+        let ic = Rect::from_min_size(pos2(rect.left() + 16.0, rect.center().y - 11.0), vec2(22.0, 22.0));
+        if asking {
+            ui::spinner(ui, ic.center(), 18.0, ink);
+        } else {
+            ui::icon(ui.painter(), if active { Icon::ShieldCheck } else { Icon::Shield }, ic, ink);
+        }
+        ui::tile_text(ui, pos2(rect.left() + 48.0, rect.center().y), "Ventanas de administrador", note, 14.0, ink);
+        if !control || asking {
+            return;
+        }
+        // Si el otro PC acaba de hacer clic, el clic podría ser suyo: no cuenta para dar
+        // permisos (para quitarlos, sí).
+        let remote_busy = !active && crate::input_inject::remote_click_recent();
+        let label = if active { "Quitar" } else { "Permitir" };
+        let f = font(13.0, Weight::Semibold);
+        let bw = ui::text_size(ui, label, &f).x + 24.0;
+        let b = Rect::from_min_size(pos2(rect.right() - 12.0 - bw, rect.center().y - 18.0), vec2(bw, 36.0));
+        let resp = ui.interact(b, ui.scope_id().with("administrador"), if remote_busy { Sense::hover() } else { Sense::click() });
+        let (mut fill, mut text) = if active { (p.plug_btn_ink, p.action) } else { (p.action, p.plug_btn_ink) };
+        if remote_busy {
+            (fill, text) = (fill.gamma_multiply(0.45), text.gamma_multiply(0.45));
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        } else if resp.hovered() {
+            fill = fill.lerp_to_gamma(text, 0.1);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ui.painter().rect_filled(b, CornerRadius::same(18), fill);
+        ui::focus_ring(ui, p, &resp, b, 18.0);
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, label, f, text);
+        if resp.clicked() {
+            if active { io.drop_admin() } else { io.request_admin() }
+        }
     }
 
     /// Marco de color alrededor de la pantalla que se ve, con una pestaña arriba. No
@@ -2091,7 +2202,7 @@ impl DeskApp {
                     changed = true;
                 }
             });
-            setting_row(ui, p, panel_w, "Tema", "", |ui| changed |= theme_picker(ui, p, &mut s.theme, "El del sistema"));
+            setting_row(ui, p, panel_w, "Tema", "", |ui| changed |= theme_picker(ui, p, &mut s.theme, if panel_w > 520.0 { "El del sistema" } else { "Sistema" }, None));
             setting_row(ui, p, panel_w, "Mostrar el marco en la pantalla", "El borde de color y el aviso de arriba mientras alguien está en tu PC.", |ui| {
                 changed |= ui::switch(ui, p, &mut s.show_frame, false, true).changed();
             });
@@ -2428,12 +2539,12 @@ fn diagnostics(version: &str) -> String {
     format!("Reflex Desk {version}\n{os}\nServidor: {}\nPantallas: {monitors}\n", crate::config::server_url())
 }
 
-/// Claro, oscuro o el del sistema. Devuelve si ha cambiado.
-fn theme_picker(ui: &mut Ui, p: &Palette, theme: &mut crate::store::Theme, system: &str) -> bool {
+/// Claro, oscuro, grafito o el del sistema. Devuelve si ha cambiado.
+fn theme_picker(ui: &mut Ui, p: &Palette, theme: &mut crate::store::Theme, system: &str, width: Option<f32>) -> bool {
     use crate::store::Theme as T;
-    let all = [T::Light, T::Dark, T::System];
+    let all = [T::Light, T::Dark, T::Graphite, T::System];
     let cur = all.iter().position(|t| t == theme).unwrap_or(0);
-    match ui::segmented(ui, p, cur, &["Claro", "Oscuro", system], 42.0) {
+    match ui::segmented(ui, p, cur, &["Claro", "Oscuro", "Grafito", system], 42.0, width) {
         Some(i) => {
             *theme = all[i];
             true

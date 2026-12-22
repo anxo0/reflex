@@ -127,6 +127,11 @@ impl PressedRegistry {
         (keys, buttons)
     }
 
+    /// Saca solo los botones del ratón pulsados.
+    pub fn take_buttons(&mut self) -> Vec<MouseButton> {
+        self.buttons.drain().collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty() && self.buttons.is_empty()
     }
@@ -145,6 +150,11 @@ pub struct Injector {
     /// Veces seguidas que el puntero no estaba donde se dejó.
     strayed: u32,
     strayed_logged: Option<Instant>,
+    /// Pantalla del último evento y dónde estaba el puntero en ella (de 0 a 1).
+    monitor: Option<Monitor>,
+    last_move: Option<(f32, f32, u32)>,
+    /// Ha cambiado la pantalla y el puntero aún está en la de antes.
+    behind: bool,
 }
 
 impl Default for Injector {
@@ -156,7 +166,7 @@ impl Default for Injector {
 impl Injector {
     /// Empieza con el control permitido.
     pub fn new() -> Self {
-        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), sent: None, strayed: 0, strayed_logged: None }
+        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), sent: None, strayed: 0, strayed_logged: None, monitor: None, last_move: None, behind: false }
     }
 
     /// Permiso de control. Al quitarlo se suelta todo y se ignora lo que llegue.
@@ -178,6 +188,20 @@ impl Injector {
         if !self.enabled {
             return None;
         }
+        if self.monitor.as_ref() != Some(monitor) {
+            // Otra pantalla: lo que se arrastraba se suelta, y un clic sin mover antes el
+            // ratón no puede caer en la de antes (quizá ya no se comparte).
+            self.behind = self.monitor.is_some();
+            self.monitor = Some(monitor.clone());
+            if self.behind {
+                let buttons = self.pressed.take_buttons();
+                send(&buttons.into_iter().map(|b| button_input(b, false)).collect::<Vec<_>>());
+            }
+        }
+        if let (true, InputEvent::Button { down: true, .. } | InputEvent::Wheel { .. }, Some((x, y, seq))) = (self.behind, ev, self.last_move) {
+            self.last_seq = None;
+            self.apply(&InputEvent::Move { x, y, seq }, monitor);
+        }
         match *ev {
             InputEvent::Move { x, y, seq } => {
                 if let Some(last) = self.last_seq {
@@ -186,6 +210,8 @@ impl Injector {
                     }
                 }
                 self.last_seq = Some(seq);
+                self.last_move = Some((x, y, seq));
+                self.behind = false;
                 let (px, py) = norm_to_pixel(x, y, monitor);
                 note_point(px, py);
                 self.check_stray(monitor);
@@ -406,7 +432,7 @@ fn on_protected_panel() -> bool {
         GetWindowRect(hwnd, &mut r);
         // El panel mide 372 puntos de ancho: de ahí sale la escala del monitor.
         let scale = ((r.right - r.left) as f32 / 372.0).max(1.0);
-        let minimize_corner = ((r.right - pt.x) as f32) < 64.0 * scale && ((pt.y - r.top) as f32) < 60.0 * scale;
+        let minimize_corner = ((r.right - pt.x) as f32) < 54.0 * scale && ((pt.y - r.top) as f32) < 60.0 * scale;
         !minimize_corner
     }
 }
