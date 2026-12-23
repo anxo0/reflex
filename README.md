@@ -164,6 +164,7 @@ What it does:
 - **You always know**: while someone is on your PC, a coloured frame around the screen says who. It is not sent in the image, so it does not get in their way. On Ubuntu there is no frame: the desktop itself shows that the screen is being shared.
 - **Direct between the two PCs**: the image, mouse, keyboard and clipboard travel encrypted (WebRTC) from one PC to the other. The server only puts them in touch.
 - **Low delay** (Windows): the graphics card handles the image at up to 60 frames per second (NVIDIA, Intel or AMD; not tested on AMD yet). If it can't, the processor takes over on its own.
+- **Graphics card on Ubuntu** (experimental, off by default): sharing your screen can use the graphics card too, but this has not been tested on a real one yet. Turn it on in Settings, Display. It needs `gstreamer1.0-plugins-bad` and, on Intel or AMD, the video driver: if something is missing, that same page gives you the command to install it. If the card can't do it, the processor does the work.
 - **Games** (Windows): when a game on the other PC captures the mouse, yours adapts by itself. Ctrl+Alt+Z releases it.
 - **Sharp image**: H.264 that adapts to your connection, up to 2K without scaling down.
 - **Several screens**: if the other PC has more than one, choose which one you see from the bar. The person in front decides which ones you can see, and can change it at any time.

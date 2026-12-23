@@ -325,6 +325,11 @@ pub enum Switch {
 /// Cambio pedido y aún no aplicado por el bucle de vídeo.
 pub type SwitchHandle = Arc<std::sync::Mutex<Option<Switch>>>;
 
+/// Si esta imagen se intenta con la tarjeta. `gpu`: lo que dicen los ajustes.
+fn wants_card(gpu: bool, pointer_apart: bool, failures: u32) -> bool {
+    gpu && (pointer_apart || cfg!(target_os = "linux")) && failures < 3
+}
+
 #[allow(clippy::too_many_arguments)]
 fn send_loop(current: &Mutex<Monitor>, gpu: bool, dxgi: bool, pointer_apart: &AtomicBool, stop: &AtomicBool, beat: &Beat, keyframe: &AtomicBool, estimate: &AtomicU64, max_fps: &AtomicU64, switch: &SwitchHandle, out: impl Fn(Vec<u8>, u64), say: impl Fn(&str)) {
     beat.at("abrir la captura");
@@ -379,11 +384,11 @@ fn send_loop(current: &Mutex<Monitor>, gpu: bool, dxgi: bool, pointer_apart: &At
         // La tarjeta no pinta el puntero: solo se usa si el otro PC lo pinta por su cuenta.
         let apart = pointer_apart.load(Ordering::Relaxed);
         // En Linux ya viene dentro, y la captura es la misma para la tarjeta y el procesador.
-        let want_gpu = gpu && (apart || cfg!(target_os = "linux")) && enc.gpu_failures < 3;
-        if cfg!(target_os = "linux") {
-            on_gpu = want_gpu;
-        } else if want_gpu != on_gpu || apart != was_apart {
-            (on_gpu, was_apart) = (want_gpu, apart);
+        let want_gpu = wants_card(gpu, apart, enc.gpu_failures);
+        let other_capture = want_gpu != on_gpu && !cfg!(target_os = "linux");
+        on_gpu = want_gpu;
+        if other_capture || apart != was_apart {
+            was_apart = apart;
             // Con una captura nueva llega la imagen entera aunque nada se mueva.
             let m = cap.monitor().clone();
             beat.at("abrir la captura");
@@ -620,6 +625,15 @@ mod watch_tests {
         }
         // `send_loop` deja la tarjeta a los tres fallos.
         assert!(crate::rtc::has_idr(&enc.cpu(&latency::scene(0), 8_000_000, 30.0, true).unwrap()));
+    }
+
+    #[test]
+    fn apagada_no_se_usa_la_tarjeta() {
+        for (apart, failures) in [(false, 0), (true, 0), (true, 3)] {
+            assert!(!wants_card(false, apart, failures));
+        }
+        assert!(wants_card(true, true, 0) && !wants_card(true, true, 3));
+        assert_eq!(wants_card(true, false, 0), cfg!(target_os = "linux"));
     }
 
     #[test]

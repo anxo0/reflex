@@ -504,6 +504,7 @@ impl DeskApp {
         }
         let was_live = matches!(self.call.state, State::Live { .. });
         self.call.use_gpu = self.store.settings.use_gpu;
+        self.call.send_gpu = self.store.settings.sends_with_card();
         let _ = self.call.poll_session();
         if !was_live {
             if let State::Live { role: Role::Helped, .. } = self.call.state {
@@ -534,11 +535,6 @@ impl DeskApp {
                     self.notice(n, ToastKind::Warn, Icon::TriangleAlert);
                 }
             }
-        }
-        if !self.packages.is_empty() && self.store.settings.use_gpu && !self.store.settings.card_hint_seen && matches!(self.call.state, State::Idle) {
-            self.store.settings.card_hint_seen = true;
-            self.store.save_settings();
-            self.notice(tr("Tu tarjeta gráfica puede bajar el retardo. Míralo en Ajustes, Imagen.", "Your graphics card can reduce the delay. See Settings, Display."), ToastKind::Normal, Icon::Info);
         }
         if let Some((gone, now)) = self.call.io.as_ref().and_then(|io| io.take_lost_screen()) {
             self.notice(tf!("Ya no puedes ver la pantalla {gone}. Ahora estás en la {now}.", "Screen {gone} is no longer shared with you. Switched to screen {now}."), ToastKind::Normal, Icon::EyeOff);
@@ -2922,8 +2918,15 @@ impl DeskApp {
                     changed = true;
                 }
             });
-            if !packages.is_empty() && s.use_gpu {
-                setting_row(ui, p, panel_w, tr("Falta un paso para usarla", "One more step to use it"), tr("Para enviar tu pantalla con menos retardo, copia el comando, pégalo en la Terminal y vuelve a abrir Reflex Desk.", "To share your screen with less delay, copy the command, paste it into Terminal and reopen Reflex Desk."), |ui| {
+            if cfg!(target_os = "linux") {
+                setting_row(ui, p, panel_w, tr("Enviar tu pantalla con la tarjeta gráfica (en pruebas)", "Share your screen using the graphics card (experimental)"), tr("Puede bajar el retardo. Desactívalo si los demás ven mal tu pantalla. Se aplica en la siguiente conexión.", "Can reduce the delay. Turn it off if others see your screen with glitches. Applies from the next connection."), |ui| {
+                    if ui::switch(ui, p, &mut s.linux_card_encode, false, true).changed() {
+                        changed = true;
+                    }
+                });
+            }
+            if !packages.is_empty() && s.linux_card_encode {
+                setting_row(ui, p, panel_w, tr("Falta un paso para usarla", "One more step to use it"), tr("Copia el comando, pégalo en la Terminal y vuelve a abrir Reflex Desk.", "Copy the command, paste it into Terminal and reopen Reflex Desk."), |ui| {
                     if Button::new(tr("Copiar comando", "Copy command"), Variant::Quiet).show(ui, p).clicked() {
                         ui.ctx().copy_text(format!("sudo apt install {}", packages.join(" ")));
                         command_copied = true;

@@ -114,8 +114,8 @@ pub struct Settings {
     pub save_screens: bool,
     /// Marco de color alrededor de la pantalla mientras alguien está en este PC.
     pub show_frame: bool,
-    /// Ya se ha avisado de que faltan paquetes para usar la tarjeta gráfica (solo Linux).
-    pub card_hint_seen: bool,
+    /// En pruebas, solo en Linux: codificar lo que se envía con la tarjeta gráfica.
+    pub linux_card_encode: bool,
 }
 
 impl Default for Settings {
@@ -130,12 +130,17 @@ impl Default for Settings {
             autostart: false,
             save_screens: true,
             show_frame: true,
-            card_hint_seen: false,
+            linux_card_encode: false,
         }
     }
 }
 
 impl Settings {
+    /// Si al enseñar esta pantalla se puede codificar con la tarjeta gráfica.
+    pub fn sends_with_card(&self) -> bool {
+        if cfg!(target_os = "linux") { self.linux_card_encode } else { self.use_gpu }
+    }
+
     /// El nombre que se manda a los demás.
     pub fn display_name(&self) -> String {
         let n = self.pc_name.trim();
@@ -356,6 +361,19 @@ mod tests {
         assert!(!s.autostart);
         assert!(s.use_gpu);
         assert_eq!(s.accept, AcceptMode::AskAlways);
+    }
+
+    #[test]
+    fn los_ajustes_de_la_0_6_0_no_encienden_lo_que_esta_en_pruebas() {
+        let saved = r#"{"pc_name":"Salón","accept":"never","quality":"auto","use_gpu":true,"clipboard_default":false,"theme":"graphite","autostart":false,"save_screens":true,"show_frame":true}"#;
+        let s: Settings = serde_json::from_str(saved).unwrap();
+        assert_eq!((s.pc_name.as_str(), s.accept, s.theme, s.clipboard_default), ("Salón", AcceptMode::Never, Theme::Graphite, false));
+        assert!(!s.linux_card_encode && !Settings::default().linux_card_encode);
+        // En Windows se sigue mandando con la tarjeta; en Linux, solo si se enciende.
+        assert_eq!(s.sends_with_card(), !cfg!(target_os = "linux"));
+        let on = Settings { linux_card_encode: true, ..s };
+        assert!(on.sends_with_card());
+        assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&on).unwrap()).unwrap(), on);
     }
 
     #[test]
