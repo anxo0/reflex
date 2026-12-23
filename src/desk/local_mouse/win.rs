@@ -2,6 +2,7 @@
 //! sobre ventanas de administrador: con esos permisos dados, la copia elevada pone el suyo
 //! y lo cuenta (ver `admin.rs`).
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetCursorPos, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, LLMHF_INJECTED, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_MOUSEMOVE, WM_QUIT,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL, WM_APP, WM_MOUSEMOVE, WM_QUIT,
 };
 
 /// Un temblor (una mesa que vibra, un sensor sucio) no es mover el ratón: tiene que
@@ -72,6 +73,7 @@ impl MouseWatch {
             if slot.is_some() {
                 return Err(anyhow!("ya se está vigilando el ratón"));
             }
+            HIDE_OURS.store(false, Ordering::Relaxed);
             *slot = Some(Hooked { activity, travel: Travel::default(), injected_too });
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -111,14 +113,74 @@ fn watch_thread(ready: std::sync::mpsc::Sender<Result<u32>>) {
         }
         let _ = ready.send(Ok(GetCurrentThreadId()));
         // Las llamadas al gancho se atienden dentro de `GetMessageW`.
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+        let (mut hook, mut placed) = (hook, None::<Instant>);
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            // Windows llama primero al último gancho puesto: ponerlo otra vez lo deja delante.
+            if msg.message == TO_FRONT && placed.is_none_or(|t| t.elapsed() > FRONT_EVERY) {
+                placed = Some(Instant::now());
+                let new = SetWindowsHookExW(WH_MOUSE_LL, Some(hook_proc), GetModuleHandleW(std::ptr::null()), 0);
+                if !new.is_null() {
+                    UnhookWindowsHookEx(hook);
+                    hook = new;
+                }
+            }
+        }
         UnhookWindowsHookEx(hook);
     }
+}
+
+/// Último movimiento que no es nuestro: dónde, si lo inyectó un programa y cuándo.
+static OTHER: Mutex<Option<((i32, i32), bool, Instant)>> = Mutex::new(None);
+
+/// Para el registro: quién se está llevando el puntero.
+pub fn who_moves() -> String {
+    match *OTHER.lock().unwrap() {
+        Some(((x, y), injected, t)) if t.elapsed() < Duration::from_secs(2) => format!("lo mueve {} a {x},{y}", if injected { "otro programa" } else { "un ratón o parecido de ese PC" }),
+        _ => "nadie más manda movimientos: lo recoloca Windows o un programa".into(),
+    }
+}
+
+/// Pide al hilo del gancho que se ponga delante de los de otros programas.
+const TO_FRONT: u32 = WM_APP;
+const FRONT_EVERY: Duration = Duration::from_secs(2);
+
+/// Otro programa mueve el puntero mientras lo usa el otro PC. Desde entonces no se le enseña
+/// lo nuestro: pararlo no basta, porque a un juego que lee el ratón directamente le llega
+/// igual. Si reacciona a cada movimiento, así deja de hacerlo.
+static HIDE_OURS: AtomicBool = AtomicBool::new(false);
+
+/// Movimientos de otros programas que no se han dejado pasar.
+static BLOCKED: AtomicU32 = AtomicU32::new(0);
+
+/// Lo que inyecta otro programa mientras el otro PC mueve el ratón: se lo llevaría a otro
+/// sitio con cada movimiento (visto: siempre junto a la esquina de la pantalla). Lo de un
+/// ratón de verdad pasa siempre.
+fn unwanted(flags: u32, extra: usize, remote_moving: bool) -> bool {
+    remote_moving && flags & LLMHF_INJECTED != 0 && extra != crate::input_inject::EXTRA_INFO
+}
+
+/// Para el registro, si se ha parado algo desde la última vez. Con los dos sitios se puede
+/// ver si el otro programa repite los nuestros mal calculados.
+pub fn blocked_note() -> Option<String> {
+    let n = BLOCKED.swap(0, Ordering::Relaxed);
+    (n > 0).then(|| format!("Ratón: parados {n} movimientos de otro programa; el último nuestro iba a {:?}; {}", crate::input_inject::last_point(), who_moves()))
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let m = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+        if wparam as u32 == WM_MOUSEMOVE && m.dwExtraInfo != crate::input_inject::EXTRA_INFO {
+            *OTHER.lock().unwrap() = Some(((m.pt.x, m.pt.y), m.flags & LLMHF_INJECTED != 0, Instant::now()));
+            if unwanted(m.flags, m.dwExtraInfo, crate::input_inject::remote_moved_recently()) {
+                BLOCKED.fetch_add(1, Ordering::Relaxed);
+                HIDE_OURS.store(true, Ordering::Relaxed);
+                unsafe { PostThreadMessageW(GetCurrentThreadId(), TO_FRONT, 0, 0) };
+                return 1;
+            }
+        }
+        if wparam as u32 == WM_MOUSEMOVE && m.dwExtraInfo == crate::input_inject::EXTRA_INFO && HIDE_OURS.load(Ordering::Relaxed) {
+            return 0; // pasa, pero sin avisar a los demás ganchos
+        }
         if let Some(h) = HOOK.lock().ok().as_mut().and_then(|g| g.as_mut()) {
             // Ni lo que inyectamos nosotros ni lo que mueven otros programas (un juego que
             // recoloca el puntero) es la persona.
@@ -156,6 +218,14 @@ mod tests {
         assert!((0..10).all(|i| !tr.push(1, 0, t + Duration::from_secs(i))));
         let mut tr = Travel::default();
         assert_eq!([tr.push(0, 1, t), tr.push(0, 1, t), tr.push(0, 1, t)], [false, false, true]);
+    }
+
+    #[test]
+    fn solo_se_para_lo_de_otros_programas() {
+        assert!(unwanted(LLMHF_INJECTED, 0, true));
+        assert!(!unwanted(LLMHF_INJECTED, 0, false), "el otro PC no lo está usando");
+        assert!(!unwanted(LLMHF_INJECTED, crate::input_inject::EXTRA_INFO, true), "es nuestro");
+        assert!(!unwanted(0, 0, true), "es la persona");
     }
 
     /// Mueve el puntero de verdad unos píxeles y lo devuelve: solo a mano.

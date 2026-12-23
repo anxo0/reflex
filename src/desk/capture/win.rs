@@ -5,7 +5,8 @@
 //! - GDI (`BitBlt`) de respaldo: si DXGI no arranca o falla varias veces seguidas.
 //!
 //! La imagen sale en BGRA en memoria, con el puntero dibujado encima, para el
-//! codificador. Ancho y alto siempre pares (H.264 4:2:0 lo exige).
+//! codificador por procesador; o como textura, sin salir de la tarjeta y sin puntero
+//! (que va aparte, ver `cursor.rs`), para el de la tarjeta gráfica. Ancho y alto siempre pares (H.264 4:2:0 lo exige).
 
 use std::time::{Duration, Instant};
 
@@ -13,8 +14,8 @@ use anyhow::{Context as _, Result, anyhow};
 use windows::Win32::Foundation::{HMODULE, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1,
@@ -27,7 +28,21 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo, GetIconInfo, HCURSOR, ICONINFO};
 use windows::core::{BOOL, Interface as _};
 
-use super::{Frame, Monitor};
+use super::{Frame, Monitor, Shot};
+
+/// Imagen que sigue en la tarjeta gráfica (BGRA, sin puntero).
+#[derive(Clone)]
+pub struct GpuFrame {
+    pub device: ID3D11Device,
+    pub texture: ID3D11Texture2D,
+    pub width: usize,
+    pub height: usize,
+}
+
+enum Grab {
+    Mem(Frame),
+    Gpu(GpuFrame),
+}
 
 /// Las pantallas del escritorio, primero la principal. Se le preguntan a Windows y no a
 /// las tarjetas gráficas (DXGI), que no siempre dicen todas: las que DXGI no conozca se
@@ -104,8 +119,10 @@ pub struct Capturer {
     /// próxima vez. Mientras está el aviso de administrador, DXGI no funciona.
     retry: Option<(Instant, Duration)>,
     gdi_logged: Option<Instant>,
-    last: Option<Frame>,
+    last: Option<Grab>,
     last_sent: Instant,
+    /// Repeticiones seguidas de la última imagen.
+    repeats: u32,
     cursor: CursorCache,
 }
 
@@ -128,7 +145,7 @@ impl Capturer {
             Backend::Gdi
         };
         let retry = (prefer_dxgi && matches!(backend, Backend::Gdi)).then(|| (Instant::now() + RETRY_DXGI, RETRY_DXGI));
-        Self { monitor, backend, dxgi_failures: Vec::new(), retry, gdi_logged: None, last: None, last_sent: Instant::now(), cursor: CursorCache::default() }
+        Self { monitor, backend, dxgi_failures: Vec::new(), retry, gdi_logged: None, last: None, last_sent: Instant::now(), repeats: 0, cursor: CursorCache::default() }
     }
 
     pub fn monitor(&self) -> &Monitor {
@@ -144,7 +161,22 @@ impl Capturer {
 
     /// Espera hasta `timeout` a una imagen nueva. `None` si no cambió nada; aun así,
     /// una vez por segundo repite la última, para que el otro lado sepa que seguimos.
+    #[cfg(test)]
     pub fn next(&mut self, timeout: Duration) -> Option<&Frame> {
+        match self.shot(timeout, false, true)? {
+            Shot::Mem(f) => Some(f),
+            Shot::Gpu(_) => None,
+        }
+    }
+
+    /// La siguiente imagen sale ya, aunque nada haya cambiado.
+    pub fn hurry(&mut self) {
+        self.last_sent = self.last_sent.checked_sub(Duration::from_secs(2)).unwrap_or(self.last_sent);
+    }
+
+    /// Igual que `next`. Con `gpu`, la imagen se queda en la tarjeta si se puede.
+    /// `pointer`: pintar el puntero encima (en la tarjeta no se pinta nunca).
+    pub fn shot(&mut self, timeout: Duration, gpu: bool, pointer: bool) -> Option<Shot<'_>> {
         if let (Backend::Gdi, Some((at, wait))) = (&self.backend, self.retry) {
             if Instant::now() >= at {
                 // Cada vez más espaciado, por si en este PC no funciona nunca.
@@ -158,7 +190,7 @@ impl Capturer {
             }
         }
         let fresh = match &mut self.backend {
-            Backend::Dxgi(d) => match d.capture(timeout) {
+            Backend::Dxgi(d) => match d.capture(timeout, gpu) {
                 Ok(f) => f,
                 Err(e) => {
                     let now = Instant::now();
@@ -171,9 +203,14 @@ impl Capturer {
                         self.backend = Backend::Gdi;
                         let wait = self.retry.map_or(RETRY_DXGI, |(_, w)| w);
                         self.retry = Some((now + wait, wait));
-                    } else if let Ok(d2) = Dxgi::new(&self.monitor) {
+                    } else {
                         // Pérdida de acceso (UAC, cambio de resolución, bloqueo): se recrea.
-                        self.backend = Backend::Dxgi(Box::new(d2));
+                        // Antes se suelta la anterior: Windows solo deja una por pantalla.
+                        self.backend = Backend::Gdi;
+                        match Dxgi::new(&self.monitor) {
+                            Ok(d2) => self.backend = Backend::Dxgi(Box::new(d2)),
+                            Err(_) => self.retry = Some((now + Duration::from_millis(500), RETRY_DXGI)),
+                        }
                     }
                     None
                 }
@@ -181,7 +218,7 @@ impl Capturer {
             Backend::Gdi => {
                 std::thread::sleep(timeout.min(Duration::from_millis(33)));
                 match gdi_capture(&self.monitor) {
-                    Ok(f) => Some(f),
+                    Ok(f) => Some(Grab::Mem(f)),
                     Err(e) => {
                         if self.gdi_logged.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
                             self.gdi_logged = Some(Instant::now());
@@ -194,17 +231,22 @@ impl Capturer {
         };
         match fresh {
             Some(mut f) => {
-                self.cursor.draw(&mut f, &self.monitor);
+                if let (Grab::Mem(f), true) = (&mut f, pointer) {
+                    self.cursor.draw(f, &self.monitor);
+                }
                 self.last = Some(f);
-                self.last_sent = Instant::now();
-                self.last.as_ref()
+                self.repeats = 0;
             }
-            None if self.last.is_some() && self.last_sent.elapsed() > Duration::from_secs(1) => {
-                self.last_sent = Instant::now();
-                self.last.as_ref()
-            }
-            None => None,
+            // En la tarjeta repetir no cuesta nada: las primeras van seguidas, para que lo
+            // que se quedó borroso al moverse coja nitidez enseguida.
+            None if self.last_sent.elapsed() > Duration::from_millis(if self.repeats < 5 && matches!(self.last, Some(Grab::Gpu(_))) { 60 } else { 1000 }) => self.repeats += 1,
+            None => return None,
         }
+        self.last_sent = Instant::now();
+        self.last.as_ref().map(|g| match g {
+            Grab::Mem(f) => Shot::Mem(f),
+            Grab::Gpu(f) => Shot::Gpu(f),
+        })
     }
 }
 
@@ -215,6 +257,8 @@ struct Dxgi {
     context: ID3D11DeviceContext,
     dup: IDXGIOutputDuplication,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// Copia de la última imagen, para el codificador de la tarjeta.
+    kept: Option<GpuFrame>,
 }
 
 impl Dxgi {
@@ -234,14 +278,14 @@ impl Dxgi {
                     let (device, context) = device_for(&adapter)?;
                     let output1: IDXGIOutput1 = output.cast()?;
                     let dup = output1.DuplicateOutput(&device).context("DuplicateOutput")?;
-                    return Ok(Self { device, context, dup, staging: None });
+                    return Ok(Self { device, context, dup, staging: None, kept: None });
                 }
             }
             Err(anyhow!("no se encuentra el monitor {}", monitor.name))
         }
     }
 
-    fn capture(&mut self, timeout: Duration) -> Result<Option<Frame>> {
+    fn capture(&mut self, timeout: Duration, gpu: bool) -> Result<Option<Grab>> {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
@@ -256,10 +300,30 @@ impl Dxgi {
                 Ok(None)
             } else {
                 let resource = resource.ok_or_else(|| anyhow!("fotograma sin textura"))?;
-                self.copy(&resource.cast()?).map(Some)
+                resource.cast().map_err(anyhow::Error::from).and_then(|t| if gpu { self.keep(&t).map(Grab::Gpu) } else { self.copy(&t).map(Grab::Mem) }).map(Some)
             };
             let _ = self.dup.ReleaseFrame();
             result
+        }
+    }
+
+    /// Copia dentro de la tarjeta: la original hay que devolverla enseguida.
+    unsafe fn keep(&mut self, tex: &ID3D11Texture2D) -> Result<GpuFrame> {
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut desc);
+            let (width, height) = (desc.Width as usize, desc.Height as usize);
+            if !self.kept.as_ref().is_some_and(|k| (k.width, k.height) == (width, height)) {
+                desc.Usage = D3D11_USAGE_DEFAULT;
+                desc.BindFlags = (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32;
+                (desc.CPUAccessFlags, desc.MiscFlags, desc.MipLevels, desc.ArraySize) = (0, 0, 1, 1);
+                let mut t = None;
+                self.device.CreateTexture2D(&desc, None, Some(&mut t))?;
+                self.kept = Some(GpuFrame { device: self.device.clone(), texture: t.ok_or_else(|| anyhow!("sin textura"))?, width, height });
+            }
+            let k = self.kept.as_ref().unwrap();
+            self.context.CopyResource(&k.texture, tex);
+            Ok(k.clone())
         }
     }
 
@@ -297,23 +361,14 @@ impl Dxgi {
 }
 
 unsafe fn device_for(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
-    unsafe {
-        let mut device = None;
-        let mut context = None;
-        D3D11CreateDevice(
-            adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            None,
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
-        .context("D3D11CreateDevice")?;
+    let open = |flags| unsafe {
+        let (mut device, mut context) = (None, None);
+        D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))
+            .context("D3D11CreateDevice")?;
         Ok((device.ok_or_else(|| anyhow!("sin dispositivo"))?, context.ok_or_else(|| anyhow!("sin contexto"))?))
-    }
+    };
+    // Con vídeo, para codificar en la tarjeta; si no lo tiene, solo para capturar.
+    open(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT).or_else(|_: anyhow::Error| open(D3D11_CREATE_DEVICE_BGRA_SUPPORT))
 }
 
 // --- GDI ------------------------------------------------------------------------
@@ -366,13 +421,13 @@ struct CursorCache {
     shape: Option<CursorShape>,
 }
 
-struct CursorShape {
-    hotspot: (i32, i32),
-    width: usize,
-    height: usize,
+pub struct CursorShape {
+    pub hotspot: (i32, i32),
+    pub width: usize,
+    pub height: usize,
     /// BGRA con transparencia; si `xor`, los píxeles con alfa 0 y color invierten el fondo.
-    bgra: Vec<u8>,
-    xor: Vec<bool>,
+    pub bgra: Vec<u8>,
+    pub xor: Vec<bool>,
 }
 
 impl CursorCache {
@@ -417,7 +472,7 @@ impl CursorCache {
     }
 }
 
-unsafe fn cursor_shape(cursor: HCURSOR) -> Result<CursorShape> {
+pub unsafe fn cursor_shape(cursor: HCURSOR) -> Result<CursorShape> {
     unsafe {
         let mut ii = ICONINFO::default();
         GetIconInfo(cursor.into(), &mut ii)?;

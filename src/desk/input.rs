@@ -56,6 +56,10 @@ pub enum InputEvent {
         #[serde(rename = "n")]
         seq: u32,
     },
+    /// Lo que se mueve el puntero, en pasos del ratón. No viaja tal cual entre los dos PC:
+    /// sale de los totales de `game_mouse`.
+    #[serde(rename = "mby")]
+    MoveBy { dx: i32, dy: i32 },
     /// Botón pulsado (`down = true`) o soltado.
     #[serde(rename = "btn")]
     Button {

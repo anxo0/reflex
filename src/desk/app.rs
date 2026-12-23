@@ -97,6 +97,10 @@ pub struct DeskApp {
     /// Cuándo se abrió la app (para fingir una descarga en depuración).
     started: Instant,
     remote_tex: Option<(egui::TextureHandle, u64)>,
+    /// Memoria de la última imagen subida, para reutilizarla en la siguiente.
+    remote_img: Arc<egui::ColorImage>,
+    /// Puntero del otro PC, por el número de su forma.
+    pointer_tex: Option<(u32, egui::TextureHandle)>,
     presence_at: Option<Instant>,
     remote_input: RemoteInput,
     /// Mientras alguien está en este PC, la ventana es el panel flotante.
@@ -152,13 +156,36 @@ enum CallKind {
 struct RemoteInput {
     keyboard: Option<crate::input_capture::KeyboardCapture>,
     pointer: crate::input_capture::PointerTranslator,
+    game: crate::game_mouse::Grab,
+    /// Los movimientos, sin esperar al fotograma.
+    #[cfg(windows)]
+    mouse: Option<crate::input_capture::MouseCapture>,
+    /// No se pudo poner: no se intenta en cada fotograma.
+    #[cfg(windows)]
+    mouse_failed: bool,
 }
 
 impl RemoteInput {
+    /// Hay algún gancho puesto.
+    fn running(&self) -> bool {
+        #[cfg(windows)]
+        if self.mouse.is_some() {
+            return true;
+        }
+        self.keyboard.is_some()
+    }
+
     /// Suelta todo lo pulsado y deja de capturar.
     fn stop(&mut self, send: Option<&dyn Fn(crate::input::InputEvent)>) {
+        self.game.stop();
         if let Some(k) = &self.keyboard {
             k.set_active(false);
+        }
+        // Antes de soltar los botones: después ya no puede salir ningún movimiento.
+        #[cfg(windows)]
+        {
+            self.mouse = None;
+            self.mouse_failed = false;
         }
         let held = self.pointer.release();
         if let Some(send) = send {
@@ -180,7 +207,11 @@ impl DeskApp {
         let ctx = cc.egui_ctx.clone();
         let signal = SignalClient::start(identity.clone(), move || ctx.request_repaint());
         let ctx = cc.egui_ctx.clone();
-        let call = Call::new(Arc::new(move || ctx.request_repaint()));
+        let mut call = Call::new(Arc::new(move || ctx.request_repaint()));
+        // `request_repaint` pinta dos veces, y la segunda hacía esperar a la imagen
+        // siguiente. Con un plazo que no sea cero, egui pinta una sola vez y ya mismo.
+        let ctx = cc.egui_ctx.clone();
+        call.wake_picture = Arc::new(move || ctx.request_repaint_after(Duration::from_nanos(1)));
         let store = Store::load();
         let perms = Permissions { control: true, clipboard: store.settings.clipboard_default, audio: true };
         // Solo en depuración: `REFLEX_DESK_VISTA=ajustes` abre en Ajustes.
@@ -223,6 +254,8 @@ impl DeskApp {
             updater: crate::update::Updater::start(cc.egui_ctx.clone()),
             started: Instant::now(),
             remote_tex: None,
+            remote_img: Arc::default(),
+            pointer_tex: None,
             presence_at: None,
             remote_input: RemoteInput::default(),
             panel: None,
@@ -324,6 +357,10 @@ impl eframe::App for DeskApp {
             self.numbers.keys().for_each(|n| crate::overlay::hide_overlay(&number_title(*n)));
         }
         self.pump(ctx);
+        // Con la ventana minimizada, `ui` no se entera de que la sesión acabó.
+        if !matches!(self.call.state, State::Live { role: Role::Helper, .. }) {
+            self.remote_input.stop(None);
+        }
         // También sin pintar (minimizada o tapada): si no, quedaría apuntado lo último que
         // se vio. El puntero solo cuenta si la ventana se ha pintado hace poco.
         let focus = ctx.input(|i| i.viewport().focused.unwrap_or(false));
@@ -360,6 +397,7 @@ impl eframe::App for DeskApp {
             self.session_view(ui, &p, &mut acts);
         } else {
             self.remote_tex = None;
+            self.remote_img = Arc::default();
             self.shot_at = None;
             self.remote_input.stop(None);
             if self.fullscreen {
@@ -462,6 +500,7 @@ impl DeskApp {
             crate::platform::clear_call_notice();
         }
         let was_live = matches!(self.call.state, State::Live { .. });
+        self.call.use_gpu = self.store.settings.use_gpu;
         let _ = self.call.poll_session();
         if !was_live {
             if let State::Live { role: Role::Helped, .. } = self.call.state {
@@ -707,6 +746,16 @@ fn status(ui: &mut Ui, ic: Option<Icon>, s: &str, color: Color32) {
         }
         ui.label(ui::job(&[Run(s, font(14.0, Weight::Medium), color)], f32::INFINITY));
     });
+}
+
+/// La imagen del otro PC, lista para egui. Si egui ya ha soltado la anterior y mide lo
+/// mismo, se escribe encima: reservar varios megas en cada una costaba más que copiarla.
+fn picture_for_egui(last: &mut Arc<egui::ColorImage>, size: [usize; 2], rgba: &[u8]) -> Arc<egui::ColorImage> {
+    match Arc::get_mut(last).filter(|i| i.size == size) {
+        Some(img) => img.as_raw_mut().copy_from_slice(rgba),
+        None => *last = Arc::new(egui::ColorImage::from_rgba_premultiplied(size, rgba)),
+    }
+    last.clone()
 }
 
 /// Imagen recortada para llenar `rect` sin deformarse (como `object-fit: cover`).
@@ -1567,7 +1616,7 @@ impl DeskApp {
             }
             if let Some(f) = &shown.frame {
                 if self.remote_tex.as_ref().map(|(_, s)| *s) != Some(shown.seq) {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([f.width, f.height], &f.pixels);
+                    let img = picture_for_egui(&mut self.remote_img, [f.width, f.height], &f.pixels);
                     match &mut self.remote_tex {
                         Some((tex, seq)) => {
                             tex.set(img, egui::TextureOptions::LINEAR);
@@ -1665,6 +1714,7 @@ impl DeskApp {
 
         let mut image_rect = None;
         let mut over_bar = false;
+        let mut bar_rect = None;
         egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(if full { Color32::BLACK } else { p.well })).show(ui, |ui| {
             let area = ui.max_rect();
             match &self.remote_tex {
@@ -1756,6 +1806,7 @@ impl DeskApp {
                         cut = true;
                     }
                     // Los clics en la barra son para la barra, no para el otro PC.
+                    bar_rect = Some(r.expand(8.0));
                     if ui.input(|i| i.pointer.hover_pos()).is_some_and(|h| r.expand(8.0).contains(h)) {
                         over_bar = true;
                     }
@@ -1763,12 +1814,22 @@ impl DeskApp {
                 }
             }
         });
-        drive_remote_input(&mut self.remote_input, &self.call, &ctx, image_rect, over_bar, ctrl_alt_del);
+        drive_remote_input(&mut self.remote_input, &self.call, &ctx, image_rect, bar_rect, over_bar, ctrl_alt_del);
         // La persona del otro PC está usando su ratón: el nuestro no hace nada hasta que
         // lo deje quieto (ver `local_mouse`).
         let busy = control && self.call.io.as_ref().is_some_and(|io| io.mouse_busy());
         if busy && !over_bar && ctx.input(|i| i.pointer.hover_pos()).zip(image_rect).is_some_and(|(h, r)| r.contains(h)) {
             ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+        }
+        if let (Some(io), Some(r)) = (&self.call.io, image_rect) {
+            let over = control && !busy && !over_bar;
+            // La imagen puede llegar reducida; el puntero viene en píxeles de aquella pantalla.
+            let wide = io.screens().and_then(|s| s.list.get(s.current).map(|m| m.width as f32)).filter(|w| *w > 0.0);
+            let scale = wide.or(self.remote_tex.as_ref().map(|(t, _)| t.size_vec2().x)).map_or(1.0, |w| r.width() / w);
+            draw_remote_pointer(&ctx, &mut self.pointer_tex, &io.remote_pointer.lock().unwrap(), r, scale, over);
+        }
+        if let Some(r) = image_rect {
+            self.remote_input.game.cursor(&ctx, r);
         }
         if toggle_sound {
             if let Some(io) = &self.call.io {
@@ -1807,15 +1868,68 @@ impl DeskApp {
     }
 }
 
+/// El puntero del otro PC, que no va en la imagen (ver `cursor.rs`). Si lo llevamos
+/// nosotros (`mine`), el nuestro toma su forma y va sin retardo. Si lo mueve la persona de
+/// allí, o solo miramos, se pinta donde está.
+fn draw_remote_pointer(ctx: &egui::Context, cache: &mut Option<(u32, egui::TextureHandle)>, remote: &crate::cursor::Remote, image: Rect, scale: f32, mine: bool) {
+    let Some(shape) = &remote.shape else { return };
+    let hover = ctx.input(|i| i.pointer.hover_pos()).filter(|h| mine && image.contains(*h));
+    let paint = |cache: &mut Option<(u32, egui::TextureHandle)>, at: egui::Pos2| {
+        let Some(pic) = remote.pictures.get(&shape.id) else { return false };
+        if cache.as_ref().map(|(id, _)| *id) != Some(shape.id) {
+            let img = egui::ColorImage::from_rgba_unmultiplied(pic.size, &pic.rgba);
+            *cache = Some((shape.id, ctx.load_texture("puntero", img, egui::TextureOptions::LINEAR)));
+        }
+        let Some((_, tex)) = cache else { return false };
+        let r = Rect::from_min_size(at - vec2(shape.hot.0 as f32, shape.hot.1 as f32) * scale, tex.size_vec2() * scale);
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("puntero-remoto"));
+        ctx.layer_painter(layer).with_clip_rect(image).image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        true
+    };
+    if let Some(at) = hover {
+        use egui::CursorIcon as C;
+        let icon = match shape.std.as_str() {
+            _ if shape.hidden => Some(C::None),
+            "arrow" => Some(C::Default),
+            "text" => Some(C::Text),
+            "hand" => Some(C::PointingHand),
+            "wait" => Some(C::Wait),
+            "progress" => Some(C::Progress),
+            "cross" => Some(C::Crosshair),
+            "ew" => Some(C::ResizeHorizontal),
+            "ns" => Some(C::ResizeVertical),
+            "nwse" => Some(C::ResizeNwSe),
+            "nesw" => Some(C::ResizeNeSw),
+            "move" => Some(C::AllScroll),
+            "no" => Some(C::NotAllowed),
+            "help" => Some(C::Help),
+            _ => None,
+        };
+        match icon {
+            Some(i) => ctx.set_cursor_icon(i),
+            None if paint(cache, at) => ctx.set_cursor_icon(C::None),
+            None => {}
+        }
+    }
+    if let Some(p) = remote.place.filter(|p| !shape.hidden && (p.own || hover.is_none())) {
+        if (0.0..=1.0).contains(&p.cx) && (0.0..=1.0).contains(&p.cy) {
+            paint(cache, image.min + vec2(p.cx * image.width(), p.cy * image.height()));
+        }
+    }
+}
+
 /// Manda ratón y teclado al otro PC si nos deja controlarlo. El teclado va al otro PC
 /// siempre que la ventana de la sesión esté delante (como en AnyDesk), esté donde esté
-/// el ratón. El ratón solo cuenta sobre la imagen y fuera de la barra.
-fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context, image: Option<Rect>, over_bar: bool, ctrl_alt_del: bool) {
+/// el ratón. El ratón solo cuenta sobre la imagen y fuera de la barra (`bar`, si se ve). En
+/// Windows los movimientos salen de `MouseCapture` y de aquí solo los botones y la rueda.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context, image: Option<Rect>, bar: Option<Rect>, over_bar: bool, ctrl_alt_del: bool) {
     let Some(sink) = call.input_sink() else { return };
     let send = move |ev: crate::input::InputEvent| sink(ev.channel(), ev.encode());
     let control = call.io.as_ref().and_then(|io| io.remote_perms()).is_some_and(|p| p.control);
     let Some(image) = image.filter(|_| control) else {
-        if input.keyboard.is_some() {
+        input.game.stop();
+        if input.running() {
             input.stop(Some(&send));
         }
         return;
@@ -1830,16 +1944,41 @@ fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context,
     if let Some(k) = &input.keyboard {
         k.set_active(focused);
     }
-    if !over_bar {
-        let events = ctx.input(|i| input.pointer.translate_events(&i.events, i.pointer.hover_pos(), image));
-        for ev in events {
-            send(ev);
+    // Con un juego que atrapa el ratón, las posiciones pasan por `filter`, que no las manda.
+    let in_game = input.game.begin(call.io.as_deref(), &send);
+    #[cfg(windows)]
+    let ui_moves = {
+        if input.mouse.is_none() && !input.mouse_failed {
+            match crate::input_capture::MouseCapture::start(input.pointer.moves(), send.clone()) {
+                Ok(m) => input.mouse = Some(m),
+                Err(e) => {
+                    input.mouse_failed = true;
+                    crate::logs::log(format!("Ratón: los movimientos salen de la interfaz ({e:#})"));
+                }
+            }
         }
+        let area = (focused && !over_bar && !in_game).then(|| crate::input_capture::Area::new(image, bar, ctx.pixels_per_point()));
+        let moved = ctx.input(|i| crate::input_capture::moved(&i.events));
+        !input.mouse.as_mut().is_some_and(|m| m.begin(area, moved)) && focused || in_game
+    };
+    #[cfg(not(windows))]
+    let ui_moves = true;
+    if !over_bar {
+        ctx.input(|i| input.pointer.send_events(&i.events, i.pointer.hover_pos(), image, ui_moves, |ev| {
+            if let Some(ev) = input.game.filter(ev) {
+                send(ev);
+            }
+        }));
     }
     if !focused || over_bar {
         for ev in input.pointer.release() {
             send(ev);
         }
+    }
+    input.game.update(ctx, call.io.as_deref(), image, focused && !over_bar, call.input_sink());
+    #[cfg(windows)]
+    if let Some(m) = &mut input.mouse {
+        m.end(ctx.input(|i| crate::input_capture::button_events(&i.events)), input.pointer.dragging());
     }
     if ctrl_alt_del {
         send(crate::input::InputEvent::CtrlAltDel);
@@ -3139,5 +3278,94 @@ mod share_tests {
         assert_eq!(share_text(&[1, 3], 3), "Puede ver las pantallas 1 y 3");
         assert_eq!(share_text(&[2], 6), "Solo puede ver la pantalla 2");
         assert_eq!(share_text(&[1, 2, 5], 5), "Puede ver 3 de tus 5 pantallas");
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    /// Un ciclo de egui sin ventana: devuelve cuántos repintados seguidos ha pedido.
+    fn passes(ask: impl Fn(&egui::Context)) -> usize {
+        let ctx = egui::Context::default();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = asked.clone();
+        for _ in 0..5 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        }
+        ctx.set_request_repaint_callback(move |i| {
+            assert!(i.delay < Duration::from_millis(1));
+            a.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        });
+        ask(&ctx);
+        let mut done = 0;
+        while asked.swap(0, std::sync::atomic::Ordering::Relaxed) > 0 {
+            ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+            done += 1;
+        }
+        done
+    }
+
+    /// De esto depende `wake_picture`: si egui lo cambia, aquí se ve.
+    #[test]
+    fn a_new_picture_paints_once() {
+        assert_eq!(passes(|c| c.request_repaint()), 2);
+        assert_eq!(passes(|c| c.request_repaint_after(Duration::from_nanos(1))), 1);
+    }
+
+    #[test]
+    fn picture_memory_is_reused_only_when_free() {
+        let mut last = Arc::default();
+        let first = picture_for_egui(&mut last, [2, 1], &[1, 2, 3, 255, 4, 5, 6, 255]);
+        // Mientras egui la tenga no se toca.
+        let second = picture_for_egui(&mut last, [2, 1], &[9; 8]);
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert_eq!(first.as_raw(), &[1, 2, 3, 255, 4, 5, 6, 255]);
+        let at = Arc::as_ptr(&second);
+        drop(second);
+        let third = picture_for_egui(&mut last, [2, 1], &[7; 8]);
+        assert_eq!((Arc::as_ptr(&third), third.as_raw()), (at, &[7u8; 8][..]));
+        drop(third);
+        // Otro tamaño: otra imagen.
+        assert_eq!(picture_for_egui(&mut last, [1, 1], &[3; 4]).size, [1, 1]);
+    }
+
+    /// egui suelta la imagen al acabar de pintar: en la siguiente ya se puede reutilizar.
+    #[test]
+    fn egui_lets_go_of_the_picture() {
+        let ctx = egui::Context::default();
+        let (mut last, mut tex): (_, Option<egui::TextureHandle>) = (Arc::default(), None);
+        let mut seen = Vec::new();
+        for i in 0..4u8 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {
+                let img = picture_for_egui(&mut last, [2, 2], &[i; 16]);
+                seen.push(Arc::as_ptr(&img));
+                match &mut tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => tex = Some(ctx.load_texture("prueba", img, egui::TextureOptions::LINEAR)),
+                }
+            });
+            assert!(!out.textures_delta.set.is_empty());
+            out.textures_delta.clear();
+        }
+        assert!(seen.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    /// `cargo test --bin ReflexDesk copy_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn copy_cost() {
+        for (w, h) in [(1920usize, 1080usize), (2560, 1440)] {
+            let px = vec![200u8; w * h * 4];
+            let time = |f: &mut dyn FnMut()| {
+                let mut t: Vec<f64> = (0..200).map(|_| { let t = Instant::now(); f(); t.elapsed().as_secs_f64() * 1e3 }).collect();
+                t.sort_by(f64::total_cmp);
+                (t[100], t[190])
+            };
+            let before = time(&mut || { std::hint::black_box(egui::ColorImage::from_rgba_premultiplied([w, h], &px)); });
+            let mut last = Arc::default();
+            let after = time(&mut || { std::hint::black_box(picture_for_egui(&mut last, [w, h], &px)); });
+            println!("{w}x{h}: antes {:.2}/{:.2} ms, después {:.2}/{:.2} ms (mediana/95 %)", before.0, before.1, after.0, after.1);
+        }
     }
 }

@@ -15,6 +15,7 @@ pub fn no_window_border(cc: &eframe::CreationContext<'_>) {
         unsafe { DwmSetWindowAttribute(w.hwnd.get() as _, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4) };
         // Las teclas que lleguen a la ventana también van al otro PC (ver input_capture).
         crate::input_capture::attach_window(w.hwnd.get());
+        crate::input_capture::set_window(w.hwnd.get());
     }
 }
 

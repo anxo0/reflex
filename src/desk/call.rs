@@ -124,7 +124,11 @@ pub struct Call {
     pub finished: Vec<Finished>,
     /// Ratón, teclado, portapapeles y avisos de la sesión en marcha.
     pub io: Option<Arc<crate::session_io::Shared>>,
+    /// Ajuste «usar la tarjeta gráfica».
+    pub use_gpu: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Para lo que llega sin parar (imagen y puntero): basta con pintar una vez.
+    pub wake_picture: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// Lo que la llamada necesita saber del resto de la app.
@@ -140,7 +144,7 @@ pub struct Context<'a> {
 
 impl Call {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true, audio: true }, screens: None, finished: Vec::new(), io: None, wake }
+        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true, audio: true }, screens: None, finished: Vec::new(), io: None, use_gpu: true, wake_picture: wake.clone(), wake }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -358,38 +362,17 @@ impl Call {
         let mut connected = false;
         match &self.state {
             State::Connecting { session, .. } | State::Live { session, .. } => {
-                let media = match &self.state {
-                    State::Live { media, .. } => Some(media),
-                    _ => None,
-                };
                 while let Ok(ev) = session.events.try_recv() {
                     match ev {
                         RtcEvent::Connected => connected = true,
                         RtcEvent::Data(ch, d) => data.push((ch, d)),
-                        RtcEvent::Video(v) => {
-                            if let Some(Media::Viewing(viewer)) = media {
-                                viewer.push(v);
-                            }
-                        }
-                        RtcEvent::KeyframeRequested => {
-                            if let Some(Media::Sending(sender)) = media {
-                                sender.request_keyframe();
-                            }
-                        }
-                        RtcEvent::Bitrate(bps) => {
-                            if let Some(Media::Sending(sender)) = media {
-                                sender.set_estimate(bps);
-                            }
-                        }
+                        // El vídeo va por `set_media`, sin pasar por aquí. Lo que llegó antes
+                        // de ponerlo se descarta: al ponerlo se pide la imagen entera.
+                        RtcEvent::Video(_) | RtcEvent::KeyframeRequested | RtcEvent::Bitrate(_) | RtcEvent::MaxFps(_) => {}
                         RtcEvent::Closed(r) => {
                             closed = Some(r);
                             break;
                         }
-                    }
-                }
-                if let Some(Media::Viewing(viewer)) = media {
-                    if viewer.take_keyframe_request() {
-                        session.request_keyframe();
                     }
                 }
             }
@@ -419,24 +402,32 @@ impl Call {
                         match monitor {
                             Some(m) => {
                                 sent_monitor = Some(m.clone());
-                                Media::Sending(crate::stream::Sender::start(m, true, session.video_sink()))
+                                Media::Sending(crate::stream::Sender::start(m, self.use_gpu, shared.pointer_apart.clone(), session.video_sink(), {
+                                    let say = session.data_sink();
+                                    move |note: &str| say(crate::rtc::Channel::Ctl, crate::health::encode(note))
+                                }))
                             }
                             None => {
                                 crate::logs::log("Vídeo: no hay monitores");
-                                let w = self.wake.clone();
-                                Media::Viewing(crate::stream::Viewer::start(move || w()))
+                                let w = self.wake_picture.clone();
+                                Media::Viewing(crate::stream::Viewer::start(self.use_gpu, session.keyframe_request(), session.max_fps_sink(), move || w()))
                             }
                         }
                     }
                     Role::Helper => {
-                        let w = self.wake.clone();
-                        Media::Viewing(crate::stream::Viewer::start(move || w()))
+                        let w = self.wake_picture.clone();
+                        Media::Viewing(crate::stream::Viewer::start(self.use_gpu, session.keyframe_request(), session.max_fps_sink(), move || w()))
                     }
                 };
                 shared.set_monitor(sent_monitor);
                 if let Media::Sending(s) = &media {
                     shared.set_video_switch(s.switch_handle());
                 }
+                shared.set_wake(self.wake_picture.clone());
+                session.set_media(match &media {
+                    Media::Sending(s) => s.sink(),
+                    Media::Viewing(v) => v.sink(),
+                });
                 session.set_hook(Some(Box::new(crate::session_io::SessionIo::new(role, shared.clone(), session.data_sink()))));
                 self.io = Some(shared);
                 self.state = State::Live { remote, role, session, since: Instant::now(), media };

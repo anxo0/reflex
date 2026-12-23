@@ -38,6 +38,18 @@ const CLSID_MS_H264_DECODER: GUID = GUID::from_u128(0x62ce7e72_4c71_4d20_b15d_45
 /// los estados de OpenH264, para no confundirlo con ellos).
 pub const MF_DECODE_ERROR: i64 = 1 << 32;
 
+/// Pone en marcha Media Foundation. Hay que llamarlo antes que a nada suyo: los Windows N
+/// no la traen y Reflex Desk la carga al usarla (`build.rs`), así que sin mirarlo se caería.
+pub fn start() -> Result<()> {
+    let dll: Vec<u16> = "mfplat.dll\0".encode_utf16().collect();
+    // `REFLEX_SIN_MF=1`: como si no estuviera, para las pruebas.
+    let hidden = cfg!(debug_assertions) && std::env::var_os("REFLEX_SIN_MF").is_some();
+    if hidden || unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(dll.as_ptr()) }.is_null() {
+        bail!("este Windows no trae Media Foundation");
+    }
+    unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }.context("Media Foundation no está disponible")
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Layout {
     /// Y, U, V planos (I420 / IYUV).
@@ -82,7 +94,7 @@ impl MfDecoder {
             if hr.is_err() && hr != RPC_E_CHANGED_MODE {
                 hr.ok().context("no se pudo iniciar COM")?;
             }
-            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("Media Foundation no está disponible")?;
+            start()?;
             let mft: IMFTransform =
                 CoCreateInstance(&CLSID_MS_H264_DECODER, None, CLSCTX_INPROC_SERVER).context("no hay decodificador H.264 de Windows")?;
             let attrs = mft.GetAttributes()?;

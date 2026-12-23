@@ -49,7 +49,23 @@ mod clipboard;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod codec;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod cursor;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod game_mouse;
+#[cfg(windows)]
+mod gpu_decode;
+#[cfg(windows)]
+mod gpu_encode;
+#[cfg(windows)]
+mod nvenc;
+#[cfg(windows)]
+mod nvenc_sys;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod pace;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod config;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod health;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod identity;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -73,6 +89,8 @@ mod protocol;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod rtc;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod router;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod signal;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod sound;
@@ -82,6 +100,8 @@ mod store;
 mod secret;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod session_io;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod soft_encode;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod stream;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -108,6 +128,7 @@ fn main() -> eframe::Result<()> {
     logs::install_crash_log();
     i18n::init();
     platform::start_menu_shortcut();
+    router::prepare();
     let size = eframe::egui::vec2(1320.0, 920.0);
     #[cfg(target_os = "linux")]
     let size = match capture::monitors().iter().find(|m| m.primary) {
@@ -132,7 +153,9 @@ fn main() -> eframe::Result<()> {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("Reflex Desk", options, Box::new(|cc| Ok(Box::new(app::DeskApp::new(cc)))))
+    let result = eframe::run_native("Reflex Desk", options, Box::new(|cc| Ok(Box::new(app::DeskApp::new(cc)))));
+    router::finish();
+    result
 }
 
 /// Solo en depuración: `REFLEX_DESK_PERFIL=b` abre otro Reflex Desk con su propia

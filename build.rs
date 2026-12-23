@@ -16,6 +16,13 @@ fn main() {
             println!("cargo:warning=No se pudo incrustar el icono de Reflex: {e}");
         }
 
+        // Los Windows N no traen Media Foundation: si el .exe la pidiera al abrirse, no se
+        // abriría. Se carga al usarla, y antes se mira si está (`mf_h264::available`).
+        if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc") {
+            println!("cargo:rustc-link-arg-bin=ReflexDesk=/DELAYLOAD:mfplat.dll");
+            println!("cargo:rustc-link-arg-bin=ReflexDesk=delayimp.lib");
+        }
+
         let mut desk = winresource::WindowsResource::new();
         // El icono de Reflex girado (`assets/desk-icon.svg`).
         desk.set_icon("assets/desk.ico");

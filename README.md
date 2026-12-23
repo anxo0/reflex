@@ -159,10 +159,12 @@ What it does:
 
 - **Your code**: every PC has a 9-digit code. Give it to whoever will connect.
 - **Nobody gets in without you**: each connection asks first, and you decide whether they can use your mouse and keyboard and your clipboard. You can change it or cut at any time from the small panel that stays in a corner.
-- **Your mouse comes first**: move yours and theirs stops working until yours has been still for 3 seconds.
+- **Your mouse comes first**: move yours and theirs stops working until yours has been still for 1.5 seconds.
 - **English and Spanish**: it follows your system language, and you can change it in Settings.
 - **You always know**: while someone is on your PC, a coloured frame around the screen says who. It is not sent in the image, so it does not get in their way. On Ubuntu there is no frame: the desktop itself shows that the screen is being shared.
 - **Direct between the two PCs**: the image, mouse, keyboard and clipboard travel encrypted (WebRTC) from one PC to the other. The server only puts them in touch.
+- **Low delay** (Windows): the graphics card handles the image at up to 60 frames per second (NVIDIA, Intel or AMD; not tested on AMD yet). If it can't, the processor takes over on its own.
+- **Games** (Windows): when a game on the other PC captures the mouse, yours adapts by itself. Ctrl+Alt+Z releases it.
 - **Sharp image**: H.264 that adapts to your connection, up to 2K without scaling down.
 - **Several screens**: if the other PC has more than one, choose which one you see from the bar. The person in front decides which ones you can see, and can change it at any time.
 - **Full keyboard**: with the session window in front, every key goes to the other PC, Windows key and Alt+Tab included.

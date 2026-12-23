@@ -205,6 +205,10 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             if let Some(key) = key {
                 // Pulsar o soltar sale de `flags` (LLKHF_UP): vale igual para WM_SYSKEY*.
                 let down = k.flags & LLKHF_UP == 0;
+                if crate::game_mouse::escape_key(&shared.pressed, k.vkCode, down) {
+                    shared.release_pressed();
+                    return 1;
+                }
                 if shared.capturing() {
                     if down {
                         if !LOGGED_KEY.swap(true, Ordering::Relaxed) {
@@ -273,6 +277,11 @@ unsafe extern "system" fn window_proc(hwnd: windows_sys::Win32::Foundation::HWND
             let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
             let scan = ((lparam >> 16) & 0xFF) as u32;
             let extended = (lparam >> 24) & 1 == 1;
+            if crate::game_mouse::escape_key(&shared.pressed, wparam as u32, down) {
+                KEY_TAKEN.store(down, Ordering::Relaxed);
+                shared.release_pressed();
+                return 0;
+            }
             if let Some(key) = physical_key(wparam as u32, scan, extended) {
                 if down {
                     if !LOGGED_WINDOW_KEY.swap(true, Ordering::Relaxed) {
