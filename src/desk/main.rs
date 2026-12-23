@@ -146,7 +146,9 @@ fn main() -> eframe::Result<()> {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("Reflex Desk", options, Box::new(|cc| Ok(Box::new(app::DeskApp::new(cc)))))
+    let result = eframe::run_native("Reflex Desk", options, Box::new(|cc| Ok(Box::new(app::DeskApp::new(cc)))));
+    router::finish();
+    result
 }
 
 /// Solo en depuración: `REFLEX_DESK_PERFIL=b` abre otro Reflex Desk con su propia

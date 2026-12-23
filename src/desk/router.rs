@@ -29,6 +29,26 @@ struct Gateway {
 /// El último router encontrado: buscarlo tarda, y la llamada no puede esperar.
 static KNOWN: Mutex<Option<Gateway>> = Mutex::new(None);
 
+/// Entradas abiertas y sin cerrar todavía.
+static OPEN: Mutex<Vec<(Gateway, u16)>> = Mutex::new(Vec::new());
+
+/// Al cerrar la app: cierra lo que quede, sin esperar más de un segundo.
+pub fn finish() {
+    let left = OPEN.lock().unwrap().clone();
+    let (tx, rx) = channel();
+    for (g, port) in left.iter().cloned() {
+        let tx = tx.clone();
+        let _ = std::thread::Builder::new().name("desk-router".into()).spawn(move || {
+            g.close(port);
+            let _ = tx.send(());
+        });
+    }
+    let end = Instant::now() + Duration::from_secs(1);
+    for _ in left {
+        let _ = rx.recv_timeout(end.saturating_duration_since(Instant::now()));
+    }
+}
+
 /// Una entrada abierta. Al soltarla se cierra.
 pub struct Door {
     gateway: Gateway,
@@ -210,15 +230,29 @@ impl Gateway {
         }
         let mut last = anyhow!("sin intentos");
         for (port, lease) in [(inside.port(), LEASE), (inside.port() ^ 0x155, LEASE), (inside.port(), 0)] {
+            // Sin caducidad, solo si el router no la admite: podría quedarse abierta para siempre.
+            if lease == 0 && !last.to_string().contains(", error 725") {
+                break;
+            }
             let args = format!(
                 "<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>{}</NewInternalPort><NewInternalClient>{}</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>Reflex Desk</NewPortMappingDescription><NewLeaseDuration>{lease}</NewLeaseDuration>",
                 inside.port(),
                 self.me
             );
             match self.call("AddPortMapping", &args) {
-                Ok(_) => return Ok(Door { gateway: self, port, outside: (ip, port).into(), inside }),
+                Ok(_) => {
+                    OPEN.lock().unwrap().push((self.clone(), port));
+                    return Ok(Door { gateway: self, port, outside: (ip, port).into(), inside });
+                }
                 // 718: ese puerto ya está cogido. 725: el router no admite caducidad.
-                Err(e) => last = e,
+                Err(e) => {
+                    // No se sabe si la ha abierto: ha tardado demasiado en contestar.
+                    if !e.to_string().contains(", error ") {
+                        self.close(port);
+                        return Err(e);
+                    }
+                    last = e;
+                }
             }
         }
         Err(last)
@@ -226,6 +260,7 @@ impl Gateway {
 
     fn close(&self, port: u16) {
         let _ = self.call("DeletePortMapping", &format!("<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>UDP</NewProtocol>"));
+        OPEN.lock().unwrap().retain(|(g, p)| (g, *p) != (self, port));
     }
 }
 
@@ -290,6 +325,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(log.lock().unwrap().iter().any(|r| r.contains("<NewInternalPort>50000<") && r.contains("<NewLeaseDuration>7200<")));
+    }
+
+    #[test]
+    fn al_salir_se_cierra_y_sin_caducidad_solo_si_hace_falta() {
+        let me: SocketAddr = "127.0.0.1:50010".parse().unwrap();
+        let (url, log) = fake("8.8.4.4", vec![725, 725, 0]);
+        let door = Gateway::read(&url).unwrap().open(&[me]).unwrap();
+        assert!(log.lock().unwrap().last().unwrap().contains("<NewLeaseDuration>0<"));
+        // La app se cierra sin soltar la conexión.
+        finish();
+        assert!(log.lock().unwrap().last().unwrap().contains("#DeletePortMapping"));
+        std::mem::forget(door);
+        let (url, log) = fake("8.8.4.4", vec![718, 718, 0]);
+        assert!(Gateway::read(&url).unwrap().open(&[me]).is_err());
+        assert!(!log.lock().unwrap().iter().any(|r| r.contains("<NewLeaseDuration>0<")));
     }
 
     #[test]

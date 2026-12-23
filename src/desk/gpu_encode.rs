@@ -139,7 +139,7 @@ impl MfEncoder {
             if hr.is_err() && hr != RPC_E_CHANGED_MODE {
                 hr.ok()?;
             }
-            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("Media Foundation no está disponible")?;
+            crate::mf_h264::start()?;
             let mut last = anyhow!("la tarjeta gráfica no tiene codificador H.264");
             for act in encoders(device)? {
                 match Self::open(&act, device, out, bitrate, fps) {
@@ -389,6 +389,12 @@ impl Drop for MfEncoder {
 
 /// Codificadores H.264 de la misma tarjeta que captura: así la imagen no cambia de tarjeta.
 unsafe fn encoders(device: &ID3D11Device) -> Result<Vec<IMFActivate>> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let dll: Vec<u16> = "mfplat.dll\0".encode_utf16().collect();
+    // Los Windows 10 anteriores a la 1607 no la tienen, y al cargarse al usarla se caería.
+    if unsafe { GetProcAddress(GetModuleHandleW(dll.as_ptr()), c"MFTEnum2".as_ptr().cast()) }.is_none() {
+        bail!("este Windows es demasiado antiguo para codificar con la tarjeta");
+    }
     unsafe {
         let luid = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?.AdapterLuid;
         let mut attrs = None;
@@ -520,7 +526,7 @@ pub mod tests {
         out
     }
 
-    fn texture(dev: &ID3D11Device) -> ID3D11Texture2D {
+    pub fn texture(dev: &ID3D11Device) -> ID3D11Texture2D {
         let td = D3D11_TEXTURE2D_DESC {
             Width: 1920,
             Height: 1080,

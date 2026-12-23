@@ -156,7 +156,7 @@ mod mf {
                 if hr.is_err() && hr != RPC_E_CHANGED_MODE {
                     hr.ok()?;
                 }
-                MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("Media Foundation no está disponible")?;
+                crate::mf_h264::start()?;
                 let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER).context("no hay codificador H.264 de Windows")?;
                 let codec: ICodecAPI = mft.cast()?;
                 let set = |k: &GUID, v: VARIANT| codec.SetValue(k, &v);

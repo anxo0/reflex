@@ -15,7 +15,7 @@ use crate::input::{InputEvent, MouseButton};
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use self::win::MouseWatch;
+pub use self::win::{MouseWatch, blocked_note, who_moves};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -62,6 +62,16 @@ impl Turn {
         self.busy = busy;
         self.away |= busy;
         Some(busy)
+    }
+
+    #[cfg(windows)]
+    pub fn last_move(&self) -> Option<InputEvent> {
+        self.last_move.clone()
+    }
+
+    #[cfg(windows)]
+    pub fn busy(&self) -> bool {
+        self.busy
     }
 
     /// Lo que hay que aplicar de verdad cuando llega `ev`.

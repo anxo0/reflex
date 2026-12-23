@@ -32,6 +32,21 @@ impl Beat {
     }
 }
 
+/// Lo que hay que contar al otro PC, además de dejarlo en el registro de este.
+static NOTES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn note(text: String) {
+    crate::logs::log(&text);
+    let mut n = NOTES.lock().unwrap();
+    if n.len() < 20 {
+        n.push(text);
+    }
+}
+
+pub fn take_notes() -> Vec<String> {
+    std::mem::take(&mut *NOTES.lock().unwrap())
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Note {
     t: String,
@@ -50,6 +65,30 @@ pub fn decode(data: &[u8]) -> Option<String> {
     (n.t == TAG).then(|| n.note.chars().filter(|c| !c.is_control()).take(300).collect())
 }
 
+/// Notas del otro PC que se apuntan por minuto: para que no pueda llenar el registro.
+const PER_MINUTE: u32 = 60;
+
+#[derive(Default)]
+pub struct Limit(Option<Instant>, u32);
+
+impl Limit {
+    pub fn allows(&mut self) -> bool {
+        if self.0.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            *self = Self(Some(Instant::now()), 0);
+        }
+        self.1 += 1;
+        self.1 <= PER_MINUTE
+    }
+}
+
+/// Apunta una nota del otro PC.
+pub fn heard(note: &str) {
+    static LIMIT: Mutex<Limit> = Mutex::new(Limit(None, 0));
+    if LIMIT.lock().unwrap().allows() {
+        crate::logs::log(format!("El otro PC: {note}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +103,12 @@ mod tests {
         assert_eq!(b.stuck(Duration::from_millis(1)), Some("capturar"));
         b.done();
         assert_eq!(b.stuck(Duration::ZERO), None);
+    }
+
+    #[test]
+    fn no_se_puede_llenar_el_registro() {
+        let mut l = Limit::default();
+        assert_eq!((0..500).filter(|_| l.allows()).count(), PER_MINUTE as usize);
     }
 
     #[test]

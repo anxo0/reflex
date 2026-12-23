@@ -16,6 +16,8 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
@@ -499,19 +501,28 @@ struct HookThread {
     give: Option<Sender<(Channel, Vec<u8>)>>,
     out: Receiver<HookOut>,
     ended: Receiver<()>,
+    /// La sesión ha terminado: lo que quede por atender ya no vale.
+    stop: Arc<AtomicBool>,
+    /// Mensajes por atender.
+    queued: Arc<AtomicUsize>,
 }
+
+/// Con tantos por atender, el hilo no va a ponerse al día: se deja de controlar.
+const MAX_QUEUED: usize = 20_000;
 
 impl HookThread {
     fn start(mut hook: Box<dyn DataHook>) -> Self {
         let (give, rx) = channel::<(Channel, Vec<u8>)>();
         let (tx, out) = channel();
         let (end, ended) = channel();
+        let (stop, queued) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (stopped, left) = (stop.clone(), queued.clone());
         std::thread::Builder::new()
             .name("desk-datos".into())
             .spawn(move || {
                 let mut waiting: std::collections::VecDeque<(Channel, Vec<u8>)> = Default::default();
                 let mut replies = Vec::new();
-                loop {
+                while !stopped.load(Ordering::Acquire) {
                     if waiting.is_empty() {
                         match rx.recv_timeout(Duration::from_millis(1)) {
                             Ok(m) => waiting.push_back(m),
@@ -520,7 +531,12 @@ impl HookThread {
                         }
                     }
                     waiting.extend(rx.try_iter());
+                    // Se mira otra vez: ha podido cortarse mientras esperaba.
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
                     if let Some((ch, data)) = waiting.pop_front() {
+                        left.fetch_sub(1, Ordering::Relaxed);
                         // Si va atrasado, de los movimientos seguidos basta con el último.
                         if !waiting.front().is_some_and(|(c, newer)| *c == ch && hook.replaces(newer, &data)) && !hook.on_data(ch, &data, &mut replies) {
                             let _ = tx.send(HookOut::NotMine(ch, data));
@@ -535,19 +551,25 @@ impl HookThread {
                 let _ = end.send(());
             })
             .expect("no se pudo crear el hilo de datos");
-        Self { give: Some(give), out, ended }
+        Self { give: Some(give), out, ended, stop, queued }
     }
 
     fn give(&self, ch: Channel, data: Vec<u8>) {
-        if let Some(g) = &self.give {
-            let _ = g.send((ch, data));
+        let Some(g) = self.give.as_ref().filter(|_| !self.stop.load(Ordering::Acquire)) else { return };
+        if self.queued.fetch_add(1, Ordering::Relaxed) >= MAX_QUEUED {
+            crate::logs::log("Ratón y teclado: demasiado atraso, se deja de controlar en esta conexión");
+            self.stop.store(true, Ordering::Release);
+            return;
         }
+        let _ = g.send((ch, data));
     }
 }
 
 impl Drop for HookThread {
     fn drop(&mut self) {
-        // Suelta lo pulsado y los ganchos antes de seguir; si está atascado, no se le espera.
+        // Suelta lo pulsado y los ganchos antes de seguir; si está atascado, no se le espera,
+        // pero al despertar no aplica nada de lo que quedara: la persona ya ha cortado.
+        self.stop.store(true, Ordering::Release);
         self.give = None;
         if self.ended.recv_timeout(Duration::from_millis(500)).is_err() {
             crate::logs::log("Ratón y teclado: no terminan, se sigue sin ellos");
@@ -902,6 +924,26 @@ mod tests {
         fn replaces(&self, _: &[u8], _: &[u8]) -> bool {
             true
         }
+    }
+
+    /// Lo que estaba en cola al cortar no se aplica después.
+    #[test]
+    fn al_cortar_no_se_aplica_lo_que_quedaba() {
+        struct Clicks(std::sync::Arc<std::sync::Mutex<u32>>);
+        impl DataHook for Clicks {
+            fn on_data(&mut self, _: Channel, _: &[u8], _: &mut Vec<(Channel, Vec<u8>)>) -> bool {
+                std::thread::sleep(Duration::from_millis(700));
+                *self.0.lock().unwrap() += 1;
+                true
+            }
+        }
+        let done = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let h = HookThread::start(Box::new(Clicks(done.clone())));
+        (0..100).for_each(|_| h.give(Channel::Ctl, b"clic".to_vec()));
+        std::thread::sleep(Duration::from_millis(100));
+        drop(h);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(*done.lock().unwrap(), 1, "solo el que ya estaba a medias");
     }
 
     /// Si al PC ayudado le cuesta mover el ratón, la imagen tiene que seguir llegando.

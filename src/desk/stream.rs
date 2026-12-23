@@ -111,6 +111,7 @@ fn watch_over(stop: &AtomicBool, limit: Duration, start: impl Fn(u32, Arc<Beat>,
             (beat, mine) = (Arc::new(Beat::new()), Arc::new(AtomicBool::new(false)));
             start(tries, beat.clone(), mine.clone());
         }
+        crate::health::take_notes().iter().for_each(|n| say(n));
         match (crate::health::INPUT.stuck(Duration::from_secs(1)), input_since) {
             (Some(step), None) => {
                 input_since = Some((Instant::now(), step));
@@ -534,6 +535,26 @@ mod watch_tests {
     use super::*;
 
     /// Una tarjeta colgada no deja la imagen parada para siempre, y se cuenta por qué.
+    /// La tarjeta que Windows simula con el procesador cuando no hay otra (o no tiene
+    /// controlador): captura, pero no codifica. Hay que acabar en el procesador.
+    #[cfg(windows)]
+    #[test]
+    fn sin_tarjeta_que_codifique_sigue_el_procesador() {
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+        use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice};
+        let mut device = None;
+        unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None).unwrap() };
+        let device = device.unwrap();
+        let shot = crate::capture::GpuFrame { width: 1920, height: 1080, texture: crate::gpu_encode::tests::texture(&device), device };
+        let mut enc = Encoding::new();
+        for n in 1..=3 {
+            assert!(enc.gpu(&shot, 8_000_000, 60.0, true).is_err());
+            assert_eq!(enc.gpu_failures, n);
+        }
+        // `send_loop` deja la tarjeta a los tres fallos.
+        assert!(crate::rtc::has_idr(&enc.cpu(&latency::scene(0), 8_000_000, 30.0, true).unwrap()));
+    }
+
     #[test]
     fn un_video_atascado_se_empieza_de_nuevo() {
         let stop = Arc::new(AtomicBool::new(false));

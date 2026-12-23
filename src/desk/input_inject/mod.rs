@@ -125,8 +125,26 @@ fn panel_has_pointer() -> bool {
     PANEL.1.load(Ordering::Acquire)
 }
 
+/// Si el puntero está en la esquina `corner` y el otro PC lo dejó lejos de ella: lo ha
+/// recolocado un programa.
+#[cfg(windows)]
+pub fn jumped_to(corner: (i32, i32), at: (i32, i32), from: (i32, i32)) -> bool {
+    (at.0 - corner.0).abs() <= 40 && (at.1 - corner.1).abs() <= 40 && ((from.0 - corner.0).abs() > 100 || (from.1 - corner.1).abs() > 100)
+}
+
+/// Cuándo movió el ratón por última vez el otro PC.
+static LAST_MOVE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+pub fn remote_moved_recently() -> bool {
+    LAST_MOVE.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+}
+
 fn note_point(x: i32, y: i32) {
-    *LAST_POINT.lock().unwrap() = Some((x, y));
+    // Volver a llevarlo al mismo sitio (`left_its_place`) no es que lo mueva el otro PC.
+    if LAST_POINT.lock().unwrap().replace((x, y)) != Some((x, y)) {
+        *LAST_MOVE.lock().unwrap() = Some(Instant::now());
+    }
 }
 
 /// Último sitio al que el otro PC llevó el ratón.
@@ -141,6 +159,7 @@ pub fn note_move(ev: &InputEvent, monitor: &Monitor) {
         let (px, py) = norm_to_pixel(x, y, monitor);
         note_point(px, py);
     } else if let InputEvent::MoveBy { .. } = *ev {
+        *LAST_MOVE.lock().unwrap() = Some(Instant::now());
         *LAST_POINT.lock().unwrap() = None;
     }
 }

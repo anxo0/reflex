@@ -380,6 +380,70 @@ mod tests {
         assert_eq!(raw_delta(&m(MOUSE_MOVE_ABSOLUTE, 65535, 32768), size, &mut last), (959, 0));
     }
 
+    /// Un programa que responde a cada movimiento nuestro con uno suyo, y un juego que lee el
+    /// ratón directamente. El puntero se manda a donde ya está: se queda quieto.
+    #[test]
+    #[ignore]
+    fn un_programa_que_responde_a_lo_nuestro_deja_de_verlo() {
+        use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput};
+        static SEEN: AtomicU32 = AtomicU32::new(0);
+        const THEIRS: usize = 0x1234_5678;
+        fn inject(extra: usize) {
+            std::thread::spawn(move || unsafe {
+                let mut p = POINT::default();
+                GetCursorPos(&mut p);
+                let size = |k| GetSystemMetrics(k);
+                let at = |v: i32, from: i32, len: i32| (((v - from) as i64 * 65536 + 32768) / len as i64) as i32;
+                let (x, y) = (at(p.x, size(SM_XVIRTUALSCREEN), size(SM_CXVIRTUALSCREEN)), at(p.y, size(SM_YVIRTUALSCREEN), size(SM_CYVIRTUALSCREEN)));
+                let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: x, dy: y, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time: 0, dwExtraInfo: extra } } };
+                SendInput(1, &i, size_of::<INPUT>() as i32)
+            });
+        }
+        unsafe extern "system" fn theirs(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+            let m = unsafe { &*(l as *const MSLLHOOKSTRUCT) };
+            if m.dwExtraInfo == crate::input_inject::EXTRA_INFO {
+                SEEN.fetch_add(1, Ordering::Relaxed);
+                inject(THEIRS);
+            }
+            unsafe { CallNextHookEx(std::ptr::null_mut(), code, w, l) }
+        }
+        let raw = RawMouse::start().unwrap();
+        let watch = crate::local_mouse::MouseWatch::start(Default::default()).unwrap();
+        // El suyo, después: ve lo nuestro antes que nosotros.
+        let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(theirs), GetModuleHandleW(std::ptr::null()), 0) };
+        let m = crate::capture::Monitor { name: String::new(), left: 0, top: 0, width: 1920, height: 1080, primary: true };
+        let round = || {
+            crate::input_inject::note_move(&InputEvent::MoveBy { dx: 0, dy: 0 }, &m);
+            SEEN.store(0, Ordering::Relaxed);
+            let mut game = 0;
+            for _ in 0..10 {
+                inject(crate::input_inject::EXTRA_INFO);
+                let until = Instant::now() + ms(40);
+                while Instant::now() < until {
+                    let mut msg = MSG::default();
+                    while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                        if msg.message == WM_INPUT {
+                            let (mut r, mut size) = (RAWINPUT::default(), size_of::<RAWINPUT>() as u32);
+                            unsafe { GetRawInputData(msg.lParam as _, RID_INPUT, (&raw mut r).cast(), &mut size, size_of::<RAWINPUTHEADER>() as u32) };
+                            game += unsafe { r.data.mouse.ulExtraInformation as usize == THEIRS } as u32;
+                        }
+                        unsafe { DispatchMessageW(&msg) };
+                    }
+                    std::thread::sleep(ms(1));
+                }
+            }
+            (SEEN.load(Ordering::Relaxed), game, crate::local_mouse::blocked_note().is_some())
+        };
+        let (first, then) = (round(), round());
+        unsafe { UnhookWindowsHookEx(hook) };
+        drop((watch, raw));
+        println!("(ve lo nuestro, le llega al juego, se para algo): al empezar {first:?}, después {then:?}");
+        assert!(first.0 > 0 && first.2, "la prueba no reproduce el fallo");
+        assert_eq!(then, (0, 0, false));
+    }
+
     /// Solo se registra y se devuelve; no se toca el puntero.
     #[test]
     fn la_lectura_directa_vuelve_a_quien_la_tenia() {

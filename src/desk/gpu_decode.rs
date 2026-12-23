@@ -57,7 +57,7 @@ impl GpuDecoder {
             if hr.is_err() && hr != RPC_E_CHANGED_MODE {
                 hr.ok().context("no se pudo iniciar COM")?;
             }
-            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("Media Foundation no está disponible")?;
+            crate::mf_h264::start()?;
 
             let kind = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
             let flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;

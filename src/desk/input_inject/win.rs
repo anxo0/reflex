@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ClipCursor, GetAncestor, CURSORINFO, GetClipCursor, GetCursorInfo, GetCursorPos, GetWindowRect, WindowFromPoint, GA_ROOT,
-    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_MOUSEPRESENT, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT, XBUTTON1, XBUTTON2,
 };
 
@@ -79,6 +79,8 @@ struct Stray {
     recent: VecDeque<((i32, i32), Instant)>,
     looked: Option<Instant>,
     times: u32,
+    /// Las veces que se ha ido desde que se contó, aunque vuelva entre medias.
+    left: u32,
 }
 
 impl Stray {
@@ -108,6 +110,7 @@ impl Stray {
         self.looked = Some(now);
         let near = |p: (i32, i32)| (p.0 - cursor.0).abs() <= 40 && (p.1 - cursor.1).abs() <= 40;
         self.times = if self.recent.iter().any(|(p, _)| near(*p)) { 0 } else { self.times + 1 };
+        self.left += (self.times > 0) as u32;
         self.times
     }
 }
@@ -123,6 +126,10 @@ pub struct Injector {
     /// Para ver si el puntero se queda donde se manda.
     stray: Stray,
     strayed_logged: Option<Instant>,
+    strayed_told: Option<Instant>,
+    held_at: Option<Instant>,
+    returned: u32,
+    returned_told: Option<Instant>,
     /// Pantalla del último evento y dónde estaba el puntero en ella (de 0 a 1).
     monitor: Option<Monitor>,
     last_move: Option<(f32, f32, u32)>,
@@ -139,7 +146,7 @@ impl Default for Injector {
 impl Injector {
     /// Empieza con el control permitido.
     pub fn new() -> Self {
-        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), stray: Stray::default(), strayed_logged: None, monitor: None, last_move: None, behind: false }
+        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), stray: Stray::default(), strayed_logged: None, strayed_told: None, held_at: None, returned: 0, returned_told: None, monitor: None, last_move: None, behind: false }
     }
 
     /// Permiso de control. Al quitarlo se suelta todo y se ignora lo que llegue.
@@ -246,6 +253,37 @@ impl Injector {
         }
     }
 
+    /// Si el puntero ha aparecido en la esquina de la pantalla sin que nadie lo lleve allí,
+    /// se devuelve a donde lo dejó el otro PC. `check_stray` solo actúa al moverlo, y al
+    /// parar se quedaba en la esquina. Con un juego que lo atrapa no se toca.
+    /// `true`: hay que volver a llevarlo.
+    pub fn left_its_place(&mut self, monitor: &Monitor) -> bool {
+        let now = Instant::now();
+        if !self.enabled || self.held_at.is_some_and(|t| now - t < Duration::from_millis(8)) || crate::game_mouse::captured_here() {
+            return false;
+        }
+        self.held_at = Some(now);
+        // Sin moverlo el otro PC, si está en la esquina es que lo dejó ahí la persona.
+        if !super::remote_moved_recently() {
+            return false;
+        }
+        let Some((x, y)) = super::last_point() else { return false };
+        let mut pt = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut pt) } == 0 || ![(0, 0), (monitor.left, monitor.top)].into_iter().any(|c| super::jumped_to(c, (pt.x, pt.y), (x, y))) {
+            return false;
+        }
+        let mut c = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if unsafe { GetClipCursor(&mut c) } != 0 && !((c.left..c.right).contains(&x) && (c.top..c.bottom).contains(&y)) {
+            unsafe { ClipCursor(std::ptr::null()) };
+        }
+        self.returned += 1;
+        if self.returned_told.is_none_or(|t| now - t > Duration::from_secs(10)) {
+            self.returned_told = Some(now);
+            crate::health::note(format!("Ratón: devuelto de la esquina {} veces (zona {},{} a {},{}; ventana de administrador delante: {}); {}", self.returned, c.left, c.top, c.right, c.bottom, if window_is_elevated(unsafe { GetForegroundWindow() }) { "sí" } else { "no" }, crate::local_mouse::who_moves()));
+        }
+        true
+    }
+
     /// Mira si el puntero sigue donde se dejó. Si otro programa se lo lleva una y otra vez
     /// (por ejemplo un juego que lo encierra en su ventana), queda en el registro quién
     /// está delante, y se quita el encierro si no deja llegar a donde se pide.
@@ -257,8 +295,18 @@ impl Injector {
             return;
         }
         let pt = ci.ptScreenPos;
+        let seen = self.stray.look((pt.x, pt.y), now);
+        if self.stray.left >= 10 && self.strayed_told.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            (self.stray.left, self.strayed_told) = (0, Some(now));
+            let mut c = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            unsafe { GetClipCursor(&mut c) };
+            crate::health::note(format!(
+                "Ratón: se manda a {x},{y} y se va a {},{} (estado {}, ratón conectado {}, zona {},{} a {},{}); {}",
+                pt.x, pt.y, ci.flags, unsafe { GetSystemMetrics(SM_MOUSEPRESENT) }, c.left, c.top, c.right, c.bottom, crate::local_mouse::who_moves()
+            ));
+        }
         // Escondido puede ser un juego: se deja tiempo a que `game_mouse` lo reconozca.
-        if self.stray.look((pt.x, pt.y), now) < if ci.flags == 0 { 40 } else { 5 } {
+        if seen < if ci.flags == 0 { 40 } else { 5 } {
             return;
         }
         let mut clip = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -360,18 +408,21 @@ fn foreground_is_ours() -> bool {
 
 /// Si el puntero está sobre una ventana de este proceso, fuera de la esquina de
 /// arriba a la derecha (donde está el botón de minimizar del panel).
+///
+/// Se miran los dos sitios: donde se mandó, que puede no haberse aplicado aún, y donde está
+/// de verdad, porque la persona o un juego pueden haberlo movido después.
 fn on_protected_panel() -> bool {
+    let asked = *LAST_POINT.lock().unwrap();
+    if asked.is_none() {
+        super::relative::settle();
+    }
+    let mut now = POINT { x: 0, y: 0 };
+    let real = (unsafe { GetCursorPos(&mut now) } != 0).then_some(now);
+    asked.map(|(x, y)| POINT { x, y }).into_iter().chain(real).any(is_protected)
+}
+
+fn is_protected(pt: POINT) -> bool {
     unsafe {
-        let mut pt = POINT { x: 0, y: 0 };
-        match *LAST_POINT.lock().unwrap() {
-            Some((x, y)) => pt = POINT { x, y },
-            None => {
-                super::relative::settle();
-                if GetCursorPos(&mut pt) == 0 {
-                    return false;
-                }
-            }
-        }
         let hwnd = GetAncestor(WindowFromPoint(pt), GA_ROOT);
         // Ni el marco ni los números cuentan: los clics los atraviesan.
         if hwnd.is_null() || hwnd == crate::overlay::frame_window() || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 {
@@ -568,6 +619,14 @@ mod tests {
             // Donde se mandó, aunque vaya un poco por detrás: no es nada.
             assert_eq!(run(&|i| (300 + (i - 2).max(0) * gap * 3, 500)), 0);
         }
+    }
+
+    #[test]
+    fn un_salto_a_la_esquina_no_es_una_mano() {
+        use super::super::jumped_to;
+        assert!(jumped_to((0, 0), (0, 0), (900, 500)) && jumped_to((0, 0), (8, 9), (900, 500)) && jumped_to((-1920, 0), (-1919, 1), (-500, 0)));
+        assert!(!jumped_to((0, 0), (0, 0), (60, 40)), "llegó poco a poco");
+        assert!(!jumped_to((0, 0), (300, 0), (900, 500)));
     }
 
     #[test]
