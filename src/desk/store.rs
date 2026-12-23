@@ -114,6 +114,8 @@ pub struct Settings {
     pub save_screens: bool,
     /// Marco de color alrededor de la pantalla mientras alguien está en este PC.
     pub show_frame: bool,
+    /// Ya se ha avisado de que faltan paquetes para usar la tarjeta gráfica (solo Linux).
+    pub card_hint_seen: bool,
 }
 
 impl Default for Settings {
@@ -128,6 +130,7 @@ impl Default for Settings {
             autostart: false,
             save_screens: true,
             show_frame: true,
+            card_hint_seen: false,
         }
     }
 }

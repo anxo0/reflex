@@ -419,9 +419,27 @@ impl Rate {
     }
 }
 
+/// La imagen en NV12, ya reducida a `size` (lo que dice `out_size`).
+#[cfg(target_os = "linux")]
+pub fn to_nv12(f: &Frame, size: (usize, usize), half: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<()> {
+    let (w, h) = size;
+    let (src, width) = if f.width / 2 >= w {
+        crate::codec::half(&f.bgra, f.width, f.height, half);
+        (&*half, w)
+    } else {
+        (&f.bgra, f.width)
+    };
+    if src.len() < width * h * 4 {
+        anyhow::bail!("imagen incompleta");
+    }
+    out.resize(w * h * 3 / 2, 0);
+    bgra_to_nv12(src, width, size, out);
+    Ok(())
+}
+
 /// BGRA a NV12 (BT.601, rango limitado), con las mismas cuentas que OpenH264.
 /// `width`: píxeles por fila de `src`, que puede tener una columna de más.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn bgra_to_nv12(src: &[u8], width: usize, (w, h): (usize, usize), out: &mut [u8]) {
     assert!(w % 2 == 0 && h % 2 == 0 && width >= w && src.len() >= width * h * 4);
     let (luma, chroma) = out.split_at_mut(w * h);
@@ -442,7 +460,7 @@ fn bgra_to_nv12(src: &[u8], width: usize, (w, h): (usize, usize), out: &mut [u8]
 }
 
 /// Dos filas de píxeles: dos de luz y una de color.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn rows(r0: &[[u8; 4]], r1: &[[u8; 4]], y0: &mut [u8], y1: &mut [u8], uv: &mut [u8]) {
     for (o, [b, g, r, _]) in y0.iter_mut().zip(r0).chain(y1.iter_mut().zip(r1)) {
         *o = ((66 * *r as u32 + 129 * *g as u32 + 25 * *b as u32 + 128 + (16 << 8)) >> 8) as u8;
@@ -455,7 +473,7 @@ fn rows(r0: &[[u8; 4]], r1: &[[u8; 4]], y0: &mut [u8], y1: &mut [u8], uv: &mut [
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 mod avx2 {
     use std::arch::x86_64::*;
 
