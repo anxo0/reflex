@@ -4,7 +4,7 @@
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use self::win::{Capturer, dxgi_monitors, monitors};
+pub use self::win::{Capturer, GpuFrame, cursor_shape, dxgi_monitors, monitors};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -28,6 +28,13 @@ pub struct Monitor {
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+}
+
+/// Lo que da la captura: en memoria, o sin salir de la tarjeta gráfica (solo Windows).
+pub enum Shot<'a> {
+    Mem(&'a Frame),
+    #[cfg(windows)]
+    Gpu(&'a GpuFrame),
 }
 
 /// Una imagen capturada.

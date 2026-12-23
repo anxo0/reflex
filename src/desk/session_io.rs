@@ -21,6 +21,7 @@ use crate::i18n::t as tr;
 use crate::input::{InputEvent, InputNotice};
 use crate::input_inject::Injector;
 use crate::local_mouse::{self, Activity, MouseWatch, Turn};
+use crate::health::INPUT;
 use crate::rtc::{Channel, DataHook};
 
 /// Estado compartido entre la interfaz y el hilo de la sesión.
@@ -40,6 +41,11 @@ pub struct Shared {
     monitor: Mutex<Option<Monitor>>,
     /// Ayudado: por dónde se le pide otra pantalla al hilo de vídeo.
     video_switch: Mutex<Option<crate::stream::SwitchHandle>>,
+    /// Ayudado: el otro PC pinta el puntero por su cuenta (ver `cursor.rs`).
+    pub pointer_apart: Arc<AtomicBool>,
+    /// Que ayuda: el puntero del otro PC, y cómo avisar a la ventana de que cambió.
+    pub remote_pointer: Mutex<crate::cursor::Remote>,
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Ayudado: nombres de las pantallas que ha dejado ver (`None`: todas, también las
     /// que se conecten después).
     allowed: Mutex<Option<Vec<String>>>,
@@ -56,6 +62,8 @@ pub struct Shared {
     pub person_mouse: Arc<Activity>,
     /// Que ayuda: la persona del otro PC está usando su ratón y el nuestro no hace nada.
     mouse_busy: AtomicBool,
+    /// Juegos que atrapan el ratón (ver `game_mouse.rs`).
+    pub game: crate::game_mouse::Game,
     /// Ayudado: la copia con permisos de administrador, si se han dado.
     admin: Mutex<Option<std::sync::Arc<crate::admin::AdminLink>>>,
 }
@@ -346,7 +354,11 @@ impl Shared {
         }
     }
 
-    fn notice(&self, text: impl Into<String>) {
+    pub fn set_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        *self.wake.lock().unwrap() = Some(wake);
+    }
+
+    pub fn notice(&self, text: impl Into<String>) {
         self.notices.lock().unwrap().push(text.into());
     }
 }
@@ -397,6 +409,10 @@ pub struct SessionIo {
     sound_in: Option<crate::sound::SoundPlayer>,
     /// Que ayuda: si se está escuchando (lo último aplicado al reproductor).
     listening: Option<bool>,
+    /// Que ayuda: última vez que se avisó de que el puntero puede ir aparte.
+    said_can: Option<Instant>,
+    #[cfg(windows)]
+    pointer: Option<crate::cursor::Watch>,
     /// Ayudado: el permiso del escritorio. Va el último: se cierra después de soltar lo
     /// que hubiera pulsado.
     #[cfg(target_os = "linux")]
@@ -472,6 +488,9 @@ impl SessionIo {
             sound_out,
             sound_in,
             listening: None,
+            said_can: None,
+            #[cfg(windows)]
+            pointer: None,
             #[cfg(target_os = "linux")]
             _share: (role == Role::Helped && !cfg!(test)).then(crate::linux::portal::Share::start),
         }
@@ -520,7 +539,19 @@ impl SessionIo {
     }
 }
 
+impl Drop for SessionIo {
+    fn drop(&mut self) {
+        if self.role == Role::Helped {
+            INPUT.done();
+        }
+    }
+}
+
 impl DataHook for SessionIo {
+    fn replaces(&self, newer: &[u8], older: &[u8]) -> bool {
+        self.role == Role::Helped && crate::game_mouse::Game::replaces(newer, older)
+    }
+
     fn on_data(&mut self, ch: Channel, data: &[u8], reply: &mut Vec<(Channel, Vec<u8>)>) -> bool {
         if ch == Channel::Pos && crate::sound::decode_packet(data).is_some() {
             if let Some(p) = &self.sound_in {
@@ -542,7 +573,24 @@ impl DataHook for SessionIo {
         }
         match self.role {
             Role::Helped => {
-                if let Some(ev) = InputEvent::decode(data) {
+                if crate::cursor::decode_can(data) {
+                    // Lo repite mientras no le llegue la forma: se manda todo otra vez.
+                    #[cfg(windows)]
+                    {
+                        self.pointer = None;
+                    }
+                    self.shared.pointer_apart.store(crate::cursor::SUPPORTED, Ordering::Relaxed);
+                    return true;
+                }
+                if crate::sound::decode_short(data) {
+                    if let Some(c) = &self.sound_out {
+                        c.use_short();
+                    }
+                    return true;
+                }
+                if let Some(ev) = self.shared.game.decode(data) {
+                    let Some(ev) = ev else { return true };
+                    INPUT.at("aplicar el ratón o el teclado");
                     self.update_turn(reply);
                     for ev in self.turn.filter(ev) {
                         self.apply_input(&ev, reply);
@@ -561,11 +609,24 @@ impl DataHook for SessionIo {
                 decode_perms(data).is_some()
             }
             Role::Helper => {
+                if let Some(note) = crate::health::decode(data) {
+                    crate::logs::log(format!("El otro PC: {note}"));
+                    return true;
+                }
+                if self.shared.remote_pointer.lock().unwrap().on_data(data) {
+                    if let Some(w) = self.shared.wake.lock().unwrap().as_ref() {
+                        w();
+                    }
+                    return true;
+                }
                 if ch != Channel::Ctl {
                     return false;
                 }
                 if let Some(p) = decode_perms(data) {
-                    *self.shared.remote.lock().unwrap() = Some(p);
+                    // Los permisos son lo primero que llega: el canal ya está abierto.
+                    if self.shared.remote.lock().unwrap().replace(p).is_none() && self.sound_in.is_some() {
+                        reply.push((Channel::Ctl, crate::sound::encode_short()));
+                    }
                     if let Some(c) = &self.clip {
                         c.set_enabled(p.clipboard);
                     }
@@ -573,6 +634,12 @@ impl DataHook for SessionIo {
                 }
                 if let Some(busy) = local_mouse::decode_busy(data) {
                     self.shared.mouse_busy.store(busy, Ordering::Relaxed);
+                    return true;
+                }
+                if self.shared.game.on_state(data) {
+                    if let Some(w) = self.shared.wake.lock().unwrap().as_ref() {
+                        w();
+                    }
                     return true;
                 }
                 if let Some(s) = decode_screens(data) {
@@ -600,11 +667,30 @@ impl DataHook for SessionIo {
             }
         }
         if self.role != Role::Helped {
+            // Se repite hasta que contesta: el primero puede llegar antes de tiempo.
+            if crate::cursor::SUPPORTED && self.said_can.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                let answered = self.shared.remote_pointer.lock().unwrap().shape.is_some();
+                self.said_can = Some(Instant::now() + if answered { Duration::from_secs(3600) } else { Duration::ZERO });
+                if !answered {
+                    reply.push((Channel::Ctl, crate::cursor::encode_can()));
+                }
+            }
             return;
         }
+        #[cfg(windows)]
+        INPUT.at("mirar el puntero");
+        #[cfg(windows)]
+        if self.shared.pointer_apart.load(Ordering::Relaxed) {
+            if let Some(m) = self.shared.monitor() {
+                self.pointer.get_or_insert_with(crate::cursor::Watch::new).tick(&m, reply);
+            }
+        }
+        INPUT.at("mirar si hay un juego");
+        self.shared.game.tick(self.perms().control, self.shared.admin().is_some_and(|a| a.state() == crate::admin::AdminState::Active), reply);
         self.update_turn(reply);
         if self.last_screen_check.elapsed() >= Duration::from_millis(250) {
             self.last_screen_check = Instant::now();
+            INPUT.at("mirar las pantallas");
             self.shared.check_screen();
         }
         if self.shared.screens_changed.swap(false, Ordering::AcqRel) {
@@ -612,6 +698,7 @@ impl DataHook for SessionIo {
                 reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
             }
         }
+        INPUT.at("los permisos y el sonido");
         let p = self.perms();
         if self.announced != Some(p) {
             self.announced = Some(p);
@@ -668,7 +755,7 @@ mod tests {
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
         let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true, audio: true }), &mut reply));
         assert_eq!(io.perms(), Permissions { control: false, clipboard: false, audio: false });
@@ -767,7 +854,7 @@ mod tests {
         let (link, mut far) = crate::admin::AdminLink::fake();
         shared.set_admin(link.clone());
         // Sin inyector: la prueba no toca el ratón de verdad.
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         let mut line = || {
             let mut l = String::new();
@@ -806,7 +893,7 @@ mod tests {
         // Se mira lo que llega a la copia elevada: así la prueba no mueve el ratón.
         let (link, mut far) = crate::admin::AdminLink::fake();
         shared.set_admin(link);
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(target_os = "linux")] _share: None };
         let mut line = || {
             let mut l = String::new();
             far.read_line(&mut l).unwrap();
@@ -844,10 +931,20 @@ mod tests {
     #[test]
     fn el_que_ayuda_apunta_los_permisos() {
         let shared = Shared::new(Permissions { control: true, clipboard: true, audio: true });
-        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true, audio: true }), &mut reply));
         assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true, audio: true }));
         assert!(!io.on_data(Channel::Ctl, b"hola", &mut reply));
+    }
+
+    /// Con la 0.5.0: ni ella entiende el aviso como otra cosa, ni aquí falta nada sin él.
+    #[test]
+    fn el_aviso_de_sonido_no_se_confunde() {
+        let m = crate::sound::encode_short();
+        assert!(crate::sound::decode_short(&m));
+        assert!(InputEvent::decode(&m).is_none() && decode_perms(&m).is_none() && decode_choose(&m).is_none());
+        assert!(clipboard::decode(&m).is_none() && crate::sound::decode_packet(&m).is_none() && !crate::cursor::decode_can(&m));
+        assert!(!crate::sound::decode_short(&encode_perms(Permissions { control: true, clipboard: true, audio: true })));
     }
 }

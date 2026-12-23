@@ -21,6 +21,8 @@ pub const DS_OUT_OF_MEMORY: i64 = 0x4000;
 pub struct H264Decoder {
     api: DynamicAPI,
     dec: *mut ISVCDecoder,
+    /// Sacar cada imagen en cuanto está. Ver `without_delay`.
+    no_delay: bool,
 }
 
 // El decodificador solo se usa desde un hilo a la vez.
@@ -99,7 +101,16 @@ impl H264Decoder {
             let mut ec = ERROR_CON_SLICE_MV_COPY_CROSS_IDR;
             set(dec, DECODER_OPTION_ERROR_CON_IDC, (&raw mut ec).cast());
         }
-        Ok(Self { api, dec })
+        Ok(Self { api, dec, no_delay: false })
+    }
+
+    /// Para vídeo sin fotogramas B. En perfiles Main y High, OpenH264 se guarda siempre una
+    /// imagen por si llegara otra que va antes, y todo se vería con una de retraso.
+    #[allow(dead_code)] // solo lo usa Reflex Desk
+    pub fn without_delay() -> Result<Self> {
+        let mut dec = Self::new()?;
+        dec.no_delay = true;
+        Ok(dec)
     }
 
     /// Decodifica un fragmento Annex B (uno o varios NAL). Devuelve el estado de
@@ -114,6 +125,13 @@ impl H264Decoder {
             let ptr = if data.is_empty() { null() } else { data.as_ptr() };
             decode(self.dec, ptr, data.len() as i32, dst.as_mut_ptr(), &mut info)
         } as i64;
+        if self.no_delay && state == 0 && info.iBufferStatus != 1 {
+            unsafe {
+                if let Some(flush) = (**self.dec).FlushFrame {
+                    flush(self.dec, dst.as_mut_ptr(), &mut info);
+                }
+            }
+        }
         if info.iBufferStatus != 1 || dst.iter().any(|p| p.is_null()) {
             return (state, None);
         }

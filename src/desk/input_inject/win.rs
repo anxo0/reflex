@@ -10,6 +10,7 @@
 //! - Ventanas de administrador: `SendInput` no llega a ellas (UIPI) y falla en silencio,
 //!   así que se avisa al que ayuda.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HANDLE};
@@ -23,7 +24,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ClipCursor, GetAncestor, GetClipCursor, GetCursorPos, GetWindowRect, WindowFromPoint, GA_ROOT,
+    ClipCursor, GetAncestor, CURSORINFO, GetClipCursor, GetCursorInfo, GetCursorPos, GetWindowRect, WindowFromPoint, GA_ROOT,
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, GWL_EXSTYLE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, WS_EX_TRANSPARENT, XBUTTON1, XBUTTON2,
 };
@@ -71,6 +72,46 @@ pub fn pixel_to_absolute(px: i32, py: i32, vd: &VirtualDesk) -> (i32, i32) {
     (axis(px, vd.left, vd.width), axis(py, vd.top, vd.height))
 }
 
+/// Cuenta las veces seguidas que el puntero no está en ninguno de los sitios a los que se
+/// acaba de mandar. Los movimientos llegan cada 4 ms: se mira cada [`Stray::EVERY`].
+#[derive(Default)]
+struct Stray {
+    recent: VecDeque<((i32, i32), Instant)>,
+    looked: Option<Instant>,
+    times: u32,
+}
+
+impl Stray {
+    const EVERY: Duration = Duration::from_millis(12);
+
+    fn sent(&mut self, at: (i32, i32), now: Instant) {
+        self.recent.push_back((at, now));
+        while self.recent.len() > 1 && self.recent.front().is_some_and(|(_, t)| now.saturating_duration_since(*t) > Duration::from_millis(100)) {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Si toca mirar dónde está el puntero, el último sitio al que se mandó.
+    fn due(&mut self, now: Instant) -> Option<(i32, i32)> {
+        let (at, last) = *self.recent.back()?;
+        // Tras una pausa pudo moverlo la persona: se empieza de nuevo.
+        if now.saturating_duration_since(last) > Duration::from_millis(500) {
+            *self = Self::default();
+            return None;
+        }
+        // Windows tarda un poco en aplicar el primero.
+        let since = self.looked.unwrap_or(self.recent.front()?.1);
+        (now.saturating_duration_since(since) >= Self::EVERY).then_some(at)
+    }
+
+    fn look(&mut self, cursor: (i32, i32), now: Instant) -> u32 {
+        self.looked = Some(now);
+        let near = |p: (i32, i32)| (p.0 - cursor.0).abs() <= 40 && (p.1 - cursor.1).abs() <= 40;
+        self.times = if self.recent.iter().any(|(p, _)| near(*p)) { 0 } else { self.times + 1 };
+        self.times
+    }
+}
+
 /// Aplica en este PC los eventos que manda el que ayuda.
 pub struct Injector {
     enabled: bool,
@@ -79,10 +120,8 @@ pub struct Injector {
     /// Última ventana en primer plano que se comprobó, y si se avisó por ella.
     checked_window: isize,
     self_elevated: bool,
-    /// Último sitio al que se mandó el puntero y cuándo, para ver si se queda ahí.
-    sent: Option<((i32, i32), Instant)>,
-    /// Veces seguidas que el puntero no estaba donde se dejó.
-    strayed: u32,
+    /// Para ver si el puntero se queda donde se manda.
+    stray: Stray,
     strayed_logged: Option<Instant>,
     /// Pantalla del último evento y dónde estaba el puntero en ella (de 0 a 1).
     monitor: Option<Monitor>,
@@ -100,7 +139,7 @@ impl Default for Injector {
 impl Injector {
     /// Empieza con el control permitido.
     pub fn new() -> Self {
-        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), sent: None, strayed: 0, strayed_logged: None, monitor: None, last_move: None, behind: false }
+        Self { enabled: true, pressed: PressedRegistry::default(), last_seq: None, checked_window: 0, self_elevated: process_is_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false), stray: Stray::default(), strayed_logged: None, monitor: None, last_move: None, behind: false }
     }
 
     /// Permiso de control. Al quitarlo se suelta todo y se ignora lo que llegue.
@@ -150,9 +189,19 @@ impl Injector {
                 let (px, py) = norm_to_pixel(x, y, monitor);
                 note_point(px, py);
                 self.check_stray(monitor);
-                self.sent = Some(((px, py), Instant::now()));
+                self.stray.sent((px, py), Instant::now());
                 let (ax, ay) = pixel_to_absolute(px, py, &VirtualDesk::current());
                 send(&[mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)]);
+                None
+            }
+            InputEvent::MoveBy { dx, dy } => {
+                (self.last_move, self.behind) = (None, false);
+                self.stray = Stray::default();
+                super::note_move(ev, monitor);
+                if (dx, dy) != (0, 0) {
+                    super::relative::note(dx, dy);
+                    send(&[mouse(dx, dy, 0, MOUSEEVENTF_MOVE)]);
+                }
                 None
             }
             InputEvent::Button { .. } | InputEvent::Key { .. } if panel_guard(ev, false).is_some() => Some(InputNotice::ProtectedPanel),
@@ -201,19 +250,15 @@ impl Injector {
     /// (por ejemplo un juego que lo encierra en su ventana), queda en el registro quién
     /// está delante, y se quita el encierro si no deja llegar a donde se pide.
     fn check_stray(&mut self, monitor: &Monitor) {
-        let Some(((x, y), at)) = self.sent else { return };
-        let waited = at.elapsed();
-        // Windows tarda un poco en aplicarlo; y si pasó mucho, pudo moverlo la persona.
-        if waited < Duration::from_millis(12) || waited > Duration::from_millis(500) {
+        let now = Instant::now();
+        let Some((x, y)) = self.stray.due(now) else { return };
+        let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        if unsafe { GetCursorInfo(&mut ci) } == 0 {
             return;
         }
-        let mut pt = POINT { x: 0, y: 0 };
-        if unsafe { GetCursorPos(&mut pt) } == 0 || ((pt.x - x).abs() <= 40 && (pt.y - y).abs() <= 40) {
-            self.strayed = 0;
-            return;
-        }
-        self.strayed += 1;
-        if self.strayed < 5 {
+        let pt = ci.ptScreenPos;
+        // Escondido puede ser un juego: se deja tiempo a que `game_mouse` lo reconozca.
+        if self.stray.look((pt.x, pt.y), now) < if ci.flags == 0 { 40 } else { 5 } {
             return;
         }
         let mut clip = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -321,6 +366,7 @@ fn on_protected_panel() -> bool {
         match *LAST_POINT.lock().unwrap() {
             Some((x, y)) => pt = POINT { x, y },
             None => {
+                super::relative::settle();
                 if GetCursorPos(&mut pt) == 0 {
                     return false;
                 }
@@ -419,7 +465,7 @@ fn window_exe(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
 }
 
 /// ¿La ventana es de un proceso elevado (administrador)?
-fn window_is_elevated(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+pub(super) fn window_is_elevated(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
@@ -439,7 +485,7 @@ fn window_is_elevated(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
 
 /// `Some(true)` si el proceso está elevado; `None` si no se pudo leer su token porque
 /// no nos deja (acceso denegado). Otros errores cuentan como no elevado.
-fn process_is_elevated(process: HANDLE) -> Option<bool> {
+pub(super) fn process_is_elevated(process: HANDLE) -> Option<bool> {
     unsafe {
         let mut token: HANDLE = std::ptr::null_mut();
         if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
@@ -499,6 +545,28 @@ mod tests {
             let (px, py) = norm_to_pixel(x, y, &m);
             let (ax, ay) = pixel_to_absolute(px, py, &vd);
             assert_eq!((windows_pixel(ax, 0, 3840), windows_pixel(ay, 0, 1080)), (px, py));
+        }
+    }
+
+    /// Con movimientos cada 4 ms (y cada 16, los de la versión anterior) se nota que otro
+    /// programa tiene el puntero en una esquina.
+    #[test]
+    fn se_nota_que_el_puntero_esta_encerrado() {
+        for gap in [4, 16] {
+            let run = |cursor: &dyn Fn(i32) -> (i32, i32)| {
+                let (mut s, start, mut worst) = (Stray::default(), Instant::now(), 0);
+                for i in 0..(400 / gap) {
+                    let now = start + Duration::from_millis((i * gap) as u64);
+                    if s.due(now).is_some() {
+                        worst = worst.max(s.look(cursor(i), now));
+                    }
+                    s.sent((300 + i * gap * 3, 500), now);
+                }
+                worst
+            };
+            assert!(run(&|_| (0, 0)) >= 20, "cada {gap} ms");
+            // Donde se mandó, aunque vaya un poco por detrás: no es nada.
+            assert_eq!(run(&|i| (300 + (i - 2).max(0) * gap * 3, 500)), 0);
         }
     }
 

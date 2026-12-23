@@ -85,6 +85,8 @@ impl Injector {
                 self.last_seq = Some(seq);
                 g.pointer(monitor, x, y);
             }
+            // Solo se piden desde Windows (ver `game_mouse`).
+            InputEvent::MoveBy { .. } => {}
             InputEvent::Button { .. } | InputEvent::Key { .. } if panel_guard(ev, false).is_some() => return Some(InputNotice::LocalPanel),
             InputEvent::Button { button, down } => {
                 if down {

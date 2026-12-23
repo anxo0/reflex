@@ -15,7 +15,7 @@ pub fn server_url() -> String {
 }
 
 /// STUN para descubrir la dirección pública: gratis y sin cuenta.
-pub const STUN_SERVER: &str = "stun.cloudflare.com:3478";
+pub const STUN_SERVERS: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
 
 /// Cada cuánto se manda el latido al servidor (lo contesta Cloudflare sin despertar
 /// el objeto, ver `server/src/shard.ts`).

@@ -48,6 +48,7 @@ Las muestras de `src/iphone/aac/testdata/` son una señal de prueba sintética c
 | subtle | BSD 3-Clause |
 | if-addrs | MIT o BSD 3-Clause |
 | base64 | MIT o Apache-2.0 |
+| Definiciones de NVENC (`nvEncodeAPI.h`), tomadas del crate `nvidia-video-codec-sdk` 0.4.0 | MIT, © NVIDIA Corporation y © 2023 Viliam Vadocz |
 
 rustls, rustls-webpki, ring, untrusted, subtle, webpki-roots y base64 también los usa Reflex a través de `ureq`, e if-addrs a través de `mdns-sd`; se listan aquí porque Reflex Desk depende de ellos directamente.
 

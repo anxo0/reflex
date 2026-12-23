@@ -10,6 +10,10 @@ use crate::capture::Monitor;
 use crate::input::{InputEvent, MouseButton};
 
 #[cfg(windows)]
+mod relative;
+#[cfg(windows)]
+pub use self::relative::can_reach;
+#[cfg(windows)]
 mod win;
 #[cfg(windows)]
 pub use self::win::{EXTRA_INFO, Injector, panel_guard};
@@ -125,11 +129,19 @@ fn note_point(x: i32, y: i32) {
     *LAST_POINT.lock().unwrap() = Some((x, y));
 }
 
+/// Último sitio al que el otro PC llevó el ratón.
+#[cfg(windows)]
+pub fn last_point() -> Option<(i32, i32)> {
+    *LAST_POINT.lock().unwrap()
+}
+
 /// Anota a dónde lleva el ratón un evento (para cuando lo aplica la copia elevada).
 pub fn note_move(ev: &InputEvent, monitor: &Monitor) {
     if let InputEvent::Move { x, y, .. } = *ev {
         let (px, py) = norm_to_pixel(x, y, monitor);
         note_point(px, py);
+    } else if let InputEvent::MoveBy { .. } = *ev {
+        *LAST_POINT.lock().unwrap() = None;
     }
 }
 

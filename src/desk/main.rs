@@ -49,7 +49,23 @@ mod clipboard;
 #[cfg(any(windows, target_os = "linux"))]
 mod codec;
 #[cfg(any(windows, target_os = "linux"))]
+mod cursor;
+#[cfg(any(windows, target_os = "linux"))]
+mod game_mouse;
+#[cfg(windows)]
+mod gpu_decode;
+#[cfg(windows)]
+mod gpu_encode;
+#[cfg(windows)]
+mod nvenc;
+#[cfg(windows)]
+mod nvenc_sys;
+#[cfg(any(windows, target_os = "linux"))]
+mod pace;
+#[cfg(any(windows, target_os = "linux"))]
 mod config;
+#[cfg(any(windows, target_os = "linux"))]
+mod health;
 #[cfg(any(windows, target_os = "linux"))]
 mod identity;
 #[cfg(any(windows, target_os = "linux"))]
@@ -71,6 +87,8 @@ mod protocol;
 #[cfg(any(windows, target_os = "linux"))]
 mod rtc;
 #[cfg(any(windows, target_os = "linux"))]
+mod router;
+#[cfg(any(windows, target_os = "linux"))]
 mod signal;
 #[cfg(any(windows, target_os = "linux"))]
 mod sound;
@@ -80,6 +98,8 @@ mod store;
 mod secret;
 #[cfg(any(windows, target_os = "linux"))]
 mod session_io;
+#[cfg(any(windows, target_os = "linux"))]
+mod soft_encode;
 #[cfg(any(windows, target_os = "linux"))]
 mod stream;
 #[cfg(any(windows, target_os = "linux"))]
@@ -106,6 +126,7 @@ fn main() -> eframe::Result<()> {
     logs::install_crash_log();
     i18n::init();
     platform::start_menu_shortcut();
+    router::prepare();
     let size = eframe::egui::vec2(1320.0, 920.0);
     #[cfg(target_os = "linux")]
     let size = match capture::monitors().iter().find(|m| m.primary) {

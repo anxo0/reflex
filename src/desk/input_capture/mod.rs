@@ -2,9 +2,11 @@
 //!
 //! Ratón: lo da egui. `PointerTranslator` convierte los eventos de puntero del
 //! fotograma (posición sobre el rectángulo de la imagen, botones, rueda) a `InputEvent`.
+//! En Windows, los movimientos los da `MouseCapture` sin esperar al fotograma.
 //! Teclado: `KeyboardCapture`, en el archivo de cada sistema.
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 
@@ -12,6 +14,10 @@ use crate::input::{InputEvent, MouseButton};
 
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_mouse;
+#[cfg(windows)]
+pub use self::win_mouse::{Area, MouseCapture, set_window};
 #[cfg(windows)]
 pub use self::win::{KeyboardCapture, attach_window};
 #[cfg(target_os = "linux")]
@@ -26,13 +32,35 @@ const POINTS_PER_NOTCH: f32 = 40.0;
 /// Pasos de rueda por página.
 const NOTCHES_PER_PAGE: f32 = 3.0;
 
+/// El último movimiento mandado y su número. Uno solo para todo el que mande movimientos:
+/// el otro PC descarta los que llegan con un número viejo.
+#[derive(Default)]
+pub struct MoveLog {
+    seq: u32,
+    last: Option<(f32, f32)>,
+}
+
+impl MoveLog {
+    /// El movimiento a `p`, o nada si el puntero ya está ahí.
+    fn next(&mut self, p: (f32, f32)) -> Option<InputEvent> {
+        if self.last == Some(p) {
+            return None;
+        }
+        self.last = Some(p);
+        self.seq = self.seq.wrapping_add(1);
+        Some(InputEvent::Move { x: p.0, y: p.1, seq: self.seq })
+    }
+}
+
+/// Hay que tenerlo cogido hasta haber mandado: el orden de los números es el de salida.
+pub type SharedMoves = Arc<Mutex<MoveLog>>;
+
 /// Convierte el puntero de egui en `InputEvent` para el monitor que se ve en la imagen.
 /// Guarda los botones pulsados (para soltarlos aunque se suelten fuera de la imagen),
 /// el número de secuencia de los movimientos y los restos de rueda.
 #[derive(Default)]
 pub struct PointerTranslator {
-    seq: u32,
-    last: Option<(f32, f32)>,
+    moves: SharedMoves,
     pressed: HashSet<MouseButton>,
     wheel_rest: (f32, f32),
 }
@@ -40,6 +68,11 @@ pub struct PointerTranslator {
 impl PointerTranslator {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// El contador de movimientos, para compartirlo con `MouseCapture`.
+    pub fn moves(&self) -> SharedMoves {
+        self.moves.clone()
     }
 
     /// Lee los eventos de puntero del fotograma. `image` es el rectángulo (en puntos de
@@ -51,27 +84,41 @@ impl PointerTranslator {
     /// Igual que `translate`, a partir de la lista de eventos y la posición del puntero.
     pub fn translate_events(&mut self, events: &[egui::Event], hover: Option<egui::Pos2>, image: egui::Rect) -> Vec<InputEvent> {
         let mut out = Vec::new();
+        self.send_events(events, hover, image, true, |ev| out.push(ev));
+        out
+    }
+
+    /// Lo mismo, mandándolo sobre la marcha sin que otro movimiento se cuele en medio. Sin
+    /// `moves`, los movimientos los manda otro y aquí solo salen los de los botones.
+    pub fn send_events(&mut self, events: &[egui::Event], hover: Option<egui::Pos2>, image: egui::Rect, moves: bool, mut send: impl FnMut(InputEvent)) {
         if image.width() <= 0.0 || image.height() <= 0.0 {
-            return out;
+            return;
         }
+        let log = self.moves.clone();
+        let mut log = log.lock().unwrap();
+        let mut send_move = |pos: egui::Pos2, send: &mut dyn FnMut(InputEvent)| {
+            if let Some(ev) = log.next(normalize(pos, image)) {
+                send(ev);
+            }
+        };
         for ev in events {
             match ev {
                 egui::Event::PointerMoved(pos) => {
                     // Fuera de la imagen solo seguimos el puntero si se está arrastrando.
-                    if image.contains(*pos) || !self.pressed.is_empty() {
-                        self.push_move(normalize(*pos, image), &mut out);
+                    if moves && (image.contains(*pos) || !self.pressed.is_empty()) {
+                        send_move(*pos, &mut send);
                     }
                 }
                 egui::Event::PointerButton { pos, button, pressed, .. } => {
                     let b = map_button(*button);
                     if *pressed {
                         if image.contains(*pos) && self.pressed.insert(b) {
-                            self.push_move(normalize(*pos, image), &mut out);
-                            out.push(InputEvent::Button { button: b, down: true });
+                            send_move(*pos, &mut send);
+                            send(InputEvent::Button { button: b, down: true });
                         }
                     } else if self.pressed.remove(&b) {
-                        self.push_move(normalize(*pos, image), &mut out);
-                        out.push(InputEvent::Button { button: b, down: false });
+                        send_move(*pos, &mut send);
+                        send(InputEvent::Button { button: b, down: false });
                     }
                 }
                 egui::Event::MouseWheel { unit, delta, .. } => {
@@ -93,13 +140,12 @@ impl PointerTranslator {
                     self.wheel_rest.0 -= dx;
                     self.wheel_rest.1 -= dy;
                     if dx != 0.0 || dy != 0.0 {
-                        out.push(InputEvent::Wheel { dx: dx as i32, dy: dy as i32 });
+                        send(InputEvent::Wheel { dx: dx as i32, dy: dy as i32 });
                     }
                 }
                 _ => {}
             }
         }
-        out
     }
 
     /// Botones que siguen pulsados en el otro PC, para soltarlos (al perder el foco,
@@ -115,15 +161,16 @@ impl PointerTranslator {
     pub fn dragging(&self) -> bool {
         !self.pressed.is_empty()
     }
+}
 
-    fn push_move(&mut self, p: (f32, f32), out: &mut Vec<InputEvent>) {
-        if self.last == Some(p) {
-            return;
-        }
-        self.last = Some(p);
-        self.seq = self.seq.wrapping_add(1);
-        out.push(InputEvent::Move { x: p.0, y: p.1, seq: self.seq });
-    }
+/// Si el puntero se ha movido en este fotograma.
+pub fn moved(events: &[egui::Event]) -> bool {
+    events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_)))
+}
+
+/// Cuántas veces se ha pulsado o soltado un botón en este fotograma.
+pub fn button_events(events: &[egui::Event]) -> u32 {
+    events.iter().filter(|e| matches!(e, egui::Event::PointerButton { .. })).count() as u32
 }
 
 /// Posición dentro de la imagen, de 0 a 1 y recortada a los bordes.
@@ -185,6 +232,25 @@ mod tests {
             rect(),
         );
         assert_eq!(out, vec![InputEvent::Move { x: 0.5, y: 0.5, seq: 1 }, InputEvent::Move { x: 1.0, y: 1.0, seq: 2 }]);
+    }
+
+    #[test]
+    fn un_solo_contador_para_todos() {
+        let mut t = PointerTranslator::new();
+        let other = t.moves();
+        assert_eq!(other.lock().unwrap().next((0.1, 0.1)), Some(InputEvent::Move { x: 0.1, y: 0.1, seq: 1 }));
+        assert_eq!(other.lock().unwrap().next((0.1, 0.1)), None);
+        // Los movimientos los manda otro: de aquí solo salen los de los botones.
+        let mut out = Vec::new();
+        t.send_events(&[Event::PointerMoved(pos2(110.0, 60.0)), btn(200.0, 100.0, PointerButton::Primary, true)], None, rect(), false, |e| out.push(e));
+        assert_eq!(out, vec![InputEvent::Move { x: 0.5, y: 0.5, seq: 2 }, InputEvent::Button { button: MouseButton::Left, down: true }]);
+        // El otro lo movió después: soltar en el mismo sitio de antes tiene que volver a él.
+        other.lock().unwrap().next((0.9, 0.9));
+        let out = t.translate_events(&[btn(200.0, 100.0, PointerButton::Primary, false)], None, rect());
+        assert_eq!(out, vec![InputEvent::Move { x: 0.5, y: 0.5, seq: 4 }, InputEvent::Button { button: MouseButton::Left, down: false }]);
+        // La vuelta del contador.
+        other.lock().unwrap().seq = u32::MAX;
+        assert_eq!(other.lock().unwrap().next((0.2, 0.2)), Some(InputEvent::Move { x: 0.2, y: 0.2, seq: 0 }));
     }
 
     #[test]

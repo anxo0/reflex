@@ -22,7 +22,7 @@ mod linux;
 pub use self::linux::MouseWatch;
 
 /// Cuánto tiene que estar quieto el ratón de la persona para que lo recupere el otro.
-pub const HOLD: Duration = Duration::from_secs(3);
+pub const HOLD: Duration = Duration::from_millis(1500);
 
 /// Última vez que la persona de delante usó su ratón.
 #[derive(Default)]
@@ -75,6 +75,11 @@ impl Turn {
                 self.away = false;
                 vec![ev]
             }
+            // Dentro de un juego: el clic no debe llevar antes el puntero a ningún sitio.
+            InputEvent::MoveBy { .. } => {
+                (self.last_move, self.away) = (None, false);
+                if self.busy { Vec::new() } else { vec![ev] }
+            }
             InputEvent::Button { down: true, .. } | InputEvent::Wheel { .. } => {
                 if self.busy {
                     return Vec::new();
@@ -126,9 +131,9 @@ mod tests {
     }
 
     #[test]
-    fn la_persona_manda_hasta_3_segundos_despues() {
+    fn la_persona_manda_hasta_segundo_y_medio_despues() {
         let t = Instant::now();
-        let s = Duration::from_secs;
+        let ms = Duration::from_millis;
         let mut turn = Turn::default();
         assert_eq!(turn.update(None, t), None);
         assert_eq!(turn.filter(mv(1)), vec![mv(1)]);
@@ -137,10 +142,10 @@ mod tests {
         // El teclado y soltar sí pasan.
         let key = InputEvent::Key { sc: 30, extended: false, down: true };
         assert_eq!((turn.filter(key.clone()), turn.filter(click(false))), (vec![key], vec![click(false)]));
-        // Se mueve otra vez a los 2 s: los 3 s vuelven a empezar.
-        assert_eq!(turn.update(Some(t + s(2)), t + s(4)), None);
+        // Se mueve otra vez al segundo: el segundo y medio vuelve a empezar.
+        assert_eq!(turn.update(Some(t + ms(1000)), t + ms(2400)), None);
         assert!(turn.filter(mv(3)).is_empty());
-        assert_eq!(turn.update(Some(t + s(2)), t + s(5)), Some(false));
+        assert_eq!(turn.update(Some(t + ms(1000)), t + ms(2500)), Some(false));
         assert_eq!(turn.filter(mv(4)), vec![mv(4)]);
     }
 
