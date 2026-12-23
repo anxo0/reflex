@@ -62,6 +62,8 @@ mod input_inject;
 mod linux;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod local_mouse;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod overlay;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

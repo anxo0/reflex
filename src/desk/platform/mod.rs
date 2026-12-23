@@ -21,6 +21,20 @@ pub const SYSTEM_ASKS: bool = cfg!(target_os = "linux");
 /// vienen de él. En Windows el gancho de teclado se las queda antes.
 pub const KEYS_REACH_WINDOW: bool = !cfg!(windows);
 
+/// Si los atajos que se queda el sistema necesitan un permiso para llegar al otro PC.
+pub fn shortcuts_need_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    return !crate::mac::access::accessibility();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Abre la página del sistema donde se da ese permiso.
+pub fn ask_shortcuts_permission() {
+    #[cfg(target_os = "macos")]
+    crate::mac::access::ask_accessibility();
+}
+
 pub fn share_state() -> ShareState {
     #[cfg(target_os = "linux")]
     {

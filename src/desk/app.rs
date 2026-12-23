@@ -124,6 +124,8 @@ pub struct DeskApp {
     island_seen: Option<Instant>,
     /// Último aviso de ventana de administrador sin cerrar (sesión).
     session_warning: Option<String>,
+    /// Ya se ha contestado al aviso del permiso para los atajos (ver `platform`).
+    shortcuts_answered: bool,
     /// Última imagen de la pantalla de cada equipo (`None`: no hay).
     thumbs: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     /// Menú de los tres puntos abierto: equipo, posición y fotograma en que se abrió.
@@ -236,6 +238,7 @@ impl DeskApp {
             show_numbers: Vec::new(),
             island_seen: None,
             session_warning: None,
+            shortcuts_answered: false,
             thumbs: Default::default(),
             menu: None,
             renaming: None,
@@ -1690,6 +1693,13 @@ impl DeskApp {
                 if ui::edge_tab(ui, p, area, n.kind, n.icon, &n.text, true) {
                     self.notices.pop();
                 }
+            } else if control && !self.shortcuts_answered && crate::platform::shortcuts_need_permission() {
+                let text = tr("Cmd+Tab y otros atajos de macOS se quedan en este Mac. Para mandarlos al otro PC, permite Accesibilidad.", "Cmd+Tab and other macOS shortcuts stay on this Mac. To send them to the other PC, allow Accessibility.");
+                let (open, close) = ui::edge_tab_action(ui, p, area, ToastKind::Normal, Icon::Info, text, Some(tr("Abrir Ajustes", "Open Settings")), true);
+                if open {
+                    crate::platform::ask_shortcuts_permission();
+                }
+                self.shortcuts_answered = open || close;
             } else if remote_perms.is_some() && !control {
                 ui::edge_tab(ui, p, area, ToastKind::Normal, Icon::Eye, tr("Solo puedes ver. No te han dejado usar el ratón ni el teclado.", "View only. You haven't been given mouse and keyboard control."), false);
             }
