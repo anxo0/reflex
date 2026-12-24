@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 /// Si este PC sabe pintar el puntero aparte (en Ubuntu, de momento, va en la imagen).
 pub const SUPPORTED: bool = cfg!(windows);
+/// Si sabe pintar el del otro. El Mac todavía no manda el suyo, pero este sí lo pinta.
+pub const DRAWS: bool = cfg!(any(windows, target_os = "macos"));
 
 #[derive(Serialize, Deserialize)]
 struct Can {

@@ -525,6 +525,7 @@ fn decode_loop(gpu: bool, rx: Receiver<Vec<u8>>, shown: &Mutex<Shown>, ask_keyfr
     let (mut frames, mut bytes, mut decode_time, mut stats_at) = (0u32, 0usize, Duration::ZERO, Instant::now());
     let mut waiting: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let mut last_shown = Instant::now();
+    let mut size = (0, 0);
     // Tras vaciar la cola no vale nada hasta el siguiente fotograma clave.
     let mut skip_to_key = false;
     // Lo que se tarda en descomprimir una que se enseña, y lo último que se le dijo al otro PC.
@@ -574,6 +575,10 @@ fn decode_loop(gpu: bool, rx: Receiver<Vec<u8>>, shown: &Mutex<Shown>, ask_keyfr
             last_picture = Instant::now();
             if show {
                 last_shown = last_picture;
+                if size != (spare.width, spare.height) {
+                    size = (spare.width, spare.height);
+                    crate::logs::log(format!("Vídeo: llega a {}x{}", size.0, size.1));
+                }
                 let ms = (last_picture - t0).as_secs_f32() * 1000.0;
                 pace = if pace == 0.0 { ms } else { pace * 0.95 + ms * 0.05 };
                 let can = ((900.0 / pace.max(1.0)) as u32).clamp(10, 60);

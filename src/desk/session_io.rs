@@ -672,7 +672,7 @@ impl DataHook for SessionIo {
         }
         if self.role != Role::Helped {
             // Se repite hasta que contesta: el primero puede llegar antes de tiempo.
-            if crate::cursor::SUPPORTED && self.said_can.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            if crate::cursor::DRAWS && self.said_can.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                 let answered = self.shared.remote_pointer.lock().unwrap().shape.is_some();
                 self.said_can = Some(Instant::now() + if answered { Duration::from_secs(3600) } else { Duration::ZERO });
                 if !answered {
