@@ -1756,7 +1756,7 @@ impl DeskApp {
                     self.notices.pop();
                 }
             } else if control && !self.shortcuts_answered && crate::platform::shortcuts_need_permission() {
-                let text = tr("Cmd+Tab y otros atajos de macOS se quedan en este Mac. Para mandarlos al otro PC, permite Accesibilidad.", "Cmd+Tab and other macOS shortcuts stay on this Mac. To send them to the other PC, allow Accessibility.");
+                let text = tr("Cmd+Tab y otros atajos de macOS se quedan en este Mac. Para mandarlos al otro PC, falta un permiso.", "Cmd+Tab and other macOS shortcuts stay on this Mac. Sending them to the other PC needs a permission.");
                 let (open, close) = ui::edge_tab_action(ui, p, area, ToastKind::Normal, Icon::Info, text, Some(tr("Abrir Ajustes", "Open Settings")), true);
                 if open {
                     crate::platform::ask_shortcuts_permission();
@@ -2425,6 +2425,14 @@ impl DeskApp {
                 if share == (crate::platform::ShareState::Ready { control: true }) {
                     let note = if perms.control { tr("Puede usarlos", "Allowed") } else { tr("Solo puede mirar", "View only") };
                     ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut perms.control, Icon::Cursor, tr("Ratón y teclado", "Mouse and keyboard"), note);
+                } else if cfg!(target_os = "macos") {
+                    // Falta un permiso que se da en Ajustes: con el color de un botón, para que se vea.
+                    let mut idle = true;
+                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut idle, Icon::Cursor, tr("Falta el permiso del ratón y teclado", "Mouse and keyboard need permission"), tr("Pulsa y activa Reflex Desk en la lista", "Click and turn on Reflex Desk in the list"));
+                    if !idle {
+                        perms.control = true;
+                        crate::platform::ask_share_again();
+                    }
                 } else {
                     // Se compartió la pantalla sin activar el control en el aviso del sistema.
                     let mut on = false;
@@ -2958,7 +2966,7 @@ impl DeskApp {
                 });
             }
             if control {
-                setting_row(ui, p, panel_w, tr("Permiso para el ratón y el teclado", "Permission for mouse and keyboard"), tr("Se llama Accesibilidad. Sin él, quien entre solo puede mirar.", "It's called Accessibility. Without it, others can only watch."), |ui| {
+                setting_row(ui, p, panel_w, tr("Permiso para el ratón y el teclado", "Permission for mouse and keyboard"), tr("Sin él, quien entre solo puede mirar. Activa Reflex Desk en la lista que se abre.", "Without it, others can only watch. Turn on Reflex Desk in the list that opens."), |ui| {
                     if Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Quiet).show(ui, p).clicked() {
                         crate::platform::ask_shortcuts_permission();
                     }
@@ -3083,7 +3091,7 @@ fn missing_permissions_note(control: bool) -> Option<&'static str> {
     match crate::platform::missing_permissions() {
         (true, no_control) if no_control && control => Some(tr("Este Mac aún no tiene permiso para enseñar la pantalla ni para que otro lo use. Al aceptar te diremos dónde darlo.", "This Mac doesn't have permission yet to share its screen or let others use it. After you accept, we'll show you where to allow it.")),
         (true, _) => Some(tr("Este Mac aún no tiene permiso para enseñar la pantalla. Al aceptar te diremos dónde darlo.", "This Mac doesn't have permission yet to share its screen. After you accept, we'll show you where to allow it.")),
-        (false, true) if control => Some(tr("Para usar el ratón y el teclado falta el permiso de Accesibilidad. Al aceptar te diremos dónde darlo.", "Mouse and keyboard control needs the Accessibility permission. After you accept, we'll show you where to allow it.")),
+        (false, true) if control => Some(tr("Para usar el ratón y el teclado falta un permiso de macOS. Al aceptar te diremos dónde darlo.", "Mouse and keyboard control needs a macOS permission. After you accept, we'll show you where to allow it.")),
         _ => None,
     }
 }

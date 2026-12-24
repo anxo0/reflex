@@ -18,6 +18,8 @@ use crate::gpu_encode::GpuEncoder;
 use crate::health::Beat;
 #[cfg(target_os = "linux")]
 use crate::linux::gpu_encode::GpuEncoder;
+#[cfg(target_os = "macos")]
+use crate::mac::gpu_encode::GpuEncoder;
 use crate::rtc::RtcEvent;
 use crate::soft_encode::SoftEncoder;
 
@@ -149,7 +151,7 @@ struct Encoding {
     cpu: Option<SoftEncoder>,
     /// Milisegundos que tarda el procesador en una imagen, suavizados.
     cpu_ms: f32,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     gpu: Option<GpuEncoder>,
     /// Fallos de la tarjeta: con 3 se deja de usar en esta sesión.
     gpu_failures: u32,
@@ -165,7 +167,7 @@ impl Encoding {
         Self {
             cpu: None,
             cpu_ms: 0.0,
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             gpu: None,
             gpu_failures: 0,
             changed: Instant::now(),
@@ -259,7 +261,7 @@ impl Encoding {
     }
 
     /// Con la tarjeta gráfica. Si no puede, esta misma imagen la hace el procesador.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn card_or_cpu(&mut self, frame: &Frame, target: u32, fps: f32, key: bool) -> anyhow::Result<Vec<u8>> {
         const RATE: u32 = 60;
         // El codificador reparte la tasa entre 60 imágenes: si van menos, más para cada una.
@@ -327,7 +329,7 @@ pub type SwitchHandle = Arc<std::sync::Mutex<Option<Switch>>>;
 
 /// Si esta imagen se intenta con la tarjeta. `gpu`: lo que dicen los ajustes.
 fn wants_card(gpu: bool, pointer_apart: bool, failures: u32) -> bool {
-    gpu && (pointer_apart || cfg!(target_os = "linux")) && failures < 3
+    gpu && (pointer_apart || cfg!(any(target_os = "linux", target_os = "macos"))) && failures < 3
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -383,9 +385,9 @@ fn send_loop(current: &Mutex<Monitor>, gpu: bool, dxgi: bool, pointer_apart: &At
         }
         // La tarjeta no pinta el puntero: solo se usa si el otro PC lo pinta por su cuenta.
         let apart = pointer_apart.load(Ordering::Relaxed);
-        // En Linux ya viene dentro, y la captura es la misma para la tarjeta y el procesador.
+        // En Linux y en Mac ya viene dentro, y la captura es la misma para la tarjeta y el procesador.
         let want_gpu = wants_card(gpu, apart, enc.gpu_failures);
-        let other_capture = want_gpu != on_gpu && !cfg!(target_os = "linux");
+        let other_capture = want_gpu != on_gpu && !cfg!(any(target_os = "linux", target_os = "macos"));
         on_gpu = want_gpu;
         if other_capture || apart != was_apart {
             was_apart = apart;
@@ -412,7 +414,7 @@ fn send_loop(current: &Mutex<Monitor>, gpu: bool, dxgi: bool, pointer_apart: &At
         let now = Instant::now();
         // Tasa objetivo: el 85 % de lo estimado, dentro de unos márgenes. Aunque se quiera la
         // tarjeta, la imagen puede llegar por memoria (sin DXGI) y la hace el procesador.
-        let gpu_shot = !matches!(shot, Shot::Mem(_)) || cfg!(target_os = "linux") && on_gpu;
+        let gpu_shot = !matches!(shot, Shot::Mem(_)) || cfg!(any(target_os = "linux", target_os = "macos")) && on_gpu;
         let max = if gpu_shot { MAX_BITRATE_GPU } else { MAX_BITRATE };
         let target = (estimate.load(Ordering::Relaxed) * 85 / 100).clamp(MIN_BITRATE, max) as u32;
         let fps = fps_for(target as u64, gpu_shot, enc.cpu_top()).min(max_fps.load(Ordering::Relaxed) as f32);
@@ -427,7 +429,7 @@ fn send_loop(current: &Mutex<Monitor>, gpu: bool, dxgi: bool, pointer_apart: &At
         tried += 1;
         beat.at(if gpu_shot { "codificar con la tarjeta" } else { "codificar con el procesador" });
         let encoded = match shot {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Shot::Mem(f) if on_gpu => enc.card_or_cpu(f, target, fps, key).map(|b| vec![b]),
             Shot::Mem(f) => enc.cpu(f, target, fps, key).map(|b| vec![b]),
             #[cfg(windows)]
@@ -456,10 +458,10 @@ fn send_loop(current: &Mutex<Monitor>, gpu: bool, dxgi: bool, pointer_apart: &At
         if stats_at.elapsed() > Duration::from_secs(10) {
             let secs = stats_at.elapsed().as_secs_f32();
             let per = encode_time.as_secs_f32() * 1000.0 / tried.max(1) as f32;
-            // En Linux la tarjeta puede haber fallado y seguir el procesador.
-            #[cfg(target_os = "linux")]
+            // En Linux y en Mac la tarjeta puede haber fallado y seguir el procesador.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let by_card = gpu_shot && enc.gpu.is_some();
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let by_card = gpu_shot;
             let note = format!("Vídeo enviado: {:.0} fps, {} kbps de {} posibles, {per:.1} ms por imagen al codificar ({})", frames as f32 / secs, (bytes as f32 * 8.0 / secs / 1000.0) as u32, target / 1000, if by_card { "tarjeta" } else { "procesador" });
             crate::logs::log(&note);
@@ -638,7 +640,7 @@ mod watch_tests {
             assert!(!wants_card(false, apart, failures));
         }
         assert!(wants_card(true, true, 0) && !wants_card(true, true, 3));
-        assert_eq!(wants_card(true, false, 0), cfg!(target_os = "linux"));
+        assert_eq!(wants_card(true, false, 0), cfg!(any(target_os = "linux", target_os = "macos")));
     }
 
     #[test]

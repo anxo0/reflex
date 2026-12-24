@@ -26,9 +26,9 @@ use crate::mac::access;
 
 const MAX_DISPLAYS: usize = 16;
 
-/// Ancho máximo de la imagen. Una pantalla Retina entera no la codifica a tiempo el
-/// procesador, y macOS la reduce mejor que nosotros.
-const MAX_WIDTH: usize = 1920;
+/// Ancho máximo de la imagen. Las pantallas Retina pasan de ahí, y macOS las reduce mejor
+/// que nosotros.
+const MAX_WIDTH: usize = crate::codec::MAX_WIDTH;
 
 pub fn monitors() -> Vec<Monitor> {
     let mut ids: [CGDirectDisplayID; MAX_DISPLAYS] = [0; MAX_DISPLAYS];
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn la_imagen_cabe_y_tiene_los_lados_pares() {
-        assert_eq!(image_size(3456, 2234), (1920, 1240));
+        assert_eq!(image_size(3456, 2234), (2560, 1654));
         assert_eq!(image_size(1920, 1080), (1920, 1080));
         assert_eq!(image_size(1367, 769), (1366, 768));
     }
