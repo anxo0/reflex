@@ -126,6 +126,8 @@ pub struct Call {
     pub io: Option<Arc<crate::session_io::Shared>>,
     /// Ajuste «usar la tarjeta gráfica».
     pub use_gpu: bool,
+    /// Lo mismo, para enseñar esta pantalla (ver `Settings::sends_with_card`).
+    pub send_gpu: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Para lo que llega sin parar (imagen y puntero): basta con pintar una vez.
     pub wake_picture: Arc<dyn Fn() + Send + Sync>,
@@ -144,7 +146,7 @@ pub struct Context<'a> {
 
 impl Call {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true, audio: true }, screens: None, finished: Vec::new(), io: None, use_gpu: true, wake_picture: wake.clone(), wake }
+        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true, audio: true }, screens: None, finished: Vec::new(), io: None, use_gpu: true, send_gpu: !cfg!(target_os = "linux"), wake_picture: wake.clone(), wake }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -402,7 +404,7 @@ impl Call {
                         match monitor {
                             Some(m) => {
                                 sent_monitor = Some(m.clone());
-                                Media::Sending(crate::stream::Sender::start(m, self.use_gpu, shared.pointer_apart.clone(), session.video_sink(), {
+                                Media::Sending(crate::stream::Sender::start(m, self.send_gpu, shared.pointer_apart.clone(), session.video_sink(), {
                                     let say = session.data_sink();
                                     move |note: &str| say(crate::rtc::Channel::Ctl, crate::health::encode(note))
                                 }))

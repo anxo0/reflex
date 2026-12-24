@@ -126,6 +126,8 @@ pub struct DeskApp {
     show_numbers: Vec<ScreenNumber>,
     /// Última vez que el ratón estuvo arriba, en pantalla completa (para la barra).
     island_seen: Option<Instant>,
+    /// Paquetes que faltan para usar la tarjeta gráfica (solo Linux).
+    packages: Vec<&'static str>,
     /// Último aviso de ventana de administrador sin cerrar (sesión).
     session_warning: Option<String>,
     /// Ya se ha contestado al aviso del permiso para los atajos (ver `platform`).
@@ -270,6 +272,10 @@ impl DeskApp {
             numbers_hover: None,
             show_numbers: Vec::new(),
             island_seen: None,
+            #[cfg(target_os = "linux")]
+            packages: crate::linux::gpu_encode::missing_packages(),
+            #[cfg(not(target_os = "linux"))]
+            packages: Vec::new(),
             session_warning: None,
             shortcuts_answered: false,
             thumbs: Default::default(),
@@ -501,6 +507,7 @@ impl DeskApp {
         }
         let was_live = matches!(self.call.state, State::Live { .. });
         self.call.use_gpu = self.store.settings.use_gpu;
+        self.call.send_gpu = self.store.settings.sends_with_card();
         let _ = self.call.poll_session();
         if !was_live {
             if let State::Live { role: Role::Helped, .. } = self.call.state {
@@ -2839,6 +2846,8 @@ impl DeskApp {
         let mut go_new_code = false;
         let mut copied = false;
         let mut screens_off = false;
+        let mut command_copied = false;
+        let packages = &self.packages;
         let s = &mut self.store.settings;
 
         section(ui, p, tr("Este PC", "This PC"), tr("Así te ven los demás cuando les pides entrar o te tienen guardado.", "How you appear to other people when you connect or when they save your PC."), two_cols, panel_w, false, |ui| {
@@ -2919,6 +2928,21 @@ impl DeskApp {
                     changed = true;
                 }
             });
+            if cfg!(target_os = "linux") {
+                setting_row(ui, p, panel_w, tr("Enviar tu pantalla con la tarjeta gráfica (en pruebas)", "Share your screen using the graphics card (experimental)"), tr("Puede bajar el retardo. Desactívalo si los demás ven mal tu pantalla. Se aplica en la siguiente conexión.", "Can reduce the delay. Turn it off if others see your screen with glitches. Applies from the next connection."), |ui| {
+                    if ui::switch(ui, p, &mut s.linux_card_encode, false, true).changed() {
+                        changed = true;
+                    }
+                });
+            }
+            if !packages.is_empty() && s.linux_card_encode {
+                setting_row(ui, p, panel_w, tr("Falta un paso para usarla", "One more step to use it"), tr("Copia el comando, pégalo en la Terminal y vuelve a abrir Reflex Desk.", "Copy the command, paste it into Terminal and reopen Reflex Desk."), |ui| {
+                    if Button::new(tr("Copiar comando", "Copy command"), Variant::Quiet).show(ui, p).clicked() {
+                        ui.ctx().copy_text(format!("sudo apt install {}", packages.join(" ")));
+                        command_copied = true;
+                    }
+                });
+            }
         });
 
         section(ui, p, tr("Portapapeles", "Clipboard"), tr("Lo que viene marcado al aceptar a alguien. Lo puedes cambiar en cada conexión.", "The default when you accept someone. You can change it for each connection."), two_cols, panel_w, false, |ui| {
@@ -2953,6 +2977,9 @@ impl DeskApp {
         if go_new_code {
             self.confirm_new_code = true;
             self.view = View::Home;
+        }
+        if command_copied {
+            self.notice(tr("Comando copiado.", "Command copied."), ToastKind::Ok, Icon::Check);
         }
         if copied {
             self.notice(tr("Diagnóstico copiado.", "Diagnostics copied."), ToastKind::Ok, Icon::Check);

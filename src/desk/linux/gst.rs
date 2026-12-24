@@ -51,6 +51,11 @@ struct Api {
     unmap: unsafe extern "C" fn(Ptr, *mut MapInfo),
     error_free: unsafe extern "C" fn(*mut GError),
     free: unsafe extern "C" fn(Ptr),
+    set_arg: unsafe extern "C" fn(Ptr, *const c_char, *const c_char),
+    find_factory: unsafe extern "C" fn(*const c_char) -> Ptr,
+    send_event: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
+    /// Solo para codificar: sin ella, lo demás sigue.
+    key_event: Option<unsafe extern "C" fn(u64, c_int, u32) -> Ptr>,
 }
 
 const STATE_NULL: c_int = 1;
@@ -95,6 +100,10 @@ fn load() -> Result<Api> {
             unmap: f!(gst, "gst_buffer_unmap"),
             error_free: f!(glib, "g_error_free"),
             free: f!(glib, "g_free"),
+            set_arg: f!(gst, "gst_util_set_object_arg"),
+            find_factory: f!(gst, "gst_element_factory_find"),
+            send_event: f!(gst, "gst_element_send_event"),
+            key_event: open("libgstvideo-1.0.so.0").ok().and_then(|l| l.get(b"gst_video_event_new_upstream_force_key_unit\0").ok().map(|s| *s)),
         })
     }
 }
@@ -115,13 +124,29 @@ unsafe fn take_error(api: &Api, e: *mut GError) -> String {
     }
 }
 
+/// Si este PC tiene ese elemento de GStreamer.
+pub fn has_element(name: &str) -> bool {
+    let (Ok(api), Ok(name)) = (api(), CString::new(name)) else { return false };
+    unsafe {
+        let f = (api.find_factory)(name.as_ptr());
+        if !f.is_null() {
+            (api.object_unref)(f);
+        }
+        !f.is_null()
+    }
+}
+
 /// Una tubería con un extremo nuestro llamado `s`: un `appsink` del que se lee o un
-/// `appsrc` en el que se escribe.
+/// `appsrc` en el que se escribe. Si tiene los dos, el `appsrc` se llama `in` y lo que haya en
+/// medio, `e`.
 pub struct Pipeline {
     writes: bool,
     api: &'static Api,
     pipe: Ptr,
     sink: Ptr,
+    /// Nulos si no los hay.
+    src: Ptr,
+    middle: Ptr,
 }
 
 // GStreamer admite usar los elementos desde cualquier hilo.
@@ -129,6 +154,11 @@ unsafe impl Send for Pipeline {}
 
 impl Pipeline {
     pub fn play(description: &str) -> Result<Self> {
+        Self::open(description, &[])
+    }
+
+    /// Como `play`, con los ajustes de `e` puestos antes de arrancar (ver [`Self::set`]).
+    pub fn open(description: &str, props: &[(&str, &str)]) -> Result<Self> {
         let api = api()?;
         let text = CString::new(description)?;
         unsafe {
@@ -143,10 +173,12 @@ impl Pipeline {
                 bail!("GStreamer: {e}");
             }
             let sink = (api.get_by_name)(pipe, c"s".as_ptr());
-            let p = Self { writes: description.starts_with("appsrc"), api, pipe, sink };
+            let (src, middle) = ((api.get_by_name)(pipe, c"in".as_ptr()), (api.get_by_name)(pipe, c"e".as_ptr()));
+            let p = Self { writes: description.starts_with("appsrc"), api, pipe, sink, src, middle };
             if sink.is_null() {
                 bail!("GStreamer: la tubería no tiene salida");
             }
+            props.iter().for_each(|(name, value)| p.set(name, value));
             if (api.set_state)(pipe, STATE_PLAYING) == 0 {
                 bail!("GStreamer: {}", p.error().unwrap_or_else(|| "no arranca".into()));
             }
@@ -171,6 +203,21 @@ impl Pipeline {
         }
     }
 
+    /// Cambia un ajuste de `e`. Si no existe o no admite el valor, no pasa nada.
+    pub fn set(&self, name: &str, value: &str) {
+        if let (false, Ok(name), Ok(value)) = (self.middle.is_null(), CString::new(name), CString::new(value)) {
+            unsafe { (self.api.set_arg)(self.middle, name.as_ptr(), value.as_ptr()) };
+        }
+    }
+
+    /// Pide a `e` que la siguiente imagen sea un fotograma clave.
+    pub fn force_key(&self) {
+        if let Some(event) = self.api.key_event {
+            // Sube desde la salida hasta el codificador. Sin hora: cuanto antes. Con las cabeceras.
+            unsafe { (self.api.send_event)(self.sink, event(u64::MAX, 1, 0)) };
+        }
+    }
+
     /// Bytes escritos que aún no ha recogido la tubería.
     pub fn queued(&self) -> usize {
         unsafe { (self.api.level)(self.sink) as usize }
@@ -184,7 +231,7 @@ impl Pipeline {
                 return false;
             }
             (self.api.buffer_fill)(b, 0, data.as_ptr(), data.len());
-            (self.api.push)(self.sink, b) == 0 // se queda con el bloque
+            (self.api.push)(if self.src.is_null() { self.sink } else { self.src }, b) == 0 // se queda con el bloque
         }
     }
 
@@ -222,8 +269,10 @@ impl Drop for Pipeline {
     fn drop(&mut self) {
         unsafe {
             (self.api.set_state)(self.pipe, STATE_NULL);
-            if !self.sink.is_null() {
-                (self.api.object_unref)(self.sink);
+            for part in [self.sink, self.src, self.middle] {
+                if !part.is_null() {
+                    (self.api.object_unref)(part);
+                }
             }
             (self.api.object_unref)(self.pipe);
         }
