@@ -327,8 +327,10 @@ impl Drop for LoopbackCapture {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 type CaptureStream = cpal::Stream;
+#[cfg(target_os = "macos")]
+type CaptureStream = crate::capture::SoundStream;
 
 /// En Linux la captura y la reproducción van en un hilo, que termina al soltar esto.
 #[cfg(target_os = "linux")]
@@ -476,10 +478,14 @@ fn capture_thread(shared: &CaptureShared, mut encoder: OpusEncoder, on_packet: &
     }
 }
 
-/// En Mac el sonido se cogerá con ScreenCaptureKit. No por cpal, que pide otro permiso.
+/// En Mac, con ScreenCaptureKit y el permiso de la pantalla. No por cpal, que pide otro.
 #[cfg(target_os = "macos")]
 fn open_capture() -> Result<OpenCapture> {
-    bail!("en Mac todavía no se captura el sonido")
+    let (tx, rx) = mpsc::channel();
+    let broken = Arc::new(AtomicBool::new(false));
+    let stream = crate::capture::SoundStream::open(SAMPLE_RATE, tx, broken.clone())?;
+    log("Sonido: capturando la salida del Mac");
+    Ok(OpenCapture { _stream: stream, rx, broken, resampler: Resampler::new(SAMPLE_RATE as f64, SAMPLE_RATE as f64) })
 }
 
 #[cfg(windows)]

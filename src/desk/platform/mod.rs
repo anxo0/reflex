@@ -75,6 +75,19 @@ pub fn missing_permissions() -> (bool, bool) {
     (false, false)
 }
 
+/// Si macOS pregunta cada vez que se comparte lo copiado, o ya no lo deja.
+pub fn clipboard_asks() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::clipboard::asks_every_time();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+pub fn ask_clipboard_permission() {
+    #[cfg(target_os = "macos")]
+    crate::mac::access::open_clipboard_page();
+}
+
 /// Solo hace falta en Mac.
 #[cfg(not(target_os = "macos"))]
 pub fn reopen_after_exit() {}

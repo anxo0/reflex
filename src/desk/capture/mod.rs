@@ -8,7 +8,7 @@ pub use self::win::{Capturer, GpuFrame, cursor_shape, dxgi_monitors, monitors};
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use self::mac::{Capturer, GpuFrame, monitors};
+pub use self::mac::{Capturer, GpuFrame, SoundStream, monitors};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

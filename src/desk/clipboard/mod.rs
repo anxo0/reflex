@@ -36,7 +36,7 @@ pub use self::win::ClipboardSync;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use self::mac::ClipboardSync;
+pub use self::mac::{ClipboardSync, asks_every_time};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -61,6 +61,9 @@ pub enum ClipboardEvent {
     /// El texto copiado pasa de `MAX_TEXT_BYTES`: no se manda y hay que avisar a
     /// quien lo copió («El texto copiado es demasiado grande para pasarlo»).
     TooBig { bytes: usize },
+    /// macOS no deja leer lo que se copia: hay que avisar de dónde se permite.
+    #[cfg(target_os = "macos")]
+    Refused,
 }
 
 /// Por qué no se pudo escribir en el portapapeles lo que llegó del otro PC.

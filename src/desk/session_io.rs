@@ -437,6 +437,8 @@ impl SessionIo {
                 }
             }
             ClipboardEvent::TooBig { .. } => notices.notice(tr("Lo que has copiado es demasiado grande para pasarlo al otro PC (más de 1 MB).", "What you copied is too large to share with the other PC (over 1 MB).")),
+            #[cfg(target_os = "macos")]
+            ClipboardEvent::Refused => notices.notice(tr("macOS no deja pasar lo que copias al otro PC. Se permite en los Ajustes de Reflex Desk.", "macOS isn't letting you share what you copy with the other PC. You can allow it in Reflex Desk's Settings.")),
         }) {
             Ok(c) => Some(Arc::new(c)),
             Err(e) => {

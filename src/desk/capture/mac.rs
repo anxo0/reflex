@@ -2,8 +2,12 @@
 //! píxeles: es en lo que macOS coloca las pantallas y el puntero, y con Retina un punto son
 //! varios píxeles.
 //!
+//! De aquí sale también el sonido del Mac, que va con el mismo permiso que la pantalla.
+//!
 //! Para el chip de Apple la imagen llega ya en NV12 y no pasa por el procesador.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,8 +18,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_graphics::{CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGGetActiveDisplayList, CGMainDisplayID, kCGColorSpaceSRGB, kCGDisplayStreamYCbCrMatrix_ITU_R_601_4};
+use objc2_core_audio_types::{kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved};
 use objc2_core_foundation::CFRetained;
-use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_core_media::{CMAudioFormatDescriptionGetStreamBasicDescription, CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
     CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVReturnSuccess,
@@ -100,6 +105,9 @@ fn image_size(w: usize, h: usize, max: usize) -> (usize, usize) {
 struct Inbox {
     state: Mutex<State>,
     news: Condvar,
+    /// Por dónde sale el sonido, si es lo que se captura, y si se ha parado.
+    sound: Option<Mutex<SoundOut>>,
+    broken: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -112,6 +120,7 @@ struct State {
 impl Inbox {
     fn stop(&self, why: String) {
         self.state.lock().unwrap().stopped = Some(why);
+        self.broken.store(true, Ordering::Relaxed);
         self.news.notify_all();
     }
 }
@@ -128,6 +137,12 @@ define_class!(
     unsafe impl SCStreamOutput for Output {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn output(&self, _stream: &SCStream, sample: &CMSampleBuffer, _kind: SCStreamOutputType) {
+            if let Some(out) = &self.ivars().sound {
+                if let Some(s) = stereo(sample) {
+                    out.lock().unwrap().push(s);
+                }
+                return;
+            }
             // Si no ha cambiado nada, llega sin imagen.
             if let Some(f) = frame(sample) {
                 self.ivars().state.lock().unwrap().frame = Some(f);
@@ -222,8 +237,8 @@ unsafe impl Send for Shareable<Retained<SCShareableContent>> {}
 const ANSWER: Duration = Duration::from_secs(5);
 
 impl Stream {
-    fn open(m: &Monitor, card: bool, pointer: bool) -> Result<Self> {
-        let id = display_id(m).context("esa pantalla no tiene número")?;
+    /// Todo lo de una pantalla.
+    fn filter(id: CGDirectDisplayID) -> Result<Retained<SCContentFilter>> {
         let (tx, rx) = std::sync::mpsc::channel();
         let got = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
             // SAFETY: macOS da uno de los dos, válido durante la llamada.
@@ -236,8 +251,15 @@ impl Stream {
             SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, true, &got);
             let content = rx.recv_timeout(ANSWER).context("macOS no dice qué pantallas hay")?.map_err(|e| anyhow!("{e}"))?.0;
             let display = content.displays().iter().find(|d| d.displayID() == id).context("esa pantalla ya no está")?;
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new());
+            Ok(SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new()))
+        }
+    }
 
+    fn open(m: &Monitor, card: bool, pointer: bool) -> Result<Self> {
+        let id = display_id(m).context("esa pantalla no tiene número")?;
+        let filter = Self::filter(id)?;
+        // SAFETY: son ajustes con los valores que documenta Apple.
+        unsafe {
             let mode = CGDisplayCopyDisplayMode(id);
             let (pw, ph) = (CGDisplayMode::pixel_width(mode.as_deref()), CGDisplayMode::pixel_height(mode.as_deref()));
             let max = if card { MAX_WIDTH } else { MAX_WIDTH_CPU };
@@ -257,15 +279,23 @@ impl Stream {
             config.setShowsCursor(pointer);
             config.setColorSpaceName(kCGColorSpaceSRGB);
 
-            let inbox = Arc::new(Inbox::default());
-            let output = Output::new(inbox.clone());
+            let s = Self::start(&filter, &config, SCStreamOutputType::Screen, Arc::new(Inbox::default()))?;
+            log(format!("Captura: imagen de {w}x{h}, con el puntero {}", if pointer { "dentro" } else { "aparte" }));
+            Ok(s)
+        }
+    }
+
+    fn start(filter: &SCContentFilter, config: &SCStreamConfiguration, kind: SCStreamOutputType, inbox: Arc<Inbox>) -> Result<Self> {
+        let output = Output::new(inbox.clone());
+        // SAFETY: como arriba.
+        unsafe {
             let queue = DispatchQueue::new("io.github.anxo0.ReflexDesk.captura", None);
-            let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &filter, &config, Some(ProtocolObject::from_ref(&*output)));
+            let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), filter, config, Some(ProtocolObject::from_ref(&*output)));
             let sink: &ProtocolObject<dyn SCStreamOutput> = ProtocolObject::from_ref(&*output);
             let mut error: *mut NSError = std::ptr::null_mut();
-            let added: bool = msg_send![&*stream, addStreamOutput: sink, type: SCStreamOutputType::Screen, sampleHandlerQueue: &*queue, error: &mut error];
+            let added: bool = msg_send![&*stream, addStreamOutput: sink, type: kind, sampleHandlerQueue: &*queue, error: &mut error];
             if !added {
-                bail!("macOS no deja leer la imagen: {}", error.as_ref().map(describe).unwrap_or_default());
+                bail!("macOS no deja capturar: {}", error.as_ref().map(describe).unwrap_or_default());
             }
             let i = inbox.clone();
             let started = RcBlock::new(move |error: *mut NSError| {
@@ -274,7 +304,6 @@ impl Stream {
                 }
             });
             stream.startCaptureWithCompletionHandler(Some(&started));
-            log(format!("Captura: imagen de {w}x{h}, con el puntero {}", if pointer { "dentro" } else { "aparte" }));
             Ok(Self { stream, inbox, _output: output, _queue: queue, _awake: Awake::new() })
         }
     }
@@ -291,6 +320,86 @@ impl Drop for Stream {
         unsafe { self.stream.stopCaptureWithCompletionHandler(Some(&done)) };
         let _ = rx.recv_timeout(Duration::from_secs(1));
     }
+}
+
+/// Un silencio más corto que esto sí se manda: un hueco en medio parecería un corte de la red.
+const QUIET: Duration = Duration::from_millis(300);
+
+/// Por dónde sale el sonido, y cuándo sonó algo por última vez.
+struct SoundOut {
+    tx: Sender<Vec<f32>>,
+    heard: Option<Instant>,
+}
+
+impl SoundOut {
+    fn push(&mut self, data: Vec<f32>) {
+        if data.iter().any(|v| *v != 0.0) {
+            self.heard = Some(Instant::now());
+        }
+        if self.heard.is_some_and(|t| t.elapsed() < QUIET) {
+            let _ = self.tx.send(data);
+        }
+    }
+}
+
+/// Lo que suena en el Mac, sin lo que suena en Reflex Desk: si no, al ayudar a otro Mac
+/// volvería su propio sonido.
+pub struct SoundStream(#[allow(dead_code)] Stream);
+
+impl SoundStream {
+    /// Por `tx` sale en estéreo intercalado; en silencio no sale nada. `broken`: se ha parado y
+    /// hay que volver a abrirlo.
+    pub fn open(rate: u32, tx: Sender<Vec<f32>>, broken: Arc<AtomicBool>) -> Result<Self> {
+        if access::stopped() {
+            bail!("se ha dejado de compartir desde la barra de menús");
+        }
+        if !access::screen() {
+            bail!("falta el permiso de Grabación de pantalla");
+        }
+        let filter = Stream::filter(CGMainDisplayID())?;
+        let inbox = Inbox { sound: Some(Mutex::new(SoundOut { tx, heard: None })), broken, ..Default::default() };
+        // SAFETY: son ajustes con los valores que documenta Apple.
+        let config = unsafe {
+            let c = SCStreamConfiguration::new();
+            c.setCapturesAudio(true);
+            c.setExcludesCurrentProcessAudio(true);
+            c.setSampleRate(rate as isize);
+            c.setChannelCount(2);
+            // La imagen no se usa: lo más pequeña y espaciada posible.
+            c.setWidth(2);
+            c.setHeight(2);
+            c.setMinimumFrameInterval(CMTime::new(60, 1));
+            c
+        };
+        Ok(Self(Stream::start(&filter, &config, SCStreamOutputType::Audio, Arc::new(inbox))?))
+    }
+}
+
+/// El sonido de `sample` en estéreo intercalado.
+fn stereo(sample: &CMSampleBuffer) -> Option<Vec<f32>> {
+    // SAFETY: macOS da un búfer válido, y se copia lo que dice medir.
+    unsafe {
+        let format = sample.format_description()?;
+        let f = CMAudioFormatDescriptionGetStreamBasicDescription(&format).as_ref()?;
+        let (flags, channels) = (f.mFormatFlags, f.mChannelsPerFrame as usize);
+        if flags & kAudioFormatFlagIsFloat == 0 || f.mBitsPerChannel != 32 || channels == 0 {
+            return None;
+        }
+        let data = sample.data_buffer()?;
+        let mut raw = vec![0f32; data.data_length() / 4];
+        if raw.is_empty() || data.copy_data_bytes(0, raw.len() * 4, std::ptr::NonNull::new(raw.as_mut_ptr())?.cast()) != 0 {
+            return None;
+        }
+        Some(interleaved(&raw, channels, flags & kAudioFormatFlagIsNonInterleaved != 0))
+    }
+}
+
+/// `apart`: primero todo el canal izquierdo y luego todo el derecho.
+fn interleaved(raw: &[f32], channels: usize, apart: bool) -> Vec<f32> {
+    let n = raw.len() / channels;
+    let right = channels.min(2) - 1;
+    let at = |i: usize, c: usize| if apart { raw[c * n + i] } else { raw[i * channels + c] };
+    (0..n).flat_map(|i| [at(i, 0), at(i, right)]).collect()
 }
 
 pub struct Capturer {
@@ -367,6 +476,13 @@ mod tests {
         let list = monitors();
         assert!(list.iter().filter(|m| m.primary).count() <= 1);
         assert!(list.iter().all(|m| m.width > 0 && m.height > 0 && display_id(m).is_some()));
+    }
+
+    #[test]
+    fn el_sonido_sale_intercalado() {
+        assert_eq!(interleaved(&[1.0, 2.0, 3.0, -1.0, -2.0, -3.0], 2, true), [1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
+        assert_eq!(interleaved(&[1.0, -1.0, 2.0, -2.0], 2, false), [1.0, -1.0, 2.0, -2.0]);
+        assert_eq!(interleaved(&[1.0, 2.0], 1, true), [1.0, 1.0, 2.0, 2.0]);
     }
 
     #[test]

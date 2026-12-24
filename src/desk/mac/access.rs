@@ -20,10 +20,14 @@ unsafe extern "C" {
 }
 
 /// Lo último que dijo macOS y cuándo: se pregunta muchas veces por segundo.
-struct Known(Mutex<Option<(bool, Instant)>>);
+pub struct Known(Mutex<Option<(bool, Instant)>>);
 
 impl Known {
-    fn get(&self, ask: impl Fn() -> bool) -> bool {
+    pub const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    pub fn get(&self, ask: impl Fn() -> bool) -> bool {
         let mut k = self.0.lock().unwrap();
         match *k {
             Some((v, t)) if t.elapsed() < Duration::from_millis(500) => v,
@@ -33,7 +37,7 @@ impl Known {
 }
 
 pub fn accessibility() -> bool {
-    static KNOWN: Known = Known(Mutex::new(None));
+    static KNOWN: Known = Known::new();
     // SAFETY: no recibe nada.
     KNOWN.get(|| unsafe { AXIsProcessTrusted() != 0 })
 }
@@ -41,7 +45,7 @@ pub fn accessibility() -> bool {
 /// Permiso de Grabación de pantalla. Dado con la app abierta, macOS no suele contarlo hasta
 /// que se vuelve a abrir.
 pub fn screen() -> bool {
-    static KNOWN: Known = Known(Mutex::new(None));
+    static KNOWN: Known = Known::new();
     KNOWN.get(|| CGPreflightScreenCaptureAccess())
 }
 
@@ -68,6 +72,11 @@ fn open_page(name: &str) {
     if let Err(e) = std::process::Command::new("/usr/bin/open").arg(page).status() {
         log(format!("No se pudo abrir Ajustes del Sistema: {e}"));
     }
+}
+
+/// La página donde se elige si la app puede leer lo que se copia.
+pub fn open_clipboard_page() {
+    open_page("Privacy_Pasteboard");
 }
 
 /// Apunta la app en la lista de Accesibilidad y abre esa página.

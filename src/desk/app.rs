@@ -2972,6 +2972,13 @@ impl DeskApp {
                     }
                 });
             }
+            if crate::platform::clipboard_asks() {
+                setting_row(ui, p, panel_w, tr("Permiso para el portapapeles", "Permission for the clipboard"), tr("Para que lo que copies pase al otro PC sin que macOS pregunte cada vez, elige «Permitir» en Reflex Desk.", "To share what you copy without macOS asking every time, choose “Allow” for Reflex Desk."), |ui| {
+                    if Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Quiet).show(ui, p).clicked() {
+                        crate::platform::ask_clipboard_permission();
+                    }
+                });
+            }
         });
 
         section(ui, p, tr("Conexiones rápidas", "Quick connections"), tr("Los equipos que aparecen en el inicio.", "The PCs on your home screen."), two_cols, panel_w, false, |ui| {
