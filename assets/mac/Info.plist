@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Datos de Reflex Desk.app. empaquetar.sh pone la versión. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.anxo0.ReflexDesk</string>
+	<key>CFBundleName</key>
+	<string>Reflex Desk</string>
+	<key>CFBundleDisplayName</key>
+	<string>Reflex Desk</string>
+	<key>CFBundleExecutable</key>
+	<string>ReflexDesk</string>
+	<key>CFBundleIconFile</key>
+	<string>ReflexDesk</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>0.0.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>es</string>
+	</array>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>To connect directly to the other computer when both are on the same network.</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright (C) 2026 anxo0. GPL-3.0-or-later</string>
+</dict>
+</plist>

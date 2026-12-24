@@ -221,7 +221,11 @@ impl DeskApp {
         if std::env::args().any(|a| a == crate::platform::AT_START) {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
-        if store.settings.autostart && !cfg!(debug_assertions) {
+        #[cfg(target_os = "macos")]
+        let misplaced = crate::update::mac::misplaced();
+        #[cfg(not(target_os = "macos"))]
+        let misplaced = false;
+        if store.settings.autostart && !cfg!(debug_assertions) && !misplaced {
             crate::platform::refresh_autostart();
         }
         let view = if cfg!(debug_assertions) && std::env::var("REFLEX_DESK_VISTA").is_ok_and(|v| v == "ajustes") { View::Settings } else { View::Home };
@@ -251,7 +255,7 @@ impl DeskApp {
             request_h: 0.0,
             confirm_new_code: false,
             adding: None,
-            notices: debug_notice(),
+            notices: if misplaced { vec![move_me()] } else { debug_notice() },
             copied_at: None,
             updater: crate::update::Updater::start(cc.egui_ctx.clone()),
             started: Instant::now(),
@@ -3102,7 +3106,6 @@ fn row(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui)) {
     ui.allocate_exact_size(vec2(w - 56.0, h), Sense::hover());
 }
 
-/// Fila de ajuste con título y nota a la izquierda y el control a la derecha.
 /// Lo que macOS va a pedir al aceptar, si falta algún permiso.
 fn missing_permissions_note(control: bool) -> Option<&'static str> {
     match crate::platform::missing_permissions() {
@@ -3113,6 +3116,7 @@ fn missing_permissions_note(control: bool) -> Option<&'static str> {
     }
 }
 
+/// Fila de ajuste con título y nota a la izquierda y el control a la derecha.
 fn setting_row(ui: &mut Ui, p: &Palette, w: f32, title: &str, note: &str, control: impl FnOnce(&mut Ui)) {
     let inner_w = w - 56.0;
     let top = ui.cursor().min;
@@ -3260,6 +3264,12 @@ impl DeskApp {
             }
         });
     }
+}
+
+/// En Mac, si se ha abierto desde el `.dmg`.
+fn move_me() -> Notice {
+    let text = tr("Arrastra Reflex Desk a Aplicaciones y ábrelo ahí.", "Drag Reflex Desk to Applications and open it there.");
+    Notice { text: text.into(), kind: ToastKind::Warn, icon: Icon::TriangleAlert, until: Instant::now() + Duration::from_secs(600) }
 }
 
 pub fn duration_text(seconds: u64) -> String {

@@ -12,9 +12,10 @@ Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` 
 | Su versión | `src/desk/VERSION` |
 | El servidor que presenta a los dos PC | `server/` (con su README) |
 | Icono y manifiesto de Windows | `assets/desk*` |
-| Módulos compartidos con Reflex | `src/app_id.rs`, `h264.rs`, `i18n.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` |
+| Datos de la app de Mac y su `.dmg` | `assets/mac/` |
+| Módulos compartidos con Reflex | `src/app_id.rs`, `h264.rs`, `i18n.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` (en Mac, también `update_mac.rs`) |
 | Diseño y plan de partida | `docs/superpowers/` |
-| Compilación y releases | `.github/workflows/ci.yml` (jobs `desk-cache`, `desk`, `desk-linux` y `desk-linux-publish`) |
+| Compilación y releases | `.github/workflows/ci.yml` (jobs `desk-cache`, `desk`, `desk-linux`, `desk-mac` y los que publican) |
 
 `src/iphone/`, `src/android/`, `android/` e `installer/` son de Reflex, no de Reflex Desk.
 
@@ -37,12 +38,13 @@ Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` 
 | `overlay/` | Las ventanas que van encima de la pantalla (marco y números) |
 | `platform/` | Arranque con el PC, acceso del menú, nombre del PC y permiso del sistema |
 | `linux/` | Lo que solo usa Linux: portales del escritorio, GStreamer, teclado y ventana de Wayland |
+| `mac/` | Lo que solo usa el Mac: permisos, teclado, puntero y VideoToolbox |
 | `admin.rs` | Permiso de administrador (una copia elevada que solo aplica ratón y teclado) |
 | `clipboard/`, `sound.rs` | Portapapeles y sonido |
-| `identity.rs`, `secret/` | El código de 9 cifras y la clave del PC (cifrada en Windows; en Linux, en un archivo que solo lee el usuario) |
+| `identity.rs`, `secret/` | El código de 9 cifras y la clave del PC (cifrada en Windows; en Mac, en el llavero; en Linux, en un archivo que solo lee el usuario) |
 | `store.rs`, `config.rs` | Lo que se recuerda entre aperturas; servidor y tiempos fijos |
 
-En las carpetas, `mod.rs` tiene lo común y `win.rs` y `linux.rs` lo de cada sistema.
+En las carpetas, `mod.rs` tiene lo común y `win.rs`, `linux.rs` y `mac.rs` lo de cada sistema.
 
 ## Idiomas
 
@@ -58,32 +60,48 @@ Límites conocidos:
 - No hay marco azul en la pantalla: el aviso lo pone el propio escritorio.
 - Falta probarlo con varias pantallas, con escala y en más equipos.
 
-## Llevarlo a Mac
+## macOS (beta)
 
-En Mac `ReflexDesk` se compila, pero solo muestra un aviso y se cierra: en `main.rs` los módulos llevan `#[cfg(any(windows, target_os = "linux"))]`, y sus librerías están en `Cargo.toml` en las secciones de cada sistema.
+Para macOS 13 o posterior en Macs con chip de Apple. Es el mismo programa: las partes de Mac están en `mac.rs` dentro de cada carpeta y en `src/desk/mac/`.
 
-Hay que añadir un `mac.rs` en estas carpetas, con las mismas funciones que `win.rs` y `linux.rs`:
+| Parte | Con qué |
+|---|---|
+| `capture/`, y el sonido del Mac | ScreenCaptureKit |
+| `mac/gpu_encode.rs` | VideoToolbox (el chip de Apple). Si falla, OpenH264 en el procesador, sin tocar nada |
+| `input_inject/`, `input_capture/`, `local_mouse/` | `CGEvent` y `CGEventTap` |
+| `mac/keymap.rs` | De los códigos de tecla de Windows, que son los que viajan, a los de Mac y al revés |
+| `clipboard/` | `NSPasteboard` |
+| `secret/` | El llavero |
+| `overlay/` | Ventanas de AppKit por encima de la barra de menús, que `capture/` quita de la imagen |
+| `platform/` | Arranque con un agente en `~/Library/LaunchAgents` |
 
-| Carpeta o archivo | En Windows usa | En Mac haría falta |
-|---|---|---|
-| `capture/` | DXGI y GDI | ScreenCaptureKit, con el permiso de grabar la pantalla |
-| `input_inject/` | `SendInput` | `CGEvent`, con el permiso de accesibilidad |
-| `input_capture/` | Gancho de teclado de Windows | Un `CGEventTap` |
-| `local_mouse/` | Gancho de ratón de Windows | Un `CGEventTap` |
-| `clipboard/` | Portapapeles de Windows | `NSPasteboard` |
-| `sound.rs` | WASAPI | ScreenCaptureKit también da el sonido |
-| `secret/` | DPAPI | El llavero |
-| `overlay/`, `platform/` | Marco, números, arranque con el PC, borde de la ventana | Lo equivalente en AppKit |
-| `admin.rs` | UAC | Nada: es algo propio de Windows |
+Teclas, de un Mac a un PC: Command izquierda es Ctrl, Option es Alt y AltGr, Command derecha es la tecla Windows y Command+Tab es Alt+Tab. De un PC a un Mac: Ctrl izquierda es Command, Ctrl derecha o Windows izquierda es Control y Alt es Option.
 
-Además, `str0m` usa el cifrado de Windows (`wincrypto`) o, en Linux, `rust-crypto`; en Mac hay que elegir uno de los que ofrece.
+Permisos, que da siempre la persona en Ajustes del Sistema:
 
-Dos cosas del protocolo que conviene tener en cuenta:
+- **Grabación de pantalla:** para enseñar la pantalla y su sonido. macOS puede pedir que se reabra la app.
+- **Accesibilidad:** para que el otro use el ratón y el teclado, y para mandar atajos como Command+Tab.
+- **Portapapeles** (macOS 15.4 o posterior): macOS pregunta al compartir lo que se copia. Si se dice que no, no se vuelve a preguntar en esa conexión.
+- **Red local** (macOS 15 o posterior): para conectar directamente en la misma red.
 
-- **Teclas:** viajan como códigos de tecla de Windows (scancodes, ver `input.rs`). En Mac hay que traducirlos a los suyos.
-- **Compatibilidad:** los mensajes entre los dos equipos y con el servidor tienen que seguir siendo los mismos, para que todos los sistemas se entiendan.
+Límites conocidos:
 
-`call.rs`, `signal.rs`, `protocol.rs`, `rtc.rs`, `input.rs`, `store.rs`, `theme.rs` y `ui.rs` no llaman a Windows directamente.
+- Solo se comparte texto en el portapapeles. No se manda lo que los gestores de contraseñas marcan como secreto.
+- Si el cortafuegos de macOS bloquea las conexiones entrantes de Reflex Desk, puede no conectar.
+- El panel y el marco pueden no verse encima de otra app a pantalla completa. Siempre se puede cortar desde el aviso de la barra de menús de macOS.
+- Hay que abrirla desde Aplicaciones: desde el `.dmg` ni se actualiza ni puede abrirse al iniciar sesión.
+- Falta probarla entre dos Macs. Los Macs con Intel no tienen versión.
+
+### El instalador de Mac
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --bin ReflexDesk
+assets/mac/empaquetar.sh target/release/ReflexDesk salida
+```
+
+Deja `salida/ReflexDesk-macos-arm64.dmg`. Sin certificado lleva una firma local, que solo sirve para probar: macOS no deja abrirla sin permitirlo en Ajustes del Sistema y trata cada versión como otro programa, así que olvida los permisos. Las que se publican necesitan un certificado «Developer ID Application» y el visto bueno de Apple (ver `empaquetar.sh` y el job `desk-mac`).
+
+El actualizador solo cambia la app si la nueva la firma el mismo equipo de Apple (`src/update_mac.rs`). Con firma local solo abre la página de la versión.
 
 ## Compilar y probar
 
@@ -106,10 +124,10 @@ Para probar una llamada en un solo PC se abren dos copias con perfiles distintos
 
 ## Publicar una versión
 
-No hay instalador ni versión portable: se publican `ReflexDesk.exe` y `ReflexDesk-linux-x64`, que se añaden al menú de aplicaciones y se actualizan solos.
+En Windows y Linux no hay instalador ni versión portable: se publican `ReflexDesk.exe` y `ReflexDesk-linux-x64`, que se añaden al menú de aplicaciones y se actualizan solos. En Mac, `ReflexDesk-macos-arm64.dmg`, con la app para arrastrar a Aplicaciones; si su job falla, los otros dos salen igual.
 
 1. Cambia `src/desk/VERSION` y súbelo a `main`.
-2. Espera a que terminen bien los jobs de Windows, `desk-cache` y `desk-linux`.
+2. Espera a que terminen bien los jobs de Windows, `desk-cache`, `desk-linux` y `desk-mac`.
 3. Crea el tag `reflex-desk-v` seguido de la versión, por ejemplo `reflex-desk-v0.2.0`. Tiene que coincidir con `src/desk/VERSION`.
 
 El CI crea la release y actualiza `reflex-desk-latest`, de donde descarga el botón del README. Los tags `v*` son de Reflex.

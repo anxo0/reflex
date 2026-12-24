@@ -11,7 +11,9 @@
 //! - Reflex Desk en Linux, también un ejecutable suelto: descarga `ReflexDesk-linux-x64`,
 //!   comprueba su SHA-256, lo pone en lugar del actual y lo abre. Si no se puede escribir
 //!   en su carpeta, como en el punto siguiente.
-//! - Reflex en Linux, y macOS: abre la página de la versión para descargarla.
+//! - Reflex Desk en Mac, una `.app`: descarga `ReflexDesk-macos-arm64.dmg`, comprueba su
+//!   SHA-256 y que la firma el mismo equipo, y cambia una app por otra (ver `update_mac.rs`).
+//! - Reflex en Linux y en Mac: abre la página de la versión para descargarla.
 //!
 //! Lo comparten Reflex y Reflex Desk, que se publican en releases separadas: Reflex con
 //! tags `v0.1.8` y Reflex Desk con `reflex-desk-v0.1.9`, cada una con su versión. Cada app mira
@@ -53,6 +55,12 @@ const RELEASES: &str = "https://api.github.com/repos/anxo0/reflex/releases?per_p
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// Final del nombre del ejecutable de Linux en la release.
 const LINUX_SUFFIX: &str = "-linux-x64";
+/// Final del nombre de la imagen de Mac en la release.
+const MAC_SUFFIX: &str = "-macos-arm64.dmg";
+
+#[cfg(target_os = "macos")]
+#[path = "update_mac.rs"]
+pub mod mac;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -236,6 +244,8 @@ enum Install {
     WindowsExe,
     /// El ejecutable suelto de Reflex Desk, en una carpeta donde se puede escribir.
     LinuxExe,
+    /// La `.app` de Reflex Desk, firmada y en una carpeta donde se puede escribir.
+    MacApp,
     Other,
 }
 
@@ -244,6 +254,12 @@ impl Install {
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             let desk = crate::app_id::get().asset_prefix == crate::app_id::DESK.asset_prefix;
             if desk && linux_program().and_then(Path::parent).is_some_and(can_write) { Install::LinuxExe } else { Install::Other }
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            #[cfg(target_os = "macos")]
+            if crate::app_id::get().asset_prefix == crate::app_id::DESK.asset_prefix && mac::can_replace() {
+                return Install::MacApp;
+            }
+            Install::Other
         } else if !cfg!(windows) {
             Install::Other
         } else if crate::app_id::get().asset_prefix == crate::app_id::DESK.asset_prefix {
@@ -285,13 +301,13 @@ fn program_from(exe: PathBuf, appimage: Option<PathBuf>, appdir: Option<PathBuf>
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn can_write(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt as _;
     std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|d| unsafe { libc::access(d.as_ptr(), libc::W_OK | libc::X_OK) } == 0)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn can_write(_dir: &Path) -> bool {
     false
 }
@@ -310,6 +326,7 @@ fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str, t
         Install::WindowsPortable => Some(format!("{prefix}-windows-x64-portable.zip")),
         Install::WindowsExe => Some(format!("{prefix}.exe")),
         Install::LinuxExe => Some(format!("{prefix}{LINUX_SUFFIX}")),
+        Install::MacApp => Some(format!("{prefix}{MAC_SUFFIX}")),
         Install::Other => None,
     };
     let asset = wanted.and_then(|name| {
@@ -397,6 +414,11 @@ fn apply(asset: &Asset, file: &Path) -> Result<()> {
         let exe = linux_program().context(tr("no se sabe dónde está el programa", "couldn't find where the app is"))?;
         replace_linux(exe, file)?;
         restart(exe)
+    } else if asset.name.ends_with(MAC_SUFFIX) {
+        #[cfg(target_os = "macos")]
+        return mac::install(file);
+        #[cfg(not(target_os = "macos"))]
+        bail!("{}", tr("solo en Mac", "Mac only"))
     } else {
         replace_portable(file)
     }
@@ -491,6 +513,8 @@ fn cleanup_old_exe() {
     if cfg!(target_os = "linux") {
         linux_program(); // se apunta ya, antes de que se pueda cambiar el archivo
     }
+    #[cfg(target_os = "macos")]
+    mac::cleanup();
     if let Ok(exe) = std::env::current_exe()
         && let (Some(dir), Some(name)) = (exe.parent(), exe.file_name())
     {
@@ -522,6 +546,7 @@ mod tests {
                 asset("ReflexDesk.exe"),
                 asset("ReflexMirror-linux-x64"),
                 asset("ReflexDesk-linux-x64"),
+                asset("ReflexDesk-macos-arm64.dmg"),
             ],
         }
     }
@@ -577,6 +602,18 @@ mod tests {
         windows.assets.retain(|a| a.name == "ReflexDesk.exe");
         assert!(!newer_release(windows, "0.1.1", Install::LinuxExe, desk, "v").unwrap().can_install());
         assert!(!newer_release(gh("v0.2.0", None), "0.1.1", Install::LinuxExe, desk, "v").unwrap().can_install());
+    }
+
+    #[test]
+    fn desk_on_mac_picks_its_own_file() {
+        let desk = crate::app_id::DESK.asset_prefix;
+        let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::MacApp, desk, "v").unwrap();
+        assert!(r.installs_silently());
+        assert_eq!(r.asset.unwrap().name, "ReflexDesk-macos-arm64.dmg");
+        // Una release sin la de Mac: solo la página.
+        let mut others = gh("v0.2.0", Some(D));
+        others.assets.retain(|a| !a.name.ends_with(".dmg"));
+        assert!(!newer_release(others, "0.1.1", Install::MacApp, desk, "v").unwrap().can_install());
     }
 
     #[test]
