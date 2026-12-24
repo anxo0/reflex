@@ -396,6 +396,8 @@ impl eframe::App for DeskApp {
 
         if helped_live {
             self.panel_view(ui, &p, &mut acts);
+            #[cfg(target_os = "macos")]
+            crate::input_inject::note_free(self.panel_free.iter().map(|r| [r.min.x, r.min.y, r.width(), r.height()]).collect());
             if self.store.settings.show_frame && !crate::platform::SYSTEM_ASKS {
                 self.control_frame(&ctx, &p);
             }
@@ -1230,6 +1232,9 @@ impl DeskApp {
                 if crate::platform::SYSTEM_ASKS {
                     // El segundo aviso, el del escritorio, se explica antes de que salga.
                     let text = if perms.control { tr("Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla y activa el interruptor que permite controlarla.", "Your system will ask you to confirm. Select the screen and turn on the switch that allows remote control.") } else { tr("Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla que quieres enseñar.", "Your system will ask you to confirm. Select the screen you want to share.") };
+                    ui.add(egui::Label::new(ui::job(&[Run(text, font(14.0, Weight::Regular), p.on_brand_soft)], w)).wrap());
+                }
+                if let Some(text) = missing_permissions_note(perms.control) {
                     ui.add(egui::Label::new(ui::job(&[Run(text, font(14.0, Weight::Regular), p.on_brand_soft)], w)).wrap());
                 }
                 let note = if perms.control { tr("Al aceptar, Windows te pedirá confirmarlo", "Windows will ask you to confirm") } else { tr("Necesita el ratón y el teclado", "Requires mouse and keyboard control") };
@@ -2412,7 +2417,7 @@ impl DeskApp {
                 let y = r.top() + 76.0;
                 let share = crate::platform::share_state();
                 if !matches!(share, crate::platform::ShareState::Ready { .. }) {
-                    self.share_view(ui, p, Rect::from_min_max(pos2(x, y), pos2(x + w, r.bottom() - 90.0)), share);
+                    self.share_view(ui, p, Rect::from_min_max(pos2(x, y), pos2(x + w, r.bottom() - 90.0)), share, acts);
                 } else {
                 // Permisos: cada uno es un bloque que se pulsa.
                 let half = (w - 8.0) / 2.0;
@@ -2471,7 +2476,10 @@ impl DeskApp {
     /// Mientras el sistema no da su permiso: qué hay que hacer en su aviso, y volver a
     /// pedirlo. Aceptarlo sin marcar ninguna pantalla lo deja sin contestar para siempre,
     /// así que el botón está desde el principio.
-    fn share_view(&mut self, ui: &mut Ui, p: &Palette, area: Rect, state: crate::platform::ShareState) {
+    fn share_view(&mut self, ui: &mut Ui, p: &Palette, area: Rect, state: crate::platform::ShareState, acts: &mut Vec<Act>) {
+        if cfg!(target_os = "macos") {
+            return self.share_view_mac(ui, p, area, state, acts);
+        }
         let refused = state == crate::platform::ShareState::Refused;
         let again = !refused && crate::platform::share_without_screen();
         let title = if refused { tr("No se comparte la pantalla", "Your screen isn't being shared") } else if again { tr("No marcaste ninguna pantalla", "No screen selected") } else { tr("Confirma en el aviso de tu sistema", "Confirm in your system's prompt") };
@@ -2485,6 +2493,36 @@ impl DeskApp {
         let again = Button::new(tr("Volver a pedirlo", "Ask again"), Variant::Primary).wide(inner.width());
         if again.show_at(ui, p, pos2(inner.left(), inner.bottom() - 44.0)).clicked() {
             crate::platform::ask_share_again();
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+
+    /// Lo mismo en Mac: falta el permiso de Grabación de pantalla, que se da en Ajustes, o la
+    /// persona ha dejado de compartir desde la barra de menús.
+    fn share_view_mac(&mut self, ui: &mut Ui, p: &Palette, area: Rect, state: crate::platform::ShareState, acts: &mut Vec<Act>) {
+        let stopped = state == crate::platform::ShareState::Refused;
+        let title = if stopped { tr("No se comparte la pantalla", "Your screen isn't being shared") } else { tr("Falta un permiso de macOS", "macOS needs your permission") };
+        let body = if stopped {
+            tr("Has dejado de compartirla desde la barra de menús. Puedes volver a compartirla o cortar.", "You stopped sharing from the menu bar. Share it again or disconnect.")
+        } else {
+            tr("En Ajustes, activa Reflex Desk en Grabación de pantalla. Si ya lo está, reabre la app: se cortará la conexión y tendrán que volver a llamarte.", "In Settings, turn on Reflex Desk under Screen Recording. If it's already on, reopen the app: this disconnects them and they'll need to call again.")
+        };
+        ui.painter().rect_filled(area, CornerRadius::same(20), p.peer_slot);
+        let inner = area.shrink(18.0);
+        let mut c = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+        c.add(egui::Label::new(ui::job(&[Run(title, font(16.0, Weight::Semibold), p.on_peer)], inner.width())).wrap());
+        c.add_space(8.0);
+        c.add(egui::Label::new(ui::job(&[Run(body, font(14.0, Weight::Regular), p.on_peer)], inner.width())).wrap());
+        let y = inner.bottom() - 44.0;
+        let half = (inner.width() - 8.0) / 2.0;
+        let main = if stopped { Button::new(tr("Volver a compartir", "Share again"), Variant::Primary).wide(inner.width()) } else { Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Primary).wide(half) };
+        if main.show_at(ui, p, pos2(inner.left(), y)).clicked() {
+            crate::platform::ask_share_again();
+        }
+        if !stopped && Button::new(tr("Reabrir", "Reopen"), Variant::Quiet).wide(half).show_at(ui, p, pos2(inner.left() + half + 8.0, y)).clicked() {
+            acts.push(Act::HangUp);
+            crate::platform::reopen_after_exit();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
@@ -2911,6 +2949,21 @@ impl DeskApp {
                 s.accept = A::Never;
                 changed = true;
             }
+            let (screen, control) = crate::platform::missing_permissions();
+            if screen {
+                setting_row(ui, p, panel_w, tr("Permiso para enseñar la pantalla", "Permission to share the screen"), tr("Sin él, quien entre no ve nada. Después hay que reabrir Reflex Desk.", "Without it, others can't see anything. Reopen Reflex Desk afterwards."), |ui| {
+                    if Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Quiet).show(ui, p).clicked() {
+                        crate::platform::ask_share_again();
+                    }
+                });
+            }
+            if control {
+                setting_row(ui, p, panel_w, tr("Permiso para el ratón y el teclado", "Permission for mouse and keyboard"), tr("Se llama Accesibilidad. Sin él, quien entre solo puede mirar.", "It's called Accessibility. Without it, others can only watch."), |ui| {
+                    if Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Quiet).show(ui, p).clicked() {
+                        crate::platform::ask_shortcuts_permission();
+                    }
+                });
+            }
         });
 
         section(ui, p, tr("Conexiones rápidas", "Quick connections"), tr("Los equipos que aparecen en el inicio.", "The PCs on your home screen."), two_cols, panel_w, false, |ui| {
@@ -3025,6 +3078,16 @@ fn row(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui)) {
 }
 
 /// Fila de ajuste con título y nota a la izquierda y el control a la derecha.
+/// Lo que macOS va a pedir al aceptar, si falta algún permiso.
+fn missing_permissions_note(control: bool) -> Option<&'static str> {
+    match crate::platform::missing_permissions() {
+        (true, no_control) if no_control && control => Some(tr("Este Mac aún no tiene permiso para enseñar la pantalla ni para que otro lo use. Al aceptar te diremos dónde darlo.", "This Mac doesn't have permission yet to share its screen or let others use it. After you accept, we'll show you where to allow it.")),
+        (true, _) => Some(tr("Este Mac aún no tiene permiso para enseñar la pantalla. Al aceptar te diremos dónde darlo.", "This Mac doesn't have permission yet to share its screen. After you accept, we'll show you where to allow it.")),
+        (false, true) if control => Some(tr("Para usar el ratón y el teclado falta el permiso de Accesibilidad. Al aceptar te diremos dónde darlo.", "Mouse and keyboard control needs the Accessibility permission. After you accept, we'll show you where to allow it.")),
+        _ => None,
+    }
+}
+
 fn setting_row(ui: &mut Ui, p: &Palette, w: f32, title: &str, note: &str, control: impl FnOnce(&mut Ui)) {
     let inner_w = w - 56.0;
     let top = ui.cursor().min;

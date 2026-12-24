@@ -26,19 +26,12 @@ use objc2_core_graphics::{CGEvent, CGEventField, CGEventTapLocation, CGEventTapO
 
 use crate::input::InputEvent;
 use crate::logs::log;
-use crate::mac::access;
+use crate::mac::{access, keyboard};
 use crate::mac::keymap::{self, LEFT_ALT, LEFT_CTRL, PhysKey};
 
 /// La app confirma en cada fotograma que sigue delante. Si se queda colgada o minimizada
 /// deja de hacerlo, y el teclado tiene que volver a este Mac.
 const ALIVE: Duration = Duration::from_secs(2);
-
-#[link(name = "Carbon", kind = "framework")]
-unsafe extern "C" {
-    fn KBGetLayoutType(keyboard: i16) -> u32;
-}
-
-const ISO: u32 = u32::from_be_bytes(*b"ISO ");
 
 /// Lo que el otro PC tiene pulsado por nosotros.
 #[derive(Default)]
@@ -102,12 +95,11 @@ impl Shared {
     }
 
     /// `true` si la tecla es para el otro PC y no debe seguir en este Mac.
-    fn event(&self, kind: CGEventType, code: u16, flags: u64, keyboard: i64, from_tap: bool) -> bool {
+    fn event(&self, kind: CGEventType, code: u16, flags: u64, kind_of_keyboard: i64, from_tap: bool) -> bool {
         if !self.capturing() {
             return false;
         }
-        // SAFETY: solo consulta una tabla de tipos de teclado.
-        let iso = unsafe { KBGetLayoutType(keyboard as i16) } == ISO;
+        let iso = keyboard::is_iso(kind_of_keyboard as i16);
         let mut keys = self.keys.lock().unwrap();
         // Bloq Mayús avisa una vez por pulsación: se manda entera.
         let steps: &[bool] = match kind {
@@ -137,6 +129,10 @@ impl Shared {
 
     fn cg_event(&self, kind: CGEventType, event: &CGEvent, from_tap: bool) -> bool {
         let field = |f| CGEvent::integer_value_field(Some(event), f);
+        // Lo que escribe aquí otro equipo no se le devuelve.
+        if field(CGEventField::EventSourceUserData) == crate::input_inject::OURS {
+            return false;
+        }
         self.event(kind, field(CGEventField::KeyboardEventKeycode) as u16, CGEvent::flags(Some(event)).0, field(CGEventField::KeyboardEventKeyboardType), from_tap)
     }
 }

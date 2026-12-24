@@ -48,6 +48,22 @@ fn start_command(exe: &Path) -> Vec<String> {
     }
 }
 
+/// Vuelve a abrir la app en cuanto se cierre esta: un permiso de Grabación de pantalla recién
+/// dado no vale hasta entonces.
+pub fn reopen_after_exit() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let (program, first) = match bundle(&exe) {
+        Some(app) => ("/usr/bin/open", vec![app.as_os_str().to_owned()]),
+        None => ("/usr/bin/env", vec![exe.as_os_str().to_owned()]),
+    };
+    // La orden espera a que este proceso acabe; las rutas van como argumentos, sin interpretar.
+    let wait = r#"pid=$1; shift; while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done; exec "$@""#;
+    let r = Command::new("/bin/sh").args(["-c", wait, "sh"]).arg(std::process::id().to_string()).arg(program).args(first).spawn();
+    if let Err(e) = r {
+        log(format!("No se pudo preparar la reapertura: {e}"));
+    }
+}
+
 fn agent_file(name: &str) -> Option<PathBuf> {
     Some(dirs::home_dir()?.join("Library/LaunchAgents").join(format!("{name}.plist")))
 }

@@ -1,4 +1,5 @@
 //! Marco y números en Mac. Todavía no salen: sus ventanas nacen ocultas y así se quedan.
+//! Cuando salgan, `input_inject` no debe contarlas como el panel, o bloquearían los clics.
 
 use crate::capture::Monitor;
 

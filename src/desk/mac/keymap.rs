@@ -9,9 +9,13 @@ pub type PhysKey = (u16, bool);
 
 pub const LEFT_CTRL: PhysKey = (0x1D, false);
 pub const LEFT_ALT: PhysKey = (0x38, false);
+pub const ALT_GR: PhysKey = (0x38, true);
+pub const TAB_KEY: PhysKey = (0x0F, false);
 
 pub const TAB: u16 = 0x30;
 pub const LEFT_COMMAND: u16 = 0x37;
+pub const CONTROL: u16 = 0x3B;
+pub const LEFT_OPTION: u16 = 0x3A;
 pub const CAPS_LOCK: u16 = 0x39;
 /// Command, el izquierdo o el derecho, entre los modificadores de un evento.
 pub const COMMAND_FLAG: u64 = 0x10_0000;
@@ -69,6 +73,24 @@ pub fn to_scan(code: u16, iso: bool) -> Option<PhysKey> {
     }
 }
 
+/// La tecla de este Mac para una que llega de otro equipo. Los modificadores van por lo que
+/// hacen: Ctrl izquierdo es Command.
+pub fn from_scan(key: PhysKey, iso: bool) -> Option<u16> {
+    match key {
+        (0x29, false) => Some(if iso { ISO_SECTION } else { GRAVE }),
+        (0x56, false) => Some(if iso { GRAVE } else { ISO_SECTION }),
+        // Las dos teclas Windows: la derecha es Command derecho y la izquierda, Control.
+        (0x5B, true) => Some(CONTROL),
+        // Control derecho: en la tabla sale antes el izquierdo, que es la misma.
+        _ => KEYS.iter().find(|k| (k.1, k.2) == key).map(|k| k.0),
+    }
+}
+
+/// Los bits de un modificador pulsado.
+pub fn modifier_bits(code: u16) -> Option<u64> {
+    MODIFIERS.iter().find(|m| m.0 == code).map(|m| m.1 | m.3)
+}
+
 /// Un modificador, en los avisos de cambio: su bit propio (izquierda y derecha por
 /// separado), los dos de su clase y el bit general de la clase.
 #[rustfmt::skip]
@@ -117,6 +139,17 @@ mod tests {
         assert_eq!(to_scan(0x36, true), Some((0x5C, true)));
         assert_eq!(to_scan(0x3A, true), Some(LEFT_ALT));
         assert_eq!(to_scan(0x3D, true), Some((0x38, true)));
+    }
+
+    #[test]
+    fn ida_y_vuelta() {
+        for iso in [false, true] {
+            for code in KEYS.iter().map(|k| k.0).chain([ISO_SECTION, GRAVE]) {
+                let back = from_scan(to_scan(code, iso).unwrap(), iso);
+                assert!(back == Some(code) || (code, back) == (0x3E, Some(CONTROL)), "tecla {code:#x}");
+            }
+        }
+        assert_eq!(from_scan((0x7777, false), true), None);
     }
 
     #[test]

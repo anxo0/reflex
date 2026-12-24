@@ -45,7 +45,16 @@ pub fn share_state() -> ShareState {
             State::Idle | State::Asking => ShareState::Asking,
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        use crate::mac::access;
+        match (access::stopped(), access::screen()) {
+            (true, _) => ShareState::Refused,
+            (_, false) => ShareState::Asking,
+            _ => ShareState::Ready { control: access::accessibility() },
+        }
+    }
+    #[cfg(windows)]
     ShareState::Ready { control: true }
 }
 
@@ -57,10 +66,32 @@ pub fn share_without_screen() -> bool {
     false
 }
 
+/// Si faltan permisos de macOS que la persona tiene que dar en Ajustes del Sistema: para
+/// enseñar la pantalla y para dejar usar el ratón y el teclado.
+pub fn missing_permissions() -> (bool, bool) {
+    #[cfg(target_os = "macos")]
+    return (!crate::mac::access::screen(), !crate::mac::access::accessibility());
+    #[cfg(not(target_os = "macos"))]
+    (false, false)
+}
+
+/// Solo hace falta en Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn reopen_after_exit() {}
+
 /// Vuelve a sacar el aviso del sistema.
 pub fn ask_share_again() {
     #[cfg(target_os = "linux")]
     crate::linux::portal::retry();
+    #[cfg(target_os = "macos")]
+    {
+        use crate::mac::access;
+        match (access::stopped(), access::screen()) {
+            (true, _) => access::set_stopped(false),
+            (_, false) => access::ask_screen(),
+            _ => access::ask_accessibility(),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -70,7 +101,7 @@ pub use self::win::{AUTOSTART_NAME, no_window_border, os_version, pc_name, refre
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use self::mac::{AUTOSTART_NAME, no_window_border, os_version, pc_name, refresh_autostart, set_autostart, start_menu_shortcut};
+pub use self::mac::{AUTOSTART_NAME, no_window_border, os_version, pc_name, refresh_autostart, reopen_after_exit, set_autostart, start_menu_shortcut};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

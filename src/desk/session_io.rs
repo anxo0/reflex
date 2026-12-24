@@ -444,6 +444,11 @@ impl SessionIo {
                 None
             }
         };
+        // Lo que se cortó en la conexión anterior no cuenta para esta.
+        #[cfg(target_os = "macos")]
+        if role == Role::Helped {
+            crate::mac::access::set_stopped(false);
+        }
         let injector = (role == Role::Helped).then(|| {
             let mut i = Injector::new();
             i.set_enabled(shared.control.load(Ordering::Relaxed));
