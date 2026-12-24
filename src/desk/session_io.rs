@@ -411,7 +411,7 @@ pub struct SessionIo {
     listening: Option<bool>,
     /// Que ayuda: última vez que se avisó de que el puntero puede ir aparte.
     said_can: Option<Instant>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pointer: Option<crate::cursor::Watch>,
     #[cfg(windows)]
     blocked_told: Option<Instant>,
@@ -496,7 +496,7 @@ impl SessionIo {
             sound_in,
             listening: None,
             said_can: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             pointer: None,
             #[cfg(windows)]
             blocked_told: None,
@@ -584,7 +584,7 @@ impl DataHook for SessionIo {
             Role::Helped => {
                 if crate::cursor::decode_can(data) {
                     // Lo repite mientras no le llegue la forma: se manda todo otra vez.
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     {
                         self.pointer = None;
                     }
@@ -686,9 +686,9 @@ impl DataHook for SessionIo {
             }
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         INPUT.at("mirar el puntero");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.shared.pointer_apart.load(Ordering::Relaxed) {
             if let Some(m) = self.shared.monitor() {
                 self.pointer.get_or_insert_with(crate::cursor::Watch::new).tick(&m, reply);
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
         let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true, audio: true }), &mut reply));
         assert_eq!(io.perms(), Permissions { control: false, clipboard: false, audio: false });
@@ -879,7 +879,7 @@ mod tests {
         let (link, mut far) = crate::admin::AdminLink::fake();
         shared.set_admin(link.clone());
         // Sin inyector: la prueba no toca el ratón de verdad.
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         let mut line = || {
             let mut l = String::new();
@@ -918,7 +918,7 @@ mod tests {
         // Se mira lo que llega a la copia elevada: así la prueba no mueve el ratón.
         let (link, mut far) = crate::admin::AdminLink::fake();
         shared.set_admin(link);
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut line = || {
             let mut l = String::new();
             far.read_line(&mut l).unwrap();
@@ -956,7 +956,7 @@ mod tests {
     #[test]
     fn el_que_ayuda_apunta_los_permisos() {
         let shared = Shared::new(Permissions { control: true, clipboard: true, audio: true });
-        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true, audio: true }), &mut reply));
         assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true, audio: true }));
@@ -971,5 +971,26 @@ mod tests {
         assert!(InputEvent::decode(&m).is_none() && decode_perms(&m).is_none() && decode_choose(&m).is_none());
         assert!(clipboard::decode(&m).is_none() && crate::sound::decode_packet(&m).is_none() && !crate::cursor::decode_can(&m));
         assert!(!crate::sound::decode_short(&encode_perms(Permissions { control: true, clipboard: true, audio: true })));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn el_puntero_va_aparte_si_el_otro_lo_pide() {
+        let Some(m) = crate::capture::monitors().first().cloned() else { return };
+        let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
+        shared.set_monitor(Some(m));
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let (mut far, mut reply) = (crate::cursor::Remote::default(), Vec::new());
+        assert!(!shared.pointer_apart.load(Ordering::Relaxed));
+        assert!(io.on_data(Channel::Ctl, &crate::cursor::encode_can(), &mut reply));
+        assert!(shared.pointer_apart.load(Ordering::Relaxed));
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(5));
+            io.tick(&mut reply);
+        }
+        reply.iter().for_each(|(_, d)| {
+            far.on_data(d);
+        });
+        assert!(far.place.is_some());
     }
 }

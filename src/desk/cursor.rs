@@ -14,9 +14,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
 
-/// Si este PC sabe pintar el puntero aparte (en Ubuntu, de momento, va en la imagen).
-pub const SUPPORTED: bool = cfg!(windows);
-/// Si sabe pintar el del otro. El Mac todavía no manda el suyo, pero este sí lo pinta.
+/// Si este PC sabe mandar el puntero aparte (en Ubuntu, de momento, va en la imagen).
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+/// Si sabe pintar el del otro.
 pub const DRAWS: bool = cfg!(any(windows, target_os = "macos"));
 
 #[derive(Serialize, Deserialize)]
@@ -113,6 +113,12 @@ fn picture(b64: &str) -> Option<Picture> {
 
 #[cfg(windows)]
 pub use self::win::Watch;
+
+#[cfg(target_os = "macos")]
+#[path = "mac/pointer.rs"]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::Watch;
 
 #[cfg(windows)]
 mod win {
@@ -285,10 +291,10 @@ mod tests {
         assert!(picture(&B64.encode(png.get_ref())).is_none());
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn el_puntero_de_este_pc_llega_entero() {
-        let m = crate::capture::monitors()[0].clone();
+        let Some(m) = crate::capture::monitors().first().cloned() else { return };
         let (mut w, mut r, mut reply) = (Watch::new(), Remote::default(), Vec::new());
         std::thread::sleep(std::time::Duration::from_millis(5));
         w.tick(&m, &mut reply);

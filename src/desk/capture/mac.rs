@@ -1,6 +1,8 @@
 //! Pantallas del Mac y su captura con ScreenCaptureKit. Las pantallas van en puntos y no en
 //! píxeles: es en lo que macOS coloca las pantallas y el puntero, y con Retina un punto son
-//! varios píxeles. El puntero ya viene dentro de la imagen.
+//! varios píxeles.
+//!
+//! Para el chip de Apple la imagen llega ya en NV12 y no pasa por el procesador.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -11,16 +13,17 @@ use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
-use objc2_core_graphics::{CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGGetActiveDisplayList, CGMainDisplayID, kCGColorSpaceSRGB};
+use objc2_core_graphics::{CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGGetActiveDisplayList, CGMainDisplayID, kCGColorSpaceSRGB, kCGDisplayStreamYCbCrMatrix_ITU_R_601_4};
+use objc2_core_foundation::CFRetained;
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
-    CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA, kCVReturnSuccess,
+    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVReturnSuccess,
 };
-use objc2_foundation::{NSArray, NSError};
+use objc2_foundation::{NSActivityOptions, NSArray, NSError, NSProcessInfo, ns_string};
 use objc2_screen_capture_kit::{SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate, SCStreamErrorCode, SCStreamOutput, SCStreamOutputType};
 
-use super::{Frame, Monitor};
+use super::{Frame, Monitor, Shot};
 use crate::logs::log;
 use crate::mac::access;
 
@@ -29,6 +32,31 @@ const MAX_DISPLAYS: usize = 16;
 /// Ancho máximo de la imagen. Las pantallas Retina pasan de ahí, y macOS las reduce mejor
 /// que nosotros.
 const MAX_WIDTH: usize = crate::codec::MAX_WIDTH;
+/// Lo mismo cuando codifica el procesador, que con más no llega a tiempo.
+const MAX_WIDTH_CPU: usize = 1920;
+
+/// Una imagen NV12 (BT.601, rango limitado) en la memoria de la tarjeta gráfica.
+pub struct GpuFrame {
+    pub image: CFRetained<CVPixelBuffer>,
+    pub width: usize,
+    pub height: usize,
+}
+// SAFETY: nadie escribe ya en la imagen, y contar quién la tiene vale desde cualquier hilo.
+unsafe impl Send for GpuFrame {}
+
+enum Picture {
+    Mem(Frame),
+    Card(GpuFrame),
+}
+
+impl Picture {
+    fn shot(&self) -> Shot<'_> {
+        match self {
+            Self::Mem(f) => Shot::Mem(f),
+            Self::Card(f) => Shot::Gpu(f),
+        }
+    }
+}
 
 pub fn monitors() -> Vec<Monitor> {
     let mut ids: [CGDirectDisplayID; MAX_DISPLAYS] = [0; MAX_DISPLAYS];
@@ -62,8 +90,8 @@ fn display_id(m: &Monitor) -> Option<CGDirectDisplayID> {
 
 /// Tamaño de la imagen de una pantalla de `w`x`h` píxeles, con los lados pares (lo exige
 /// H.264 4:2:0).
-fn image_size(w: usize, h: usize) -> (usize, usize) {
-    let (w, h) = if w > MAX_WIDTH { (MAX_WIDTH, (h * MAX_WIDTH + w / 2) / w) } else { (w, h) };
+fn image_size(w: usize, h: usize, max: usize) -> (usize, usize) {
+    let (w, h) = if w > max { (max, (h * max + w / 2) / w) } else { (w, h) };
     ((w & !1).max(2), (h & !1).max(2))
 }
 
@@ -76,7 +104,7 @@ struct Inbox {
 
 #[derive(Default)]
 struct State {
-    frame: Option<Frame>,
+    frame: Option<Picture>,
     /// La captura se ha parado, y por qué.
     stopped: Option<String>,
 }
@@ -132,11 +160,15 @@ fn describe(e: &NSError) -> String {
     format!("{} ({})", e.localizedDescription(), e.code())
 }
 
-/// Copia la imagen a memoria propia.
-fn frame(sample: &CMSampleBuffer) -> Option<Frame> {
+/// La imagen que llega: la de la tarjeta se queda donde está, la otra se copia a memoria propia.
+fn frame(sample: &CMSampleBuffer) -> Option<Picture> {
     // SAFETY: macOS da un búfer válido, que solo se lee mientras está bloqueado.
     unsafe {
         let image = sample.image_buffer()?;
+        if CVPixelBufferGetPixelFormatType(&image) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange {
+            let (width, height) = (CVPixelBufferGetWidth(&image), CVPixelBufferGetHeight(&image));
+            return Some(Picture::Card(GpuFrame { image, width, height }));
+        }
         if CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly) != kCVReturnSuccess {
             return None;
         }
@@ -146,7 +178,7 @@ fn frame(sample: &CMSampleBuffer) -> Option<Frame> {
             let data = std::slice::from_raw_parts(base, stride * height);
             let mut bgra = Vec::with_capacity(width * height * 4);
             data.chunks_exact(stride).for_each(|row| bgra.extend_from_slice(&row[..width * 4]));
-            Frame { width, height, bgra }
+            Picture::Mem(Frame { width, height, bgra })
         });
         CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags::ReadOnly);
         f
@@ -160,6 +192,25 @@ struct Stream {
     /// El `SCStream` no guarda a quien le avisa.
     _output: Retained<Output>,
     _queue: DispatchRetained<DispatchQueue>,
+    _awake: Awake,
+}
+
+/// Sin esto macOS frena la app cuando su ventana no está delante, que es casi siempre al
+/// compartir la pantalla, y todo llega a trompicones.
+struct Awake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+
+impl Awake {
+    fn new() -> Self {
+        let options = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
+        Self(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("Reflex Desk")))
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // SAFETY: es lo que dio `beginActivity`, y se termina una sola vez.
+        unsafe { NSProcessInfo::processInfo().endActivity(&self.0) };
+    }
 }
 
 /// Objetos de macOS que se crean en un hilo y se usan en otro.
@@ -171,7 +222,7 @@ unsafe impl Send for Shareable<Retained<SCShareableContent>> {}
 const ANSWER: Duration = Duration::from_secs(5);
 
 impl Stream {
-    fn open(m: &Monitor) -> Result<Self> {
+    fn open(m: &Monitor, card: bool, pointer: bool) -> Result<Self> {
         let id = display_id(m).context("esa pantalla no tiene número")?;
         let (tx, rx) = std::sync::mpsc::channel();
         let got = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
@@ -189,14 +240,21 @@ impl Stream {
 
             let mode = CGDisplayCopyDisplayMode(id);
             let (pw, ph) = (CGDisplayMode::pixel_width(mode.as_deref()), CGDisplayMode::pixel_height(mode.as_deref()));
-            let (w, h) = if pw == 0 || ph == 0 { image_size(m.width as usize, m.height as usize) } else { image_size(pw, ph) };
+            let max = if card { MAX_WIDTH } else { MAX_WIDTH_CPU };
+            let (w, h) = if pw == 0 || ph == 0 { image_size(m.width as usize, m.height as usize, max) } else { image_size(pw, ph, max) };
             let config = SCStreamConfiguration::new();
             config.setWidth(w);
             config.setHeight(h);
-            config.setPixelFormat(kCVPixelFormatType_32BGRA);
+            if card {
+                config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+                // Con los colores que espera el otro PC.
+                config.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_601_4);
+            } else {
+                config.setPixelFormat(kCVPixelFormatType_32BGRA);
+            }
             config.setMinimumFrameInterval(CMTime::new(1, 60));
-            config.setQueueDepth(4);
-            config.setShowsCursor(true);
+            config.setQueueDepth(6);
+            config.setShowsCursor(pointer);
             config.setColorSpaceName(kCGColorSpaceSRGB);
 
             let inbox = Arc::new(Inbox::default());
@@ -216,8 +274,8 @@ impl Stream {
                 }
             });
             stream.startCaptureWithCompletionHandler(Some(&started));
-            log(format!("Captura: imagen de {w}x{h}"));
-            Ok(Self { stream, inbox, _output: output, _queue: queue })
+            log(format!("Captura: imagen de {w}x{h}, con el puntero {}", if pointer { "dentro" } else { "aparte" }));
+            Ok(Self { stream, inbox, _output: output, _queue: queue, _awake: Awake::new() })
         }
     }
 }
@@ -239,7 +297,7 @@ pub struct Capturer {
     monitor: Monitor,
     stream: Option<Stream>,
     next_try: Instant,
-    last: Option<Frame>,
+    last: Option<Picture>,
     last_sent: Instant,
 }
 
@@ -256,16 +314,19 @@ impl Capturer {
         "ScreenCaptureKit"
     }
 
+    /// `card`: para el chip de Apple; `pointer`: con el puntero pintado. No cambian mientras
+    /// dure la captura.
+    ///
     /// Espera hasta `timeout` a una imagen nueva. `None` si no cambió nada; aun así, una
     /// vez por segundo repite la última, para que el otro lado sepa que seguimos.
-    pub fn next(&mut self, timeout: Duration) -> Option<&Frame> {
+    pub fn shot(&mut self, timeout: Duration, card: bool, pointer: bool) -> Option<Shot<'_>> {
         if access::stopped() {
             (self.stream, self.last) = (None, None);
         } else if self.stream.is_none() && Instant::now() >= self.next_try {
             // Sin el permiso no se llama a nada: macOS sacaría su aviso una y otra vez.
             self.next_try = Instant::now() + Duration::from_secs(1);
             if access::screen() {
-                self.stream = Stream::open(&self.monitor).inspect_err(|e| log(format!("Captura: {e:#}"))).ok();
+                self.stream = Stream::open(&self.monitor, card, pointer).inspect_err(|e| log(format!("Captura: {e:#}"))).ok();
             }
         }
         let Some(s) = &self.stream else {
@@ -278,7 +339,7 @@ impl Capturer {
             drop(state);
             self.last = Some(f);
             self.last_sent = Instant::now();
-            return self.last.as_ref();
+            return self.last.as_ref().map(Picture::shot);
         }
         if let Some(why) = state.stopped.take() {
             drop(state);
@@ -290,7 +351,7 @@ impl Capturer {
         drop(state);
         if self.last.is_some() && self.last_sent.elapsed() >= Duration::from_secs(1) {
             self.last_sent = Instant::now();
-            return self.last.as_ref();
+            return self.last.as_ref().map(Picture::shot);
         }
         None
     }
@@ -310,8 +371,8 @@ mod tests {
 
     #[test]
     fn la_imagen_cabe_y_tiene_los_lados_pares() {
-        assert_eq!(image_size(3456, 2234), (2560, 1654));
-        assert_eq!(image_size(1920, 1080), (1920, 1080));
-        assert_eq!(image_size(1367, 769), (1366, 768));
+        assert_eq!(image_size(3456, 2234, MAX_WIDTH), (2560, 1654));
+        assert_eq!(image_size(1920, 1080, MAX_WIDTH), (1920, 1080));
+        assert_eq!(image_size(1367, 769, MAX_WIDTH_CPU), (1366, 768));
     }
 }

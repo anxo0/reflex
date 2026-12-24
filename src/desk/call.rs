@@ -744,6 +744,8 @@ mod tests {
                     let f = shown.frame.as_ref().expect("no ha llegado ninguna imagen");
                     image::save_buffer(rest, &f.pixels, f.width as u32, f.height as u32, image::ColorType::Rgba8).unwrap();
                     println!("FOTO {} de {}x{}", shown.seq, f.width, f.height);
+                    let far = c.io.as_ref().unwrap().remote_pointer.lock().unwrap();
+                    println!("PUNTERO {:?} en {:?}", far.shape, far.place);
                 }
                 "" => {}
                 other => panic!("no conozco «{other}»"),

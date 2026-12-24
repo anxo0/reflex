@@ -1,8 +1,8 @@
 //! Codificador H.264 del chip de Apple, con VideoToolbox. Ocupa poco el procesador y llega
 //! a 60 imágenes por segundo con pantallas grandes, que OpenH264 no.
 //!
-//! La imagen se pasa a NV12 como en Linux, para que los colores sean los que espera el otro
-//! PC. Entra una imagen y sale una; si algo falla, sigue el procesador.
+//! La imagen llega de la captura ya en NV12 y no se copia. Entra una imagen y sale una; si
+//! algo falla, sigue el procesador.
 
 use std::ptr::NonNull;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -12,10 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use block2::RcBlock;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_media::{CMSampleBuffer, CMTime, CMVideoFormatDescriptionGetH264ParameterSetAtIndex, kCMTimeInvalid, kCMVideoCodecType_H264};
-use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferPool,
-    CVPixelBufferUnlockBaseAddress, kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVReturnSuccess,
-};
+use objc2_core_video::{kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange};
 use objc2_video_toolbox::{
     VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty, kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
     kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
@@ -23,8 +20,7 @@ use objc2_video_toolbox::{
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 
-use crate::capture::Frame;
-use crate::codec::out_size;
+use crate::capture::GpuFrame;
 
 /// Una imagen que tarda más que esto es que se ha quedado colgado.
 const STUCK: Duration = Duration::from_secs(1);
@@ -43,8 +39,6 @@ pub struct GpuEncoder {
     count: i64,
     tx: Sender<Answer>,
     rx: Receiver<Answer>,
-    half: Vec<u8>,
-    nv12: Vec<u8>,
 }
 
 struct Session(CFRetained<VTCompressionSession>);
@@ -112,12 +106,12 @@ impl Session {
 
 impl GpuEncoder {
     /// Lo abre y devuelve también la primera imagen ya codificada.
-    pub fn open(f: &Frame, bitrate: u32, fps: u32) -> Result<(Self, Vec<u8>)> {
-        let size = out_size(f.width, f.height);
+    pub fn open(f: &GpuFrame, bitrate: u32, fps: u32) -> Result<(Self, Vec<u8>)> {
+        let size = (f.width, f.height);
         let session = Session::open(size)?;
         session.rate(bitrate, fps)?;
         let (tx, rx) = channel();
-        let mut e = Self { session, name: "VideoToolbox", size, bitrate, fps, key: true, dear: false, count: 0, tx, rx, half: Vec::new(), nv12: Vec::new() };
+        let mut e = Self { session, name: "VideoToolbox", size, bitrate, fps, key: true, dear: false, count: 0, tx, rx };
         let bits = e.encode(f)?;
         Ok((e, bits))
     }
@@ -127,8 +121,8 @@ impl GpuEncoder {
         self.size
     }
 
-    pub fn fits(&self, f: &Frame) -> bool {
-        out_size(f.width, f.height) == self.size
+    pub fn fits(&self, f: &GpuFrame) -> bool {
+        (f.width, f.height) == self.size
     }
 
     pub fn force_keyframe(&mut self) {
@@ -143,14 +137,12 @@ impl GpuEncoder {
     }
 
     /// Codifica una imagen. Devuelve H.264 Annex B (vacío si el control de tasa la saltó).
-    pub fn encode(&mut self, f: &Frame) -> Result<Vec<u8>> {
-        crate::soft_encode::to_nv12(f, self.size, &mut self.half, &mut self.nv12)?;
+    pub fn encode(&mut self, f: &GpuFrame) -> Result<Vec<u8>> {
         let asked = std::mem::take(&mut self.key);
         // Una respuesta que llegó tarde no es la de esta imagen.
         while self.rx.try_recv().is_ok() {}
-        // SAFETY: el búfer es de la propia sesión, y lo que se le pasa vive lo que hace falta.
+        // SAFETY: lo que se le pasa vive lo que hace falta.
         let code = unsafe {
-            let image = self.fill()?;
             let options = CFDictionary::<CFString, CFType>::from_slices(&[kVTEncodeFrameOptionKey_ForceKeyFrame], &[CFBoolean::new(asked).as_ref()]);
             let tx = self.tx.clone();
             let done = RcBlock::new(move |code: i32, _: VTEncodeInfoFlags, sample: *mut CMSampleBuffer| {
@@ -163,7 +155,7 @@ impl GpuEncoder {
             });
             let at = CMTime::new(self.count, self.fps as i32);
             self.count += 1;
-            self.session.0.encode_frame_with_output_handler(&image, at, kCMTimeInvalid, Some(options.as_opaque()), std::ptr::null_mut(), RcBlock::as_ptr(&done))
+            self.session.0.encode_frame_with_output_handler(&f.image, at, kCMTimeInvalid, Some(options.as_opaque()), std::ptr::null_mut(), RcBlock::as_ptr(&done))
         };
         if code != 0 {
             bail!("VideoToolbox no admite la imagen ({code})");
@@ -172,30 +164,6 @@ impl GpuEncoder {
             Err(code) => bail!("VideoToolbox falla ({code})"),
             Ok((_, false)) if asked => bail!("VideoToolbox no hace el fotograma clave"),
             Ok((bits, _)) => Ok(bits),
-        }
-    }
-
-    /// Copia la imagen NV12 a un búfer de la sesión.
-    unsafe fn fill(&self) -> Result<CFRetained<CVPixelBuffer>> {
-        let (w, h) = self.size;
-        // SAFETY: se escribe solo dentro de cada plano, mientras está bloqueado.
-        unsafe {
-            let pool = self.session.0.pixel_buffer_pool().context("VideoToolbox no da memoria")?;
-            let mut out = std::ptr::null_mut();
-            let code = CVPixelBufferPool::create_pixel_buffer(None, &pool, NonNull::from(&mut out));
-            let image = CFRetained::from_raw(NonNull::new(out).with_context(|| format!("sin memoria para la imagen ({code})"))?);
-            if CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags(0)) != kCVReturnSuccess {
-                bail!("la memoria de la imagen no se deja usar");
-            }
-            let (y, uv) = self.nv12.split_at(w * h);
-            for (plane, data) in [y, uv].into_iter().enumerate() {
-                let (to, stride) = (CVPixelBufferGetBaseAddressOfPlane(&image, plane) as *mut u8, CVPixelBufferGetBytesPerRowOfPlane(&image, plane));
-                for (i, row) in data.chunks_exact(w).enumerate() {
-                    std::ptr::copy_nonoverlapping(row.as_ptr(), to.add(i * stride), w);
-                }
-            }
-            CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags(0));
-            Ok(image)
         }
     }
 }
@@ -241,7 +209,38 @@ fn split(mut raw: &[u8], header: Vec<u8>) -> Option<(Vec<u8>, bool)> {
 mod tests {
     use std::time::Instant;
 
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_video::*;
+
     use super::*;
+    use crate::capture::Frame;
+
+    /// La misma imagen como la da la captura.
+    fn card(f: &Frame) -> GpuFrame {
+        let (w, h) = (f.width, f.height);
+        let mut out = std::ptr::null_mut();
+        // SAFETY: se escribe solo dentro de cada plano, mientras está bloqueado.
+        unsafe {
+            let surface = CFDictionary::<CFString, CFType>::from_slices(&[], &[]);
+            let attrs = CFDictionary::<CFString, CFType>::from_slices(&[kCVPixelBufferIOSurfacePropertiesKey], &[surface.as_ref()]);
+            assert_eq!(CVPixelBufferCreate(None, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, Some(attrs.as_opaque()), NonNull::from(&mut out)), 0);
+            let image = CFRetained::from_raw(NonNull::new(out).unwrap());
+            assert_eq!(CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags(0)), 0);
+            let plane = |i| (CVPixelBufferGetBaseAddressOfPlane(&image, i) as *mut u8, CVPixelBufferGetBytesPerRowOfPlane(&image, i));
+            let ((y, ys), (uv, uvs)) = (plane(0), plane(1));
+            for (i, p) in f.bgra.as_chunks::<4>().0.iter().enumerate() {
+                let (row, col, [b, g, r, _]) = (i / w, i % w, p.map(i32::from));
+                *y.add(row * ys + col) = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+                if row % 2 == 0 && col % 2 == 0 {
+                    let at = uv.add(row / 2 * uvs + col);
+                    *at = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+                    *at.add(1) = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags(0));
+            GpuFrame { image, width: w, height: h }
+        }
+    }
 
     #[test]
     fn trozos_a_annex_b() {
@@ -272,11 +271,12 @@ mod tests {
     fn chip_de_apple() {
         let size = (2560, 1654);
         let frames: Vec<_> = (0..30).map(|i| page(size, i)).collect();
+        let cards: Vec<_> = frames.iter().map(card).collect();
         let mut seen = crate::codec::Rgba { width: 0, height: 0, pixels: Vec::new() };
         for kbps in [3_000, 8_000, 40_000] {
             let mut dec = crate::codec::Decoder::new(false).unwrap();
             let t = Instant::now();
-            let (mut e, first) = GpuEncoder::open(&frames[0], 10_000_000, 60).unwrap();
+            let (mut e, first) = GpuEncoder::open(&cards[0], 10_000_000, 60).unwrap();
             print!("abierto en {} ms; ", t.elapsed().as_millis());
             assert!(dec.decode(&first, Some(&mut seen)).unwrap(), "la primera se ve ya");
             e.set_bitrate(kbps * 1000);
@@ -287,7 +287,7 @@ mod tests {
                 }
                 let f = &frames[(i + 1) % 30];
                 let t = Instant::now();
-                let bits = e.encode(f).unwrap();
+                let bits = e.encode(&cards[(i + 1) % 30]).unwrap();
                 took += t.elapsed();
                 bytes += if i >= 120 { bits.len() } else { 0 };
                 if bits.is_empty() {
@@ -299,7 +299,7 @@ mod tests {
             }
             print!("{kbps} kbps: salen {:.0}, {:.1} ms por imagen, {empty} saltadas, la peor {worst:.1} dB; ", bytes as f32 * 8.0 * 60.0 / 120.0 / 1000.0, took.as_secs_f32() * 1000.0 / 240.0);
             for _ in 0..30 {
-                let bits = e.encode(&frames[0]).unwrap();
+                let bits = e.encode(&cards[0]).unwrap();
                 if !bits.is_empty() {
                     dec.decode(&bits, Some(&mut seen)).unwrap();
                 }

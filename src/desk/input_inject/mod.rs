@@ -152,7 +152,7 @@ fn note_point(x: i32, y: i32) {
 }
 
 /// Último sitio al que el otro PC llevó el ratón.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn last_point() -> Option<(i32, i32)> {
     *LAST_POINT.lock().unwrap()
 }
