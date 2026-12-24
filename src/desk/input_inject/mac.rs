@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CGPoint, CGRect};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton, CGRectMakeWithDictionaryRepresentation,
-    CGScrollEventUnit, CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowBounds, kCGWindowOwnerPID,
+    CGScrollEventUnit, CGWindowListCopyWindowInfo, CGWindowListOption, kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerPID,
 };
 
 use super::{LAST_POINT, PressedRegistry, STALE_KEY, norm_to_pixel, note_point, note_remote_action, panel_has_focus};
@@ -331,15 +331,16 @@ fn protected(w: CGRect, free: &[[f32; 4]], at: CGPoint) -> bool {
     inside([0.0, 0.0, w.size.width, w.size.height]) && !free.iter().any(|f| inside(f.map(f64::from)))
 }
 
-/// Las ventanas de esta app que se ven. El panel va siempre encima de las demás, así que no
+/// Las ventanas de esta app que se ven, sin el marco ni los números, que dejan pasar los clics. El panel va siempre encima de las demás, así que no
 /// hace falta mirar si algo lo tapa.
 fn our_windows() -> Vec<CGRect> {
     let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, 0) else { return Vec::new() };
-    // SAFETY: Apple documenta una lista de diccionarios con esas dos claves y esos tipos.
+    // SAFETY: Apple documenta una lista de diccionarios con esas tres claves y esos tipos.
     unsafe {
         let list = list.cast_unchecked::<CFDictionary<CFString, objc2_core_foundation::CFType>>();
+        let number = |w: &CFDictionary<CFString, objc2_core_foundation::CFType>, key| w.get(key).and_then(|p| p.downcast_ref::<CFNumber>()?.as_i32());
         list.iter()
-            .filter(|w| w.get(kCGWindowOwnerPID).and_then(|p| p.downcast_ref::<CFNumber>()?.as_i32()) == Some(std::process::id() as i32))
+            .filter(|w| number(w, kCGWindowOwnerPID) == Some(std::process::id() as i32) && number(w, kCGWindowLayer) != Some(crate::overlay::LEVEL as i32))
             .filter_map(|w| {
                 let bounds = w.get(kCGWindowBounds)?;
                 let mut r = CGRect::default();

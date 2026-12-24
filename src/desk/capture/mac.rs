@@ -105,6 +105,7 @@ fn image_size(w: usize, h: usize, max: usize) -> (usize, usize) {
 struct Inbox {
     state: Mutex<State>,
     news: Condvar,
+    started: AtomicBool,
     /// Por dónde sale el sonido, si es lo que se captura, y si se ha parado.
     sound: Option<Mutex<SoundOut>>,
     broken: Arc<AtomicBool>,
@@ -208,6 +209,11 @@ struct Stream {
     _output: Retained<Output>,
     _queue: DispatchRetained<DispatchQueue>,
     _awake: Awake,
+    /// La pantalla que se captura, si es imagen, y las ventanas que no salen en ella.
+    display: Option<CGDirectDisplayID>,
+    hidden: Arc<Mutex<Vec<u32>>>,
+    /// Lo último que se pidió quitar, desde cuándo y cuándo se volvió a pedir.
+    asked: (Vec<u32>, Instant, Instant),
 }
 
 /// Sin esto macOS frena la app cuando su ventana no está delante, que es casi siempre al
@@ -236,9 +242,25 @@ unsafe impl Send for Shareable<Retained<SCShareableContent>> {}
 /// Cuánto se espera a que conteste macOS.
 const ANSWER: Duration = Duration::from_secs(5);
 
+/// Una ventana recién creada tarda un poco en salir en la lista de macOS: cada cuánto se vuelve
+/// a mirar, y durante cuánto.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+const GIVE_UP: Duration = Duration::from_secs(3);
+
+/// Todo lo de la pantalla `id` menos esas ventanas, y las que se han encontrado.
+fn filter_without(content: &SCShareableContent, id: CGDirectDisplayID, hide: &[u32]) -> Option<(Retained<SCContentFilter>, Vec<u32>)> {
+    // SAFETY: son objetos de la misma lista, como pide Apple.
+    unsafe {
+        let display = content.displays().iter().find(|d| d.displayID() == id)?;
+        let windows: Vec<_> = content.windows().iter().filter(|w| hide.contains(&w.windowID())).collect();
+        let found = windows.iter().map(|w| w.windowID()).collect();
+        Some((SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::from_retained_slice(&windows)), found))
+    }
+}
+
 impl Stream {
-    /// Todo lo de una pantalla.
-    fn filter(id: CGDirectDisplayID) -> Result<Retained<SCContentFilter>> {
+    /// Todo lo de una pantalla, sin el marco ni los números, y las ventanas quitadas.
+    fn filter(id: CGDirectDisplayID) -> Result<(Retained<SCContentFilter>, Vec<u32>)> {
         let (tx, rx) = std::sync::mpsc::channel();
         let got = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
             // SAFETY: macOS da uno de los dos, válido durante la llamada.
@@ -248,16 +270,47 @@ impl Stream {
         // SAFETY: las llamadas de este bloque siguen lo que documenta Apple, y lo que se
         // les pasa vive tanto como el `Stream`.
         unsafe {
-            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, true, &got);
+            SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, false, &got);
             let content = rx.recv_timeout(ANSWER).context("macOS no dice qué pantallas hay")?.map_err(|e| anyhow!("{e}"))?.0;
-            let display = content.displays().iter().find(|d| d.displayID() == id).context("esa pantalla ya no está")?;
-            Ok(SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new()))
+            filter_without(&content, id, &crate::overlay::windows()).context("esa pantalla ya no está")
         }
+    }
+
+    /// Quita de la imagen el marco y los números que hayan salido desde que empezó.
+    fn hide_overlays(&mut self) {
+        // Lo que se cambia antes de que empiece se pierde, aunque macOS diga que está hecho.
+        let Some(id) = self.display.filter(|_| self.inbox.started.load(Ordering::Acquire)) else { return };
+        let want = crate::overlay::windows();
+        if want.iter().all(|w| self.hidden.lock().unwrap().contains(w)) {
+            return;
+        }
+        let now = Instant::now();
+        if self.asked.0 != want {
+            self.asked = (want.clone(), now, now);
+        } else if now - self.asked.1 > GIVE_UP || now - self.asked.2 < LOOK_AGAIN {
+            return;
+        }
+        self.asked.2 = now;
+        let (stream, hidden) = (self.stream.clone(), self.hidden.clone());
+        let got = RcBlock::new(move |content: *mut SCShareableContent, _: *mut NSError| {
+            // SAFETY: macOS da la lista, si la hay, válida durante la llamada.
+            let Some((filter, found)) = (unsafe { content.as_ref() }).and_then(|c| filter_without(c, id, &want)) else { return };
+            let hidden = hidden.clone();
+            let done = RcBlock::new(move |error: *mut NSError| {
+                if error.is_null() {
+                    *hidden.lock().unwrap() = found.clone();
+                }
+            });
+            // SAFETY: el bloque lo copia macOS.
+            unsafe { stream.updateContentFilter_completionHandler(&filter, Some(&done)) };
+        });
+        // SAFETY: igual.
+        unsafe { SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(false, false, &got) };
     }
 
     fn open(m: &Monitor, card: bool, pointer: bool) -> Result<Self> {
         let id = display_id(m).context("esa pantalla no tiene número")?;
-        let filter = Self::filter(id)?;
+        let (filter, hidden) = Self::filter(id)?;
         // SAFETY: son ajustes con los valores que documenta Apple.
         unsafe {
             let mode = CGDisplayCopyDisplayMode(id);
@@ -279,7 +332,8 @@ impl Stream {
             config.setShowsCursor(pointer);
             config.setColorSpaceName(kCGColorSpaceSRGB);
 
-            let s = Self::start(&filter, &config, SCStreamOutputType::Screen, Arc::new(Inbox::default()))?;
+            let mut s = Self::start(&filter, &config, SCStreamOutputType::Screen, Arc::new(Inbox::default()))?;
+            (s.display, s.hidden) = (Some(id), Arc::new(Mutex::new(hidden)));
             log(format!("Captura: imagen de {w}x{h}, con el puntero {}", if pointer { "dentro" } else { "aparte" }));
             Ok(s)
         }
@@ -299,12 +353,13 @@ impl Stream {
             }
             let i = inbox.clone();
             let started = RcBlock::new(move |error: *mut NSError| {
-                if let Some(e) = error.as_ref() {
-                    i.stop(describe(e));
+                match error.as_ref() {
+                    Some(e) => i.stop(describe(e)),
+                    None => i.started.store(true, Ordering::Release),
                 }
             });
             stream.startCaptureWithCompletionHandler(Some(&started));
-            Ok(Self { stream, inbox, _output: output, _queue: queue, _awake: Awake::new() })
+            Ok(Self { stream, inbox, _output: output, _queue: queue, _awake: Awake::new(), display: None, hidden: Default::default(), asked: (Vec::new(), Instant::now(), Instant::now()) })
         }
     }
 }
@@ -356,7 +411,7 @@ impl SoundStream {
         if !access::screen() {
             bail!("falta el permiso de Grabación de pantalla");
         }
-        let filter = Stream::filter(CGMainDisplayID())?;
+        let (filter, _) = Stream::filter(CGMainDisplayID())?;
         let inbox = Inbox { sound: Some(Mutex::new(SoundOut { tx, heard: None })), broken, ..Default::default() };
         // SAFETY: son ajustes con los valores que documenta Apple.
         let config = unsafe {
@@ -437,6 +492,9 @@ impl Capturer {
             if access::screen() {
                 self.stream = Stream::open(&self.monitor, card, pointer).inspect_err(|e| log(format!("Captura: {e:#}"))).ok();
             }
+        }
+        if let Some(s) = &mut self.stream {
+            s.hide_overlays();
         }
         let Some(s) = &self.stream else {
             std::thread::sleep(timeout);

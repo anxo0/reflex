@@ -363,6 +363,8 @@ impl eframe::App for DeskApp {
             self.numbers.keys().for_each(|n| crate::overlay::hide_overlay(&number_title(*n)));
         }
         self.pump(ctx);
+        #[cfg(target_os = "macos")]
+        crate::overlay::keep_in_front(matches!(self.call.state, State::Incoming { .. } | State::Connecting { role: Role::Helped, .. } | State::Live { role: Role::Helped, .. }));
         // Con la ventana minimizada, `ui` no se entera de que la sesión acabó.
         if !matches!(self.call.state, State::Live { role: Role::Helper, .. }) {
             self.remote_input.stop(None);
@@ -2324,6 +2326,11 @@ impl DeskApp {
             return;
         }
         let outer = ctx.input(|i| i.viewport().outer_rect);
+        // En Mac aún puede medir lo de antes de ser el panel, y volvería a aquel sitio.
+        if cfg!(target_os = "macos") && outer.is_some_and(|r| r.width() > PANEL_SIZE.x + 1.0) {
+            ctx.request_repaint();
+            return;
+        }
         let up = h - self.panel_h;
         self.panel_h = h;
         ctx.send_viewport_cmd(C::MinInnerSize(vec2(PANEL_SIZE.x, h)));
@@ -2664,7 +2671,7 @@ impl DeskApp {
             list.clear(); // allí no se pueden poner ventanas encima (ver `overlay`)
         }
         self.numbers.retain(|n, _| list.iter().any(|s| s.n == *n));
-        let ppp = ctx.pixels_per_point();
+        let ppp = crate::overlay::scale(ctx.pixels_per_point());
         for s in list {
             let id = egui::ViewportId::from_hash_of(("reflex-desk-numero", s.n));
             // Nace fuera de la vista: Windows la abre con un fondo blanco.
@@ -2699,8 +2706,9 @@ impl DeskApp {
             let (fill, ink) = if s.shown { (p.action, p.plug_btn_ink) } else { (p.peer_slot, p.on_peer) };
             ctx.show_viewport_deferred(id, builder, move |ui, _| {
                 // En píxeles físicos, con la escala de su propia pantalla.
-                let size = NUMBER_SIZE * ui.ctx().pixels_per_point();
-                let bottom = s.monitor.top + s.monitor.height as i32 - (40.0 * ui.ctx().pixels_per_point()) as i32;
+                let scale = crate::overlay::scale(ui.ctx().pixels_per_point());
+                let size = NUMBER_SIZE * scale;
+                let bottom = s.monitor.top + s.monitor.height as i32 - (40.0 * scale) as i32;
                 crate::overlay::place_overlay(&number_title(s.n), s.monitor.left, bottom - size.y as i32, size.x as i32, size.y as i32);
                 egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
                     let r = ui.ctx().content_rect();
@@ -2724,7 +2732,7 @@ impl DeskApp {
         let State::Live { remote, .. } = &self.call.state else { return };
         let name = self.name_of(&remote.code, &remote.name);
         let control = self.call.perms.control;
-        let ppp = ctx.pixels_per_point();
+        let ppp = crate::overlay::scale(ctx.pixels_per_point());
         // La pantalla que se envía puede cambiar si el otro PC elige otra.
         if let Some(m) = self.call.io.as_ref().and_then(|io| io.monitor()) {
             self.sent_monitor = Some(m);
@@ -2767,8 +2775,10 @@ impl DeskApp {
         let (fill, ink) = (p.brand_screen, p.on_brand);
         ctx.show_viewport_deferred(egui::ViewportId::from_hash_of("reflex-desk-marco"), builder, move |ui, _| {
             // La pantalla se mira aquí y no al crear la ventana: puede haber cambiado.
+            let mut gap = 0.0;
             if let Some(m) = io.as_ref().and_then(|io| io.monitor()).or_else(|| sent.clone()) {
                 crate::overlay::place_frame(&m);
+                gap = crate::overlay::top_gap(&m);
                 let wait = crate::overlay::SETTLE.saturating_sub(since.elapsed());
                 if wait.is_zero() {
                     crate::overlay::fade_overlay(crate::overlay::FRAME_TITLE, 1.0);
@@ -2782,7 +2792,7 @@ impl DeskApp {
                 painter.rect_stroke(r, 0.0, egui::Stroke::new(8.0, fill), egui::StrokeKind::Inside);
                 let f = font_tab.clone();
                 let tw = ui::text_size(ui, &tab, &f).x;
-                let t = Rect::from_min_size(pos2(r.center().x - (tw + 48.0) / 2.0, r.top()), vec2(tw + 48.0, 40.0));
+                let t = Rect::from_min_size(pos2(r.center().x - (tw + 48.0) / 2.0, r.top() + gap), vec2(tw + 48.0, 40.0));
                 painter.rect_filled(t, CornerRadius { nw: 0, ne: 0, sw: 20, se: 20 }, fill);
                 painter.text(t.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, &tab, f, ink);
             });

@@ -147,7 +147,8 @@ fn main() -> eframe::Result<()> {
             .with_inner_size(size)
             .with_min_inner_size(app::WINDOW_MIN)
             .with_decorations(cfg!(target_os = "macos"))
-            .with_transparent(cfg!(target_os = "linux"))
+            // En Mac lo que diga esta ventana vale también para el marco y los números.
+            .with_transparent(cfg!(any(target_os = "linux", target_os = "macos")))
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/desk-icon-256.png")).expect("icono válido")),
         renderer: eframe::Renderer::Glow,
         centered: true,
