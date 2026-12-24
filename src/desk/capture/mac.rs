@@ -463,11 +463,13 @@ pub struct Capturer {
     next_try: Instant,
     last: Option<Picture>,
     last_sent: Instant,
+    /// El último fallo apuntado: con el Mac bloqueado se repite cada segundo.
+    failed: String,
 }
 
 impl Capturer {
     pub fn new(monitor: Monitor, _prefer_fast: bool) -> Self {
-        Self { monitor, stream: None, next_try: Instant::now(), last: None, last_sent: Instant::now() }
+        Self { monitor, stream: None, next_try: Instant::now(), last: None, last_sent: Instant::now(), failed: String::new() }
     }
 
     pub fn monitor(&self) -> &Monitor {
@@ -490,7 +492,16 @@ impl Capturer {
             // Sin el permiso no se llama a nada: macOS sacaría su aviso una y otra vez.
             self.next_try = Instant::now() + Duration::from_secs(1);
             if access::screen() {
-                self.stream = Stream::open(&self.monitor, card, pointer).inspect_err(|e| log(format!("Captura: {e:#}"))).ok();
+                match Stream::open(&self.monitor, card, pointer) {
+                    Ok(s) => (self.stream, self.failed) = (Some(s), String::new()),
+                    Err(e) => {
+                        let e = format!("Captura: {e:#}");
+                        if e != self.failed {
+                            log(&e);
+                            self.failed = e;
+                        }
+                    }
+                }
             }
         }
         if let Some(s) = &mut self.stream {

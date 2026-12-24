@@ -89,6 +89,7 @@ Límites conocidos:
 - Solo se comparte texto en el portapapeles. No se manda lo que los gestores de contraseñas marcan como secreto.
 - Si el cortafuegos de macOS bloquea las conexiones entrantes de Reflex Desk, puede no conectar.
 - El panel y el marco pueden no verse encima de otra app a pantalla completa. Siempre se puede cortar desde el aviso de la barra de menús de macOS.
+- Con el Mac bloqueado no se manda imagen. Vuelve sola al desbloquearlo.
 - Hay que abrirla desde Aplicaciones: desde el `.dmg` ni se actualiza ni puede abrirse al iniciar sesión.
 - Falta probarla entre dos Macs. Los Macs con Intel no tienen versión.
 
