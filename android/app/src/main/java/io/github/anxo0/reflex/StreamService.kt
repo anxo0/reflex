@@ -125,7 +125,7 @@ class StreamService : Service() {
         StreamState.phase = StreamState.Phase.Connecting
         StreamState.pcName = pcs.firstOrNull()?.name ?: ""
         val (w, h) = videoSize()
-        var lastError = tr("No se encontró el PC. Comprueba que Reflex está abierto en «Desde el móvil».", "The PC was not found. Check that Reflex is open in “From the phone”.")
+        var lastError = tr("No se encontró el PC. Comprueba que Reflex Mirror está abierto en «Desde el móvil».", "The PC was not found. Check that Reflex Mirror is open in “From the phone”.")
         var connected: Conn? = null
         for (pc in pcs) {
             if (!running) return

@@ -1,13 +1,13 @@
-# Instalador de Reflex
+# Instalador de Reflex Mirror
 
 Instalador de Windows hecho con [Inno Setup 6](https://jrsoftware.org/isinfo.php). Sustituye el asistente por una ventana propia sin bordes de 760 x 460 con tres pantallas: bienvenida, instalando y listo. El desinstalador usa la misma ventana con otras tres: confirmar, desinstalando y desinstalado.
 
 ## Qué hace
 
 - Instala `ReflexMirror.exe`, `LICENSE`, `README.md` y `THIRD_PARTY.md` en `C:\Program Files\Reflex` (se puede cambiar) y pide permisos de administrador.
-- Si Reflex ya está instalado, la bienvenida cambia a «Reflex ya está instalado» y ofrece **Actualizar** (por defecto: instala encima en la misma carpeta y conserva el acceso del escritorio si existía) o **Instalación limpia** (desinstala la anterior en silencio con su `UninstallString` y `/VERYSILENT`, espera a que termine y vuelve a instalar; con la casilla «Borrar también mis ajustes» borra además `%LOCALAPPDATA%\Reflex`). Una actualización silenciosa desde la app siempre es «Actualizar».
-- Crea el acceso en el menú Inicio y, si se deja marcada la casilla, en el escritorio.
-- Añade la regla de entrada «Reflex» al Firewall para redes privadas y públicas, después de borrar la que hubiera.
+- Si Reflex Mirror ya está instalado, la bienvenida cambia a «Ya tienes Reflex Mirror» y ofrece **Actualizar** (por defecto: instala encima en la misma carpeta y conserva el acceso del escritorio si existía) o **Instalación limpia** (desinstala la anterior en silencio con su `UninstallString` y `/VERYSILENT`, espera a que termine y vuelve a instalar; con la casilla «Borrar también mis ajustes» borra además `%LOCALAPPDATA%\Reflex`). Una actualización silenciosa desde la app siempre es «Actualizar».
+- Crea el acceso «Reflex Mirror» en el menú Inicio y, si se deja marcada la casilla, en el escritorio. Hasta la 0.1.8 se llamaban «Reflex»: al actualizar se borran los antiguos si apuntan a `ReflexMirror.exe`.
+- Añade la regla de entrada «Reflex Mirror» al Firewall para redes privadas y públicas, después de borrar la que hubiera (también la antigua, «Reflex»).
 - Si se marca «Pantalla inalámbrica» (desmarcada de serie), la añade con DISM y deja `%LOCALAPPDATA%\Reflex\pantalla_inalambrica_instalada.txt` en la carpeta del usuario que abrió el instalador, que la app lee en `src/miracast.rs`. Si `netsh wlan show drivers` no encuentra un adaptador Wi-Fi que admita «Monitor inalámbrico», la casilla aparece desactivada con el aviso.
 - Al desinstalar borra la regla del Firewall y conserva los datos de `%LOCALAPPDATA%\Reflex`.
 - El desinstalador no puede leer las piezas de dentro del instalador, así que al instalar se copian las de esa escala e idioma a `{app}\desinstalar`. Windows lo abre con `/SILENT /REFLEX` (se reescribe `UninstallString` al terminar): `/SILENT` quita la confirmación y el mensaje final de Inno y `/REFLEX` muestra las pantallas propias. Si se abre `unins000.exe` a mano, confirma con la pantalla propia y se relanza así. `/SILENT` o `/VERYSILENT` sin `/REFLEX` no muestran nada.
@@ -48,11 +48,11 @@ Necesita Python, Node 22 o posterior, Microsoft Edge e internet (Sora e Inter se
 
 ```powershell
 salida\ReflexMirror-windows-x64-setup.exe
-netsh advfirewall firewall show rule name=Reflex
+netsh advfirewall firewall show rule name="Reflex Mirror"
 ```
 
 La instalación deja su registro en `%TEMP%\Setup Log *.txt` si se abre con `/LOG`.
 
 ## Reflex Desk
 
-Reflex Desk se publica solo como `ReflexDesk.exe`: se abre sin instalar, crea su acceso en el menú Inicio y se actualiza solo. No tiene instalador: el de esta carpeta es solo el de Reflex.
+Reflex Desk se publica solo como `ReflexDesk.exe`: se abre sin instalar, crea su acceso en el menú Inicio y se actualiza solo. No tiene instalador: el de esta carpeta es solo el de Reflex Mirror.

@@ -1,6 +1,6 @@
-# Reflex app protocol (Android app to PC)
+# Reflex Mirror app protocol (Android app to PC)
 
-The Reflex app for Android sends its screen (and sound) to a PC running Reflex. On the PC it is received in **From the phone**, together with Miracast.
+The Reflex Mirror app for Android sends its screen (and sound) to a PC running Reflex Mirror. On the PC it is received in **From the phone**, together with Miracast.
 
 ## Discovery
 

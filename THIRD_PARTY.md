@@ -50,6 +50,6 @@ Las muestras de `src/iphone/aac/testdata/` son una señal de prueba sintética c
 | base64 | MIT o Apache-2.0 |
 | Definiciones de NVENC (`nvEncodeAPI.h`), tomadas del crate `nvidia-video-codec-sdk` 0.4.0 | MIT, © NVIDIA Corporation y © 2023 Viliam Vadocz |
 
-rustls, rustls-webpki, ring, untrusted, subtle, webpki-roots y base64 también los usa Reflex a través de `ureq`, e if-addrs a través de `mdns-sd`; se listan aquí porque Reflex Desk depende de ellos directamente.
+rustls, rustls-webpki, ring, untrusted, subtle, webpki-roots y base64 también los usa Reflex Mirror a través de `ureq`, e if-addrs a través de `mdns-sd`; se listan aquí porque Reflex Desk depende de ellos directamente.
 
 Nota sobre H.264: OpenH264 se compila desde el código fuente. La licencia de patentes de H.264 que paga Cisco solo cubre sus binarios oficiales; quien distribuya Reflex en países con patentes de software debe tenerlo en cuenta.

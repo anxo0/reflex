@@ -23,9 +23,9 @@
 
 [Setup]
 AppId={{{#IdApp}}
-AppName=Reflex
+AppName=Reflex Mirror
 AppVersion={#Version}
-AppVerName=Reflex {#Version}
+AppVerName=Reflex Mirror {#Version}
 AppPublisher=Reflex Project
 AppPublisherURL=https://github.com/anxo0/reflex
 AppSupportURL=https://github.com/anxo0/reflex/issues
@@ -33,7 +33,7 @@ AppUpdatesURL=https://github.com/anxo0/reflex/releases
 AppCopyright=Copyright (C) anxo0. GPL-3.0-or-later
 VersionInfoVersion={#Version}
 VersionInfoCompany=Reflex Project
-VersionInfoDescription=Reflex Setup
+VersionInfoDescription=Reflex Mirror Setup
 PrivilegesRequired=admin
 DefaultDirName={autopf}\Reflex
 DisableDirPage=yes
@@ -43,7 +43,7 @@ DisableWelcomePage=no
 OutputBaseFilename=ReflexMirror-windows-x64-setup
 SetupIconFile=..\assets\reflex.ico
 UninstallDisplayIcon={app}\ReflexMirror.exe
-UninstallDisplayName=Reflex
+UninstallDisplayName=Reflex Mirror
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern dark
@@ -60,35 +60,35 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
-spanish.SetupWindowTitle=Instalar Reflex
+spanish.SetupWindowTitle=Instalar Reflex Mirror
 spanish.ButtonNext=Instalar
 spanish.ButtonFinish=Terminar
 spanish.StatusExtractFiles=Copiando archivos
 spanish.StatusRunProgram=Terminando la instalación
-english.SetupWindowTitle=Install Reflex
+english.SetupWindowTitle=Install Reflex Mirror
 english.ButtonNext=Install
 english.ButtonFinish=Finish
 english.StatusExtractFiles=Copying files
 english.StatusRunProgram=Finishing the installation
 
 [CustomMessages]
-spanish.ElegirCarpeta=Elige dónde instalar Reflex
-spanish.Salir=Reflex no está instalado todavía. ¿Quieres salir?
+spanish.ElegirCarpeta=Elige dónde instalar Reflex Mirror
+spanish.Salir=Reflex Mirror no está instalado todavía. ¿Quieres salir?
 spanish.Firewall=Abriendo el Firewall para la conexión por Wi-Fi
 spanish.Pantalla=Añadiendo Pantalla inalámbrica: puede tardar unos minutos
 spanish.Reiniciar=Reinicia el PC para que «Enviar pantalla» funcione.
-spanish.PantallaFallo=No se pudo añadir Pantalla inalámbrica: Reflex te la ofrecerá al usar «Enviar pantalla».
-spanish.Abrir=Abrir Reflex
+spanish.PantallaFallo=No se pudo añadir Pantalla inalámbrica: Reflex Mirror te la ofrecerá al usar «Enviar pantalla».
+spanish.Abrir=Abrir Reflex Mirror
 spanish.Quitando=Quitando archivos
 spanish.Previa=Tienes la %1
 spanish.QuitandoPrevia=Quitando la versión anterior
-english.ElegirCarpeta=Choose where to install Reflex
-english.Salir=Reflex is not installed yet. Do you want to leave?
+english.ElegirCarpeta=Choose where to install Reflex Mirror
+english.Salir=Reflex Mirror is not installed yet. Do you want to leave?
 english.Firewall=Opening the Firewall for Wi-Fi connections
 english.Pantalla=Adding Wireless Display: it can take a few minutes
 english.Reiniciar=Restart the PC so screen cast works.
-english.PantallaFallo=Wireless Display could not be added: Reflex will offer it when you use screen cast.
-english.Abrir=Open Reflex
+english.PantallaFallo=Wireless Display could not be added: Reflex Mirror will offer it when you use screen cast.
+english.Abrir=Open Reflex Mirror
 english.Quitando=Removing files
 english.Previa=You have %1
 english.QuitandoPrevia=Removing the previous version
@@ -101,13 +101,15 @@ Source: "{#Origen}\THIRD_PARTY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "piezas\*.bmp"; Flags: dontcopy
 
 [Icons]
-Name: "{autoprograms}\Reflex"; Filename: "{app}\ReflexMirror.exe"
-Name: "{autodesktop}\Reflex"; Filename: "{app}\ReflexMirror.exe"; Check: QuiereEscritorio
+Name: "{autoprograms}\Reflex Mirror"; Filename: "{app}\ReflexMirror.exe"
+Name: "{autodesktop}\Reflex Mirror"; Filename: "{app}\ReflexMirror.exe"; Check: QuiereEscritorio
 
 [Run]
-; Wi-Fi mirroring and AirPlay listen for the phone: let them in, replacing any earlier rule.
+; Wi-Fi mirroring and AirPlay listen for the phone: let them in, replacing any earlier rule
+; ("Reflex" is the name it had up to 0.1.8).
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Reflex"""; Flags: runhidden
-Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Reflex"" dir=in action=allow program=""{app}\ReflexMirror.exe"" profile=private,public"; StatusMsg: "{cm:Firewall}"; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Reflex Mirror"""; Flags: runhidden
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Reflex Mirror"" dir=in action=allow program=""{app}\ReflexMirror.exe"" profile=private,public"; StatusMsg: "{cm:Firewall}"; Flags: runhidden
 Filename: "{app}\ReflexMirror.exe"; Description: "{cm:Abrir}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; After an update from the app, open Reflex again (the silent setup shows no finish page).
 Filename: "{app}\ReflexMirror.exe"; Parameters: "--actualizado"; Flags: nowait runasoriginaluser; Check: EsActualizacion
@@ -123,6 +125,7 @@ Type: filesandordirs; Name: "{app}\desinstalar"
 [UninstallRun]
 ; The rule goes; the user's data in %LOCALAPPDATA%\Reflex stays.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Reflex"""; Flags: runhidden; RunOnceId: "BorrarFirewall"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Reflex Mirror"""; Flags: runhidden; RunOnceId: "BorrarFirewallMirror"
 
 [Code]
 const
@@ -240,6 +243,30 @@ end;
 function QuiereInalambrica: Boolean;
 begin
   Result := Inalambrica and HayWifi;
+end;
+
+{ Up to 0.1.8 the shortcuts were called "Reflex". Ours point to ReflexMirror.exe; only the file
+  name is compared, because this 32-bit Setup can read Program Files as Program Files (x86). }
+function AccesoAntiguo(const Carpeta: String): Boolean;
+var
+  Archivo: String;
+  Shell: Variant;
+begin
+  Result := False;
+  Archivo := ExpandConstant(Carpeta) + '\Reflex.lnk';
+  if not FileExists(Archivo) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Result := CompareText(ExtractFileName(Shell.CreateShortcut(Archivo).TargetPath), 'ReflexMirror.exe') = 0;
+  except
+    Log('Could not read ' + Archivo + ': ' + GetExceptionMessage);
+  end;
+end;
+
+procedure QuitarAccesoAntiguo(const Carpeta: String);
+begin
+  if AccesoAntiguo(Carpeta) and not DeleteFile(ExpandConstant(Carpeta) + '\Reflex.lnk') then
+    Log('Could not delete the old shortcut in ' + ExpandConstant(Carpeta));
 end;
 
 { Pieces }
@@ -518,7 +545,8 @@ begin
   Limpia := False;
   BorrarDatos := False;
   // An update keeps the desktop shortcut only if it is still there.
-  Escritorio := ((Previa = '') and not EsActualizacion) or FileExists(ExpandConstant('{autodesktop}\Reflex.lnk'));
+  Escritorio := ((Previa = '') and not EsActualizacion) or FileExists(ExpandConstant('{autodesktop}\Reflex Mirror.lnk'))
+    or AccesoAntiguo('{autodesktop}');
   Inalambrica := False;
   SaltarPreparando := True;
   HayWifi := DetectarWifi;
@@ -693,6 +721,9 @@ begin
   if CurStep = ssPostInstall then
   begin
     GuardarDesinstalador;
+    // The new shortcuts are already there: the old ones would be duplicates.
+    QuitarAccesoAntiguo('{autoprograms}');
+    QuitarAccesoAntiguo('{autodesktop}');
     if QuiereInalambrica then AnadirPantalla;
   end;
   // Windows opens the uninstaller through this line: /SILENT drops the stock confirmation and

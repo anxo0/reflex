@@ -45,7 +45,16 @@ pub struct Receiver {
 /// Nombre con el que el PC aparece en la lista del móvil.
 pub fn friendly_name() -> String {
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
-    if pc.is_empty() { "Reflex".to_string() } else { format!("Reflex · {pc}") }
+    if pc.is_empty() { "Reflex Mirror".to_string() } else { fit_name(format!("Reflex Mirror · {pc}")) }
+}
+
+/// Wi-Fi Direct admite 32 bytes de nombre. Un equipo de 15 letras los llena justos, y con
+/// acentos se pasaría: se recorta por el final sin partir una letra.
+fn fit_name(mut name: String) -> String {
+    while name.len() > 32 {
+        name.pop();
+    }
+    name
 }
 
 impl Receiver {
@@ -205,7 +214,7 @@ mod imp {
         let name = super::friendly_name();
         let settings = receiver.GetDefaultSettings()?;
         settings.SetFriendlyName(&HSTRING::from(name.as_str()))?;
-        settings.SetModelName(&HSTRING::from("Reflex"))?;
+        settings.SetModelName(&HSTRING::from("Reflex Mirror"))?;
         settings.SetModelNumber(&HSTRING::from(env!("CARGO_PKG_VERSION")))?;
         settings.SetAuthorizationMethod(MiracastReceiverAuthorizationMethod::None)?;
         settings.SetRequireAuthorizationFromKnownTransmitters(false)?;
@@ -501,5 +510,14 @@ mod imp {
     pub fn run(shared: &Arc<CastShared>, _stop: &AtomicBool, _ctx: &egui::Context) -> anyhow::Result<()> {
         *shared.status.lock().unwrap() = CastStatus::Failed(t("Por ahora solo en Windows", "Windows only for now").into());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn name_fits_in_wifi_direct() {
+        assert_eq!(super::fit_name("Reflex Mirror · DESKTOP-1234567".into()), "Reflex Mirror · DESKTOP-1234567");
+        assert_eq!(super::fit_name("Reflex Mirror · ÁÁÁÁÁÁÁÁÁÁÁÁÁÁÁ".into()), "Reflex Mirror · ÁÁÁÁÁÁÁ");
     }
 }

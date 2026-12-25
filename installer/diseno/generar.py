@@ -34,13 +34,13 @@ TEXTOS = {
         'version': f'Versión {version}',
         'cancelar': 'Cancelar',
         'instalar': 'Instalar',
-        'instalando_h1': 'Instalando Reflex',
+        'instalando_h1': 'Instalando Reflex Mirror',
         'instalando_sub': 'Tarda menos de un minuto. Si añadiste Pantalla inalámbrica, Windows la descarga y puede llevar unos minutos más.',
-        'listo_h1': 'Reflex está listo.',
+        'listo_h1': 'Reflex Mirror está listo.',
         'listo_sub': 'Lo tienes en el menú Inicio. Conecta el móvil por USB o por Wi-Fi y empieza a duplicar.',
-        'abrir': 'Abrir Reflex',
+        'abrir': 'Abrir Reflex Mirror',
         'terminar': 'Terminar',
-        'existente_h1': 'Reflex ya está instalado.',
+        'existente_h1': 'Ya tienes Reflex Mirror.',
         'existente_sub': 'Actualízalo encima o empieza de cero. Tus ajustes se conservan salvo que pidas borrarlos.',
         'actualizar_t': 'Actualizar',
         'actualizar_d': 'Instala la versión nueva encima, sin tocar nada más',
@@ -49,12 +49,12 @@ TEXTOS = {
         'borrar': 'Borrar también mis ajustes y móviles guardados',
         'previa': 'Tienes la 0.1.2',
         'actualizar': 'Actualizar',
-        'desinstalar_h1': '¿Desinstalar Reflex?',
+        'desinstalar_h1': '¿Desinstalar Reflex&nbsp;Mirror?',
         'desinstalar_sub': 'Se quitará de este PC con sus accesos directos y su regla del Firewall. Tus ajustes y grabaciones se quedan.',
         'desinstalar': 'Desinstalar',
-        'desinstalando_h1': 'Desinstalando Reflex',
+        'desinstalando_h1': 'Quitando Reflex Mirror',
         'desinstalando_sub': 'Solo tarda unos segundos.',
-        'desinstalado_h1': 'Reflex se ha desinstalado.',
+        'desinstalado_h1': 'Reflex Mirror se ha desinstalado.',
         'desinstalado_sub': 'Gracias por probarlo. Tus ajustes siguen en este PC por si vuelves.',
     },
     'en': {
@@ -69,13 +69,13 @@ TEXTOS = {
         'version': f'Version {version}',
         'cancelar': 'Cancel',
         'instalar': 'Install',
-        'instalando_h1': 'Installing Reflex',
+        'instalando_h1': 'Installing Reflex Mirror',
         'instalando_sub': 'It takes under a minute. If you added Wireless Display, Windows downloads it and it can take a few more minutes.',
-        'listo_h1': 'Reflex is ready.',
+        'listo_h1': 'Reflex Mirror is ready.',
         'listo_sub': 'You will find it in the Start menu. Connect your phone by USB or Wi-Fi and start mirroring.',
-        'abrir': 'Open Reflex',
+        'abrir': 'Open Reflex Mirror',
         'terminar': 'Finish',
-        'existente_h1': 'Reflex is already installed.',
+        'existente_h1': 'You have Reflex Mirror.',
         'existente_sub': 'Update it in place or start from scratch. Your settings stay unless you ask to delete them.',
         'actualizar_t': 'Update',
         'actualizar_d': 'Installs the new version on top and leaves the rest as it is',
@@ -84,12 +84,12 @@ TEXTOS = {
         'borrar': 'Also delete my settings and saved phones',
         'previa': 'You have 0.1.2',
         'actualizar': 'Update',
-        'desinstalar_h1': 'Uninstall Reflex?',
+        'desinstalar_h1': 'Uninstall Reflex Mirror?',
         'desinstalar_sub': 'It will be removed from this PC with its shortcuts and its Firewall rule. Your settings and recordings stay.',
         'desinstalar': 'Uninstall',
-        'desinstalando_h1': 'Uninstalling Reflex',
+        'desinstalando_h1': 'Uninstalling Reflex Mirror',
         'desinstalando_sub': 'It only takes a few seconds.',
-        'desinstalado_h1': 'Reflex has been uninstalled.',
+        'desinstalado_h1': 'Reflex Mirror has been uninstalled.',
         'desinstalado_sub': 'Thanks for trying it. Your settings stay on this PC in case you come back.',
     },
 }
@@ -121,7 +121,7 @@ def ventana(pantalla, lang, izquierda, lleno=False, apagado=False):
     return f'''
 <section class="ventana" id="{pantalla}-{lang}" data-pantalla="{pantalla}" data-lang="{lang}">
   <div class="izquierda">
-    <header><span class="marca">{unico(icono, pantalla + lang)}Reflex</span></header>
+    <header><span class="marca">{unico(icono, pantalla + lang)}Reflex Mirror</span></header>
     {izquierda}
   </div>
   <div class="derecha">
@@ -227,7 +227,7 @@ def desinstalador(lang):
 
 
 html = f'''<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><title>Instalador de Reflex</title>
+<html lang="es"><head><meta charset="utf-8"><title>Instalador de Reflex Mirror</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Sora:wght@600&display=block">
 <style>
 :root {{

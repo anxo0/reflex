@@ -2,7 +2,7 @@
 
 <img src="logos/reflex-icono-512.png" width="128" alt="Icono de Reflex">
 
-Reflex duplica y controla la pantalla del móvil en el PC. Es libre, open source y no tiene límite de tiempo. Este manual fija cómo se ve y cómo habla.
+Reflex Mirror duplica y controla la pantalla del móvil en el PC. Es libre, open source y no tiene límite de tiempo. Este manual fija cómo se ve y cómo habla.
 
 ## La idea
 

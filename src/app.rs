@@ -541,7 +541,7 @@ impl ReflexApp {
 
     fn start_airplay(&mut self, ctx: &egui::Context) {
         if self.airplay.is_none() {
-            self.airplay = Some(Receiver::start("Reflex".into(), ctx.clone()));
+            self.airplay = Some(Receiver::start("Reflex Mirror".into(), ctx.clone()));
         }
     }
 
@@ -716,7 +716,7 @@ impl ReflexApp {
                 ui.label(RichText::new(title_text).size(16.0).strong().color(ink()));
             } else {
                 ui.add(egui::Image::new(egui::include_image!("../assets/icon-64.png")).fit_to_exact_size(vec2(26.0, 26.0)));
-                ui.label(RichText::new("Reflex").size(18.0).strong().color(accent()));
+                ui.label(RichText::new("Reflex Mirror").size(18.0).strong().color(accent()));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -742,7 +742,7 @@ impl ReflexApp {
             ui.add_space(16.0);
             ui.label(RichText::new(t("Te damos la bienvenida", "Welcome")).size(24.0).strong().color(ink()));
             ui.add_space(8.0);
-            ui.label(RichText::new(t("Antes de empezar hay que descargar dos componentes libres (unos 15 MB). Solo se hace una vez.", "Before you start, Reflex needs to download two free components (about 15 MB). This only happens once.")).color(muted()));
+            ui.label(RichText::new(t("Antes de empezar hay que descargar dos componentes libres (unos 15 MB). Solo se hace una vez.", "Before you start, Reflex Mirror needs to download two free components (about 15 MB). This only happens once.")).color(muted()));
         });
         ui.add_space(24.0);
         let st = self.setup.lock().unwrap();
@@ -899,7 +899,7 @@ impl ReflexApp {
             self.screen = Screen::Usb;
         }
         ui.add_space(8.0);
-        if option_card(ui, icon!("cast"), t("Desde el móvil", "From the phone"), t("Con la app Reflex o «Enviar pantalla»", "With the Reflex app or “Cast”")).clicked() {
+        if option_card(ui, icon!("cast"), t("Desde el móvil", "From the phone"), t("Con la app Reflex Mirror o «Enviar pantalla»", "With the Reflex Mirror app or “Cast”")).clicked() {
             self.screen = Screen::Cast;
             self.start_cast(ctx);
         }
@@ -1062,7 +1062,7 @@ impl ReflexApp {
     fn cast_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.header(ui, Some(t("Desde el móvil", "From the phone")));
         ui.add_space(12.0);
-        let tabs = [(t("App Reflex", "Reflex app"), CastTab::App), (t("Enviar pantalla", "Screen cast"), CastTab::Miracast)];
+        let tabs = [(t("App Reflex Mirror", "Reflex Mirror app"), CastTab::App), (t("Enviar pantalla", "Screen cast"), CastTab::Miracast)];
         if let Some(v) = segmented(ui, &tabs, &self.cast_tab) {
             self.cast_tab = v;
         }
@@ -1085,7 +1085,7 @@ impl ReflexApp {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(t("Instalado, pero Windows dice que este PC no puede recibir", "Installed, but Windows says this PC cannot receive")).strong().color(accent()));
                         ui.add_space(4.0);
-                        ui.label(RichText::new(t("Suele ser el Wi-Fi: tiene que estar encendido (aunque uses cable para internet) y su controlador debe admitir recibir Miracast. Abre «Proyectar en este PC»: si Windows dice ahí que no se puede, este PC no podrá recibir «Enviar pantalla». Usa «Sin cable» o «Con cable», o la app Reflex.", "It is usually the Wi-Fi: it must be on (even if you use a cable for internet) and its driver must support receiving Miracast. Open “Projecting to this PC”: if Windows says it is not possible there, this PC cannot receive screen cast. Use Wireless or With cable, or the Reflex app.")).size(13.0).color(ink()));
+                        ui.label(RichText::new(t("Suele ser el Wi-Fi: tiene que estar encendido (aunque uses cable para internet) y su controlador debe admitir recibir Miracast. Abre «Proyectar en este PC»: si Windows dice ahí que no se puede, este PC no podrá recibir «Enviar pantalla». Usa «Sin cable» o «Con cable», o la app Reflex Mirror.", "It is usually the Wi-Fi: it must be on (even if you use a cable for internet) and its driver must support receiving Miracast. Open “Projecting to this PC”: if Windows says it is not possible there, this PC cannot receive screen cast. Use Wireless or With cable, or the Reflex Mirror app.")).size(13.0).color(ink()));
                     });
                     ui.add_space(8.0);
                     if primary_button(ui, t("Abrir «Proyectar en este PC»", "Open “Projecting to this PC”"), None).clicked() {
@@ -1162,7 +1162,7 @@ impl ReflexApp {
             crate::miracast::CastStatus::NoWifi => {
                 ui.label(RichText::new(t("Este PC no tiene Wi-Fi", "This PC has no Wi-Fi")).size(24.0).strong().color(ink()));
                 ui.add_space(8.0);
-                ui.label(RichText::new(t("«Enviar pantalla» necesita una tarjeta Wi-Fi en el PC, y este no tiene. Puedes duplicar el móvil con «Sin cable» o «Con cable», o con la app Reflex.", "Screen cast needs a Wi-Fi card in the PC, and this one has none. You can mirror the phone with Wireless or With cable, or with the Reflex app.")).color(muted()));
+                ui.label(RichText::new(t("«Enviar pantalla» necesita una tarjeta Wi-Fi en el PC, y este no tiene. Puedes duplicar el móvil con «Sin cable» o «Con cable», o con la app Reflex Mirror.", "Screen cast needs a Wi-Fi card in the PC, and this one has none. You can mirror the phone with Wireless or With cable, or with the Reflex Mirror app.")).color(muted()));
             }
             crate::miracast::CastStatus::Failed(e) => {
                 ui.label(RichText::new(t("No se puede recibir ahora", "Cannot receive right now")).size(24.0).strong().color(ink()));
@@ -1200,7 +1200,7 @@ impl ReflexApp {
                 ui.add_space(12.0);
                 card(ice_soft(), None).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(t("¿Tu móvil no tiene «Enviar pantalla»? Algunos, como los Pixel, no lo traen: usa la pestaña «App Reflex».", "Your phone has no screen cast? Some, like Pixel, do not: use the “Reflex app” tab.")).size(12.0).color(accent()));
+                    ui.label(RichText::new(t("¿Tu móvil no tiene «Enviar pantalla»? Algunos, como los Pixel, no lo traen: usa la pestaña «App Reflex Mirror».", "Your phone has no screen cast? Some, like Pixel, do not: use the “Reflex Mirror app” tab.")).size(12.0).color(accent()));
                 });
             }
         }
@@ -1272,7 +1272,7 @@ impl ReflexApp {
             });
         });
         ui.add_space(14.0);
-        numbered(ui, 1, t("Instala la app Reflex en el móvil (abajo tienes el enlace).", "Install the Reflex app on the phone (link below)."));
+        numbered(ui, 1, t("Instala la app Reflex Mirror en el móvil (abajo tienes el enlace).", "Install the Reflex Mirror app on the phone (link below)."));
         numbered(ui, 2, t("Ábrela y elige este PC en la lista, o escanea el QR, o escribe el código.", "Open it and pick this PC from the list, scan the QR, or type the code."));
         numbered(ui, 3, t("Acepta en el móvil el aviso para empezar a grabar la pantalla.", "Accept the screen capture prompt on the phone."));
         ui.add_space(10.0);
@@ -1328,7 +1328,7 @@ impl ReflexApp {
                 }
             }
             _ => {
-                let name = self.airplay.as_ref().map_or_else(|| "Reflex".to_string(), |r| r.name.clone());
+                let name = self.airplay.as_ref().map_or_else(|| "Reflex Mirror".to_string(), |r| r.name.clone());
                 ui.label(RichText::new(t("Duplica tu iPhone o iPad", "Mirror your iPhone or iPad")).size(24.0).strong().color(ink()));
                 ui.add_space(8.0);
                 ui.label(
@@ -1359,8 +1359,8 @@ impl ReflexApp {
                     ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new(t(
-                            "Si «Reflex» no aparece, revisa que Windows le dejó usar la red (redes privadas) y que la Wi-Fi no aísla a los dispositivos.",
-                            "If “Reflex” does not show up, check that Windows allowed it on the network (private networks) and that the Wi-Fi does not isolate devices.",
+                            "Si «Reflex Mirror» no aparece, revisa que Windows le dejó usar la red (redes privadas) y que la Wi-Fi no aísla a los dispositivos.",
+                            "If “Reflex Mirror” does not show up, check that Windows allowed it on the network (private networks) and that the Wi-Fi does not isolate devices.",
                         ))
                         .size(12.0)
                         .color(accent()),
@@ -1529,7 +1529,7 @@ impl ReflexApp {
             SettingsPage::Iphone => t("iPhone y iPad", "iPhone and iPad"),
             SettingsPage::Appearance => t("Apariencia", "Appearance"),
             SettingsPage::Language => t("Idioma", "Language"),
-            SettingsPage::About => t("Acerca de Reflex", "About Reflex"),
+            SettingsPage::About => t("Acerca de Reflex Mirror", "About Reflex Mirror"),
         };
         self.header(ui, Some(title));
         ui.add_space(12.0);
@@ -1577,7 +1577,7 @@ impl ReflexApp {
                     ui.label(RichText::new(t("«Sistema» sigue el modo claro u oscuro de Windows.", "“System” follows the Windows light or dark mode.")).size(12.0).color(muted()));
                 }
                 SettingsPage::Language => {
-                    section(ui, t("IDIOMA DE REFLEX", "REFLEX LANGUAGE"));
+                    section(ui, t("IDIOMA DE REFLEX MIRROR", "REFLEX MIRROR LANGUAGE"));
                     let langs = [(t("Automático", "Automatic"), Lang::Auto), ("Español", Lang::Es), ("English", Lang::En)];
                     if let Some(v) = segmented(ui, &langs, &self.lang) {
                         self.lang = v;
@@ -1591,7 +1591,7 @@ impl ReflexApp {
                         ui.add_space(8.0);
                         ui.add(egui::Image::new(egui::include_image!("../assets/icon-128.png")).fit_to_exact_size(vec2(72.0, 72.0)));
                         ui.add_space(8.0);
-                        ui.label(RichText::new("Reflex").size(22.0).strong().color(ink()));
+                        ui.label(RichText::new("Reflex Mirror").size(22.0).strong().color(ink()));
                         ui.label(RichText::new(format!("{} {} · {} anxo0", t("Versión", "Version"), env!("CARGO_PKG_VERSION"), t("por", "by"))).size(12.0).color(muted()));
                         if let Some(r) = self.updater.stage().release() {
                             ui.label(RichText::new(format!("{} {} {}", t("Hay una versión nueva:", "A new version is out:"), r.version, t("(mira en Inicio)", "(see Home)"))).size(12.0).color(accent()));
@@ -1628,7 +1628,7 @@ impl ReflexApp {
                         }
                         Stage::Restarting => (
                             t("Instalando la actualización", "Installing the update").to_string(),
-                            t("Reflex se volverá a abrir solo", "Reflex will open again by itself").to_string(),
+                            t("Reflex Mirror se volverá a abrir solo", "Reflex Mirror will open again by itself").to_string(),
                         ),
                         Stage::Failed { error, .. } => (t("No se pudo actualizar", "Could not update").to_string(), error.clone()),
                         Stage::Idle => unreachable!(),
@@ -1721,7 +1721,7 @@ impl ReflexApp {
                 log = true;
             }
             list_divider(ui);
-            if nav_row(ui, icon!("info"), t("Acerca de Reflex", "About Reflex"), env!("CARGO_PKG_VERSION")).clicked() {
+            if nav_row(ui, icon!("info"), t("Acerca de Reflex Mirror", "About Reflex Mirror"), env!("CARGO_PKG_VERSION")).clicked() {
                 go = Some(SettingsPage::About);
             }
             });
@@ -2743,9 +2743,9 @@ impl eframe::App for ReflexApp {
         let title = match self.active_shared() {
             Some(s) => {
                 let n = s.device_name.lock().unwrap().clone();
-                if n.is_empty() { "Reflex".to_string() } else { format!("{n} - Reflex") }
+                if n.is_empty() { "Reflex Mirror".to_string() } else { format!("{n} - Reflex Mirror") }
             }
-            None => "Reflex".to_string(),
+            None => "Reflex Mirror".to_string(),
         };
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

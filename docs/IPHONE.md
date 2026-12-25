@@ -2,15 +2,15 @@
 
 ## Por qué AirPlay
 
-En Windows no hay forma pública de capturar la pantalla de un iPhone por cable (en macOS sí existe, vía QuickTime). Las apps de duplicado para iPhone usan **AirPlay**: el PC se anuncia en la red como un Apple TV y el iPhone le envía su pantalla desde *Centro de control → Duplicar pantalla*. Reflex hace lo mismo, sin instalar nada en el iPhone.
+En Windows no hay forma pública de capturar la pantalla de un iPhone por cable (en macOS sí existe, vía QuickTime). Las apps de duplicado para iPhone usan **AirPlay**: el PC se anuncia en la red como un Apple TV y el iPhone le envía su pantalla desde *Centro de control → Duplicar pantalla*. Reflex Mirror hace lo mismo, sin instalar nada en el iPhone.
 
 Limitación de Apple: **no se puede controlar el iPhone desde el PC** (ni con AirPlay ni con ninguna API pública). Solo se ve y se oye.
 
 ## Cómo probarlo
 
 1. En la pantalla de inicio, **iPhone / iPad**: el receptor AirPlay se activa al abrirla. Si Windows pregunta, permite el acceso a la red (al menos en redes privadas).
-2. En el iPhone, con la misma Wi-Fi: *Centro de control → Duplicar pantalla →* «Reflex».
-3. Para terminar: *Duplicar pantalla → Detener* en el iPhone, o «Detener receptor» en Reflex.
+2. En el iPhone, con la misma Wi-Fi: *Centro de control → Duplicar pantalla →* «Reflex Mirror».
+3. Para terminar: *Duplicar pantalla → Detener* en el iPhone, o «Detener receptor» en Reflex Mirror.
 
 Si algo falla, *Ajustes → Registro* abre la carpeta con el registro (`%LOCALAPPDATA%\Reflex\logs\reflex.log`), donde queda cada paso del protocolo: conexión, emparejado, FairPlay, vídeo y audio.
 
@@ -33,9 +33,9 @@ Todo lo anterior está cubierto por pruebas (`cargo test`), incluida una sesión
 
 ### Calidad
 
-El iPhone ajusta su imagen a la **altura** de la pantalla que anuncia el receptor (el ancho sale de la forma de su pantalla). Con 1080 un iPhone en vertical queda en unos 500×1080; con 2160, en unos 1000×2160. Reflex pide siempre 2160: más resolución (la nativa de un iPhone 15 Pro Max es 1290×2796) costaría casi el doble de decodificar en CPU y no llegaría a 60 fps.
+El iPhone ajusta su imagen a la **altura** de la pantalla que anuncia el receptor (el ancho sale de la forma de su pantalla). Con 1080 un iPhone en vertical queda en unos 500×1080; con 2160, en unos 1000×2160. Reflex Mirror pide siempre 2160: más resolución (la nativa de un iPhone 15 Pro Max es 1290×2796) costaría casi el doble de decodificar en CPU y no llegaría a 60 fps.
 
-A esa resolución cada fotograma pesa 8,6 MB en RGBA. La conversión de color de OpenH264 solo usa SIMD con anchos múltiplos de 8 y el iPhone manda 998, así que Reflex convierte con su propia rutina entera repartida entre núcleos, y no convierte los fotogramas que la interfaz no llegaría a pintar. Antes, decodificar y convertir costaba 26 ms por fotograma; ahora, unos 15.
+A esa resolución cada fotograma pesa 8,6 MB en RGBA. La conversión de color de OpenH264 solo usa SIMD con anchos múltiplos de 8 y el iPhone manda 998, así que Reflex Mirror convierte con su propia rutina entera repartida entre núcleos, y no convierte los fotogramas que la interfaz no llegaría a pintar. Antes, decodificar y convertir costaba 26 ms por fotograma; ahora, unos 15.
 
 El SPS del iPhone se pasa al decodificador tal cual. Una versión anterior subía `max_num_ref_frames` de 4 a 16 para dar más memoria de imágenes a OpenH264, y estropeaba la imagen: el codificador del iPhone usa referencias a largo plazo, que van detrás de las de corto plazo en la lista de referencias, y con más imágenes de corto plazo guardadas un mismo índice apuntaba a otra imagen (lo estático salía bien y lo que se movía, desplazado). Si OpenH264 se queda sin memoria de imágenes, el decodificador se reinicia.
 
@@ -61,7 +61,7 @@ Las pruebas comparan sus imágenes con las de OpenH264 al bit en un flujo confor
 
 A 60 fps hay 16,7 ms por fotograma, así que a 4K solo la tarjeta gráfica llega. Por eso el Mac iba con retraso: la cola crecía. Además, mientras hay fotogramas esperando en la cola solo se decodifican, sin convertirlos a imagen (salvo uno cada 100 ms), hasta alcanzar el directo.
 
-Para reproducir un fallo de imagen sin el iPhone, se puede guardar el vídeo tal como entra al decodificador. Se abre Reflex desde PowerShell con:
+Para reproducir un fallo de imagen sin el iPhone, se puede guardar el vídeo tal como entra al decodificador. Se abre Reflex Mirror desde PowerShell con:
 
 ```powershell
 $env:REFLEX_VIDEO_DUMP=1; & "$env:ProgramFiles\Reflex\ReflexMirror.exe"
@@ -85,7 +85,7 @@ Cada línea del fichero es `<función> <entradas en hex separadas por comas> <sa
 
 Al duplicar, el iPhone manda el sonido en AAC-ELD (44,1 kHz, estéreo, tramas de 480, sin SBR; AudioSpecificConfig `f8e85000`). No hay decodificador de ELD en Rust, así que `src/iphone/aac/` implementa ese perfil: lectura de la trama ER, Huffman, factores de escala, TNS, M/S, estéreo de intensidad, PNS, decuantización y el banco de filtros de bajo retardo. Es un port del decodificador AAC de FFmpeg (LGPL-2.1+); `tables.rs` se genera a partir de su `aactab.c`.
 
-Se comprueba contra fdk-aac, que se usa solo como oráculo en las pruebas (no forma parte de Reflex): se codificó audio de prueba (tonos, ruido, música y transitorios) en AAC-ELD a 24, 48, 96, 160 y 256 kbps y se comparó con lo que decodifica fdk. Coincide con un error máximo de 2–3 LSB de 16 bits (unos 85 dB de SNR). Las tramas con PNS no se pueden comparar muestra a muestra (cada decodificador genera su propio ruido); en ellas se compara la energía en agudos, que coincide en ±0,01 dB. En el repositorio quedan 12 tramas y su PCM de referencia (`src/iphone/aac/testdata/`); la comparación completa sigue disponible:
+Se comprueba contra fdk-aac, que se usa solo como oráculo en las pruebas (no forma parte de Reflex Mirror): se codificó audio de prueba (tonos, ruido, música y transitorios) en AAC-ELD a 24, 48, 96, 160 y 256 kbps y se comparó con lo que decodifica fdk. Coincide con un error máximo de 2–3 LSB de 16 bits (unos 85 dB de SNR). Las tramas con PNS no se pueden comparar muestra a muestra (cada decodificador genera su propio ruido); en ellas se compara la energía en agudos, que coincide en ±0,01 dB. En el repositorio quedan 12 tramas y su PCM de referencia (`src/iphone/aac/testdata/`); la comparación completa sigue disponible:
 
 ```sh
 REFLEX_AAC_VECTORS=<carpeta con eld_<kbps>.bin y .pcm> cargo test --release matches_fdk_reference -- --ignored
@@ -93,13 +93,13 @@ REFLEX_AAC_VECTORS=<carpeta con eld_<kbps>.bin y .pcm> cargo test --release matc
 
 ## Si no se oye o se ve negro
 
-- **No se oye en el PC.** El iPhone solo abre el canal de audio cuando decide mandar el sonido al receptor, y eso queda en el registro (`Audio: salida...`, `AirPlay: recibiendo audio`). Si en todo el duplicado no lo pidió, el registro lo dice al terminar (`el iPhone no pidió el canal de audio`). Entonces el sonido se fue a otra salida del iPhone, como unos auriculares Bluetooth o «Mantener audio en auriculares» de iOS 26 (Ajustes, General, AirPlay y Continuidad). Reflex no puede pedirlo por su cuenta. En un iPhone 17 Pro Max con iOS 26 pasó justo eso, y en otro iPhone el audio llegaba sin problema.
+- **No se oye en el PC.** El iPhone solo abre el canal de audio cuando decide mandar el sonido al receptor, y eso queda en el registro (`Audio: salida...`, `AirPlay: recibiendo audio`). Si en todo el duplicado no lo pidió, el registro lo dice al terminar (`el iPhone no pidió el canal de audio`). Entonces el sonido se fue a otra salida del iPhone, como unos auriculares Bluetooth o «Mantener audio en auriculares» de iOS 26 (Ajustes, General, AirPlay y Continuidad). Reflex Mirror no puede pedirlo por su cuenta. En un iPhone 17 Pro Max con iOS 26 pasó justo eso, y en otro iPhone el audio llegaba sin problema.
 - **Se ve negro con Netflix, Apple TV y similares.** El vídeo protegido no se manda a ningún receptor de duplicado, tampoco a los de Apple. Es lo esperado.
 
 ## Requisitos de red
 
 - PC e iPhone en la misma red Wi-Fi, sin aislamiento de clientes (algunas redes de invitados lo activan).
-- El cortafuegos de Windows debe dejar a Reflex aceptar conexiones TCP (puerto 7000 y los de datos, que se eligen al vuelo) y UDP (5353 para mDNS, más los puertos de audio y del reloj). Windows lo pregunta la primera vez que se activa el receptor.
+- El cortafuegos de Windows debe dejar a Reflex Mirror aceptar conexiones TCP (puerto 7000 y los de datos, que se eligen al vuelo) y UDP (5353 para mDNS, más los puertos de audio y del reloj). Windows lo pregunta la primera vez que se activa el receptor.
 - Solo se anuncia por IPv4.
 
 ## Referencias

@@ -1,6 +1,6 @@
 # Reflex Desk: dónde está cada cosa
 
-Reflex Desk es el escritorio remoto. Vive en este mismo repositorio que Reflex (el que duplica el móvil), pero es otro programa, con su propio ejecutable, su propia versión y sus propias releases.
+Reflex Desk es el escritorio remoto. Vive en este mismo repositorio que Reflex Mirror (el que duplica el móvil), pero es otro programa, con su propio ejecutable, su propia versión y sus propias releases.
 
 Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` y bórrala al juntarla.
 
@@ -12,11 +12,11 @@ Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` 
 | Su versión | `src/desk/VERSION` |
 | El servidor que presenta a los dos PC | `server/` (con su README) |
 | Icono y manifiesto de Windows | `assets/desk*` |
-| Módulos compartidos con Reflex | `src/app_id.rs`, `h264.rs`, `i18n.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` |
+| Módulos compartidos con Reflex Mirror | `src/app_id.rs`, `h264.rs`, `i18n.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` |
 | Diseño y plan de partida | `docs/superpowers/` |
 | Compilación y releases | `.github/workflows/ci.yml` (jobs `desk-cache`, `desk`, `desk-linux` y `desk-linux-publish`) |
 
-`src/iphone/`, `src/android/`, `android/` e `installer/` son de Reflex, no de Reflex Desk.
+`src/iphone/`, `src/android/`, `android/` e `installer/` son de Reflex Mirror, no de Reflex Desk.
 
 ## Qué hace cada archivo de `src/desk/`
 
@@ -113,4 +113,4 @@ No hay instalador ni versión portable: se publican `ReflexDesk.exe` y `ReflexDe
 2. Espera a que terminen bien los jobs de Windows, `desk-cache` y `desk-linux`.
 3. Crea el tag `reflex-desk-v` seguido de la versión, por ejemplo `reflex-desk-v0.2.0`. Tiene que coincidir con `src/desk/VERSION`.
 
-El CI crea la release y actualiza `reflex-desk-latest`, de donde descarga el botón del README. Los tags `v*` son de Reflex.
+El CI crea la release y actualiza `reflex-desk-latest`, de donde descarga el botón del README. Los tags `v*` son de Reflex Mirror.

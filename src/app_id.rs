@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 pub struct AppId {
-    /// Nombre visible: «Reflex», «Reflex Desk».
+    /// Nombre visible: «Reflex Mirror», «Reflex Desk».
     pub name: &'static str,
     /// Carpeta dentro de `%LOCALAPPDATA%`.
     pub data_folder: &'static str,
@@ -24,7 +24,7 @@ pub struct AppId {
 }
 
 pub const REFLEX: AppId = AppId {
-    name: "Reflex",
+    name: "Reflex Mirror",
     data_folder: "Reflex",
     log_name: "reflex",
     instance_tag: "Reflex-2F3DBCE5",
