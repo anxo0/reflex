@@ -93,7 +93,7 @@ jobs:
           # Portable: con portable.txt guarda los datos junto al exe.
           $port = "portable"
           Copy-Item -Recurse $dist $port
-          "Reflex portable: los datos se guardan en la carpeta 'datos' de aquí al lado." | Out-File -Encoding utf8 "$port/portable.txt"
+          "Reflex Mirror portable: los datos se guardan en la carpeta 'datos' de aquí al lado." | Out-File -Encoding utf8 "$port/portable.txt"
           Compress-Archive "$port/*" "ReflexMirror-windows-x64-portable.zip"
           if (Test-Path installer/reflex.iss) {
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"

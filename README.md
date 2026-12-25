@@ -43,7 +43,7 @@ Mirror and control your phone's screen on your computer. Runs on Windows and mac
 
 | Way to connect | Status |
 |---|---|
-| Android with the Reflex app (APK), recommended | Available |
+| Android with the Reflex Mirror app (APK), recommended | Available |
 | Android over USB or Wi-Fi debugging | Available |
 | Android with its own screen cast (Miracast, Windows only) | Beta |
 | iPhone, iPad and Mac (AirPlay) | Experimental, see [docs/IPHONE.md](docs/IPHONE.md) |
@@ -111,11 +111,11 @@ On Xiaomi, Redmi and POCO also enable *USB debugging (Security settings)* or tou
 ### iPhone, iPad and Mac
 
 1. Connect the iPhone to the same Wi-Fi as your PC and open **iPhone / iPad** on Reflex Mirror's home screen: the AirPlay receiver starts (Windows asks for network access the first time).
-2. On the iPhone: *Control Center, Screen Mirroring,* «Reflex».
+2. On the iPhone: *Control Center, Screen Mirroring,* «Reflex Mirror».
 
 The iPhone's sound plays on the PC and follows its volume. It can only be watched and heard: Apple does not allow controlling an iPhone from outside. Screenshots, recordings (video only for now) and full screen work as on Android.
 
-You can also see a Mac's screen on a Windows PC, the same way: put both on the same Wi-Fi, open **iPhone / iPad** in Reflex Mirror and, on the Mac, choose *Control Center, Screen Mirroring,* «Reflex». You can only watch it, not control it.
+You can also see a Mac's screen on a Windows PC, the same way: put both on the same Wi-Fi, open **iPhone / iPad** in Reflex Mirror and, on the Mac, choose *Control Center, Screen Mirroring,* «Reflex Mirror». You can only watch it, not control it.
 
 If the sound stays on the iPhone, it chose another output: Bluetooth headphones, for example, or iOS 26's *Keep Audio with Headphones*. Apps with protected video (Netflix, Apple TV) show black: Apple does not send that video to any mirroring receiver.
 
