@@ -93,7 +93,7 @@ private fun ControlHelpDialog(a: MainActivity) {
         title = { Text(tr("Controlar desde el PC", "Control from the PC")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(tr("Activa «Reflex: control desde el PC» en Accesibilidad y acepta el aviso.", "Turn on “Reflex: control from the PC” in Accessibility and accept the prompt."))
+                Text(tr("Activa «Reflex Mirror: control desde el PC» en Accesibilidad y acepta el aviso.", "Turn on “Reflex Mirror: control from the PC” in Accessibility and accept the prompt."))
                 if (Build.VERSION.SDK_INT >= 33) {
                     Text(
                         tr(
@@ -173,13 +173,13 @@ private fun Row2(title: String, subtitle: String?, icon: ImageVector?, onClick: 
 @Composable
 private fun HomeScreen(a: MainActivity) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        TopBar("Reflex", action = {
+        TopBar("Reflex Mirror", action = {
             IconButton(onClick = { a.page = Page.Settings }) { Icon(Icons.Tune, tr("Ajustes", "Settings"), tint = cs.onSurfaceVariant) }
         })
         Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(tr("¿A qué PC envías la pantalla?", "Which PC do you send your screen to?"), fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
             Text(
-                tr("Abre Reflex en el PC y entra en «Desde el móvil». Tenéis que estar en la misma Wi-Fi.", "Open Reflex on the PC and go to “From the phone”. Both must be on the same Wi-Fi."),
+                tr("Abre Reflex Mirror en el PC y entra en «Desde el móvil». Tenéis que estar en la misma Wi-Fi.", "Open Reflex Mirror on the PC and go to “From the phone”. Both must be on the same Wi-Fi."),
                 fontSize = 15.sp, lineHeight = 22.sp, color = cs.onSurfaceVariant,
             )
         }
@@ -217,7 +217,7 @@ private fun HomeScreen(a: MainActivity) {
         }
         Spacer(Modifier.height(28.dp))
         Text(
-            tr("Reflex es libre y no tiene límite de tiempo. Solo se ve el móvil en el PC mientras tú lo envías.", "Reflex is free and has no time limit. Your phone only shows on the PC while you send it."),
+            tr("Reflex Mirror es libre y no tiene límite de tiempo. Solo se ve el móvil en el PC mientras tú lo envías.", "Reflex Mirror is free and has no time limit. Your phone only shows on the PC while you send it."),
             fontSize = 12.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp),
         )
     }
@@ -235,7 +235,7 @@ private fun CodeScreen(a: MainActivity) {
         Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(tr("Escribe el código que sale en el PC", "Type the code shown on the PC"), fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
             Text(
-                tr("Está en Reflex, en «Desde el móvil», al lado del código QR. Cambia cada vez que abres esa pantalla.", "It is in Reflex, in “From the phone”, next to the QR code. It changes every time you open that screen."),
+                tr("Está en Reflex Mirror, en «Desde el móvil», al lado del código QR. Cambia cada vez que abres esa pantalla.", "It is in Reflex Mirror, in “From the phone”, next to the QR code. It changes every time you open that screen."),
                 fontSize = 15.sp, lineHeight = 22.sp, color = cs.onSurfaceVariant,
             )
         }
@@ -296,7 +296,7 @@ private fun StreamingScreen(a: MainActivity) {
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        TopBar(if (phase == StreamState.Phase.Streaming) tr("Enviando pantalla", "Sending screen") else "Reflex")
+        TopBar(if (phase == StreamState.Phase.Streaming) tr("Enviando pantalla", "Sending screen") else "Reflex Mirror")
         when (phase) {
             StreamState.Phase.Connecting, StreamState.Phase.WaitingAccept -> {
                 Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -404,7 +404,7 @@ private fun SettingsScreen(a: MainActivity) {
         Group {
             Row2(tr("Ayuda", "Help"), null, null, onClick = { a.openHelp() }) { Icon(Icons.Chevron, null, tint = cs.onSurfaceVariant) }
             GroupDivider(20)
-            Row2(tr("Acerca de Reflex", "About Reflex"), "${tr("Versión", "Version")} ${a.version} · GPL-3.0", null, onClick = null)
+            Row2(tr("Acerca de Reflex Mirror", "About Reflex Mirror"), "${tr("Versión", "Version")} ${a.version} · GPL-3.0", null, onClick = null)
         }
     }
 }

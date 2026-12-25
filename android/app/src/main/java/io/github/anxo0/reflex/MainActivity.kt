@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
 
     fun openQr(text: String) {
         val (pc, code) = Pc.fromQr(text) ?: run {
-            message = tr("Ese QR no es de Reflex. Escanea el que sale en el PC.", "That QR is not from Reflex. Scan the one on the PC.")
+            message = tr("Ese QR no es de Reflex Mirror. Escanea el que sale en el PC.", "That QR is not from Reflex Mirror. Scan the one on the PC.")
             return
         }
         connect(listOf(pc), code, "qr")
@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
         scan.launch(
             ScanOptions()
                 .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setPrompt(tr("Apunta al QR de Reflex en el PC", "Point at the Reflex QR on the PC"))
+                .setPrompt(tr("Apunta al QR de Reflex Mirror en el PC", "Point at the Reflex Mirror QR on the PC"))
                 .setBeepEnabled(false)
                 .setOrientationLocked(false)
         )
@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
     fun connectWithCode(code: String) {
         val pcs = discovery.pcs.toList()
         if (pcs.isEmpty()) {
-            message = tr("No encuentro ningún PC con Reflex en esta red. Abre «Desde el móvil» en el PC o escanea su QR.", "No PC with Reflex found on this network. Open “From the phone” on the PC or scan its QR.")
+            message = tr("No encuentro ningún PC con Reflex Mirror en esta red. Abre «Desde el móvil» en el PC o escanea su QR.", "No PC with Reflex Mirror found on this network. Open “From the phone” on the PC or scan its QR.")
             return
         }
         connect(pcs, code, "code")
