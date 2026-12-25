@@ -737,10 +737,13 @@ impl ReflexApp {
 
     fn setup_view(&mut self, ui: &mut egui::Ui) {
         self.header(ui, None);
-        ui.add_space(40.0);
+        // Con el aviso de error, el logo encoge: el botón tiene que caber en la ventana mínima.
+        let failed = self.setup.lock().unwrap().error.is_some();
+        let (top, logo, gap) = if failed { (8.0, 56.0, 10.0) } else { (40.0, 96.0, 16.0) };
+        ui.add_space(top);
         ui.vertical_centered(|ui| {
-            ui.add(egui::Image::new(egui::include_image!("../assets/icon-128.png")).fit_to_exact_size(vec2(96.0, 96.0)));
-            ui.add_space(16.0);
+            ui.add(egui::Image::new(egui::include_image!("../assets/icon-128.png")).fit_to_exact_size(vec2(logo, logo)));
+            ui.add_space(gap);
             ui.label(RichText::new(t("Te damos la bienvenida", "Welcome")).size(24.0).strong().color(ink()));
             ui.add_space(8.0);
             ui.label(RichText::new(t("Antes de empezar hay que descargar dos componentes libres (unos 15 MB). Solo se hace una vez.", "Before you start, Reflex Mirror needs to download two free components (about 15 MB). This only happens once.")).color(muted()));
@@ -751,14 +754,41 @@ impl ReflexApp {
         let err = st.error.clone();
         if running {
             ui.label(RichText::new(&st.message).color(muted()));
-            ui.add(egui::ProgressBar::new(st.progress).fill(BLUE_BRIGHT).show_percentage());
+            let bar = ui.add(egui::ProgressBar::new(st.progress).fill(BLUE_BRIGHT)).rect;
+            // El número va en blanco sobre lo azul y en el color del texto sobre lo que falta.
+            let edge = bar.left() + (bar.width() * st.progress.clamp(0.0, 1.0)).max(bar.height());
+            let (filled, rest) = (egui::Rect::from_min_max(bar.min, pos2(edge, bar.bottom())), egui::Rect::from_min_max(pos2(edge, bar.top()), bar.max));
+            for (part, color) in [(filled, Color32::WHITE), (rest, ink())] {
+                let at = bar.left_center() + vec2(8.0, 0.0);
+                ui.painter().with_clip_rect(part).text(at, egui::Align2::LEFT_CENTER, format!("{:.0}%", st.progress * 100.0), egui::TextStyle::Button.resolve(ui.style()), color);
+            }
         }
         drop(st);
+        let label = if err.is_some() { t("Reintentar", "Try again") } else { t("Descargar y empezar", "Download and start") };
         if let Some(e) = err {
-            ui.label(RichText::new(format!("{}: {e}", t("No se pudo descargar", "Download failed"))).color(err_col()));
+            card(raised(), Some(line())).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    icon_tile(ui, icon!("info"), err_col(), err_col().gamma_multiply(0.12));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(format!("{} {}", t("No se pudo descargar", "Couldn't download"), e.component)).strong().color(ink()));
+                        ui.add(egui::Label::new(RichText::new(t("Comprueba tu conexión a internet y vuelve a intentarlo.", "Check your internet connection and try again.")).size(12.0).color(muted())).wrap());
+                    });
+                });
+                ui.add_space(12.0);
+                for (name, value) in [(t("Archivo", "File"), e.file()), (t("Desde", "From"), e.host()), (t("Motivo", "Reason"), e.cause.as_str())] {
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(vec2(52.0, 16.0), egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                            ui.set_min_width(52.0);
+                            ui.label(RichText::new(name).size(12.0).color(muted()));
+                        });
+                        ui.add(egui::Label::new(RichText::new(value).size(12.0).color(ink())).wrap());
+                    });
+                }
+            });
         }
         ui.add_space(12.0);
-        if !running && primary_button(ui, t("Descargar y empezar", "Download and start"), None).clicked() {
+        if !running && primary_button(ui, label, None).clicked() {
             setup::start(self.setup.clone(), ui.ctx().clone());
         }
     }

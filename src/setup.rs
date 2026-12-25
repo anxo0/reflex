@@ -7,15 +7,34 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result, bail};
 use sha2::{Digest, Sha256};
 
+use crate::i18n::t;
 use crate::logs::log;
 use crate::paths;
+
+/// Qué no se pudo descargar, de dónde y por qué, por separado para poder enseñarlo ordenado.
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub component: &'static str,
+    pub url: String,
+    pub cause: String,
+}
+
+impl Failure {
+    pub fn file(&self) -> &str {
+        self.url.rsplit('/').next().unwrap_or(&self.url)
+    }
+
+    pub fn host(&self) -> &str {
+        self.url.split('/').nth(2).unwrap_or(&self.url)
+    }
+}
 
 #[derive(Default)]
 pub struct SetupState {
     pub running: bool,
     pub message: String,
     pub progress: f32,
-    pub error: Option<String>,
+    pub error: Option<Failure>,
     pub done: bool,
 }
 
@@ -30,7 +49,7 @@ pub fn needs_server() -> bool {
 pub fn start(state: Arc<Mutex<SetupState>>, ctx: eframe::egui::Context) {
     {
         let mut s = state.lock().unwrap();
-        *s = SetupState { running: true, message: "Preparando…".into(), ..Default::default() };
+        *s = SetupState { running: true, message: t("Preparando…", "Getting ready…").into(), ..Default::default() };
     }
     std::thread::spawn(move || {
         let result = run(&state, &ctx);
@@ -39,24 +58,33 @@ pub fn start(state: Arc<Mutex<SetupState>>, ctx: eframe::egui::Context) {
         match result {
             Ok(()) => {
                 s.done = true;
-                s.message = "Componentes listos".into();
+                s.message = t("Componentes listos", "Components ready").into();
                 log("Componentes descargados correctamente");
             }
             Err(e) => {
-                log(format!("Error descargando componentes: {e:#}"));
-                s.error = Some(format!("{e:#}"));
+                log(format!("Error descargando {}: {}", e.url, e.cause));
+                s.error = Some(e);
             }
         }
         ctx.request_repaint();
     });
 }
 
-fn run(state: &Arc<Mutex<SetupState>>, ctx: &eframe::egui::Context) -> Result<()> {
-    std::fs::create_dir_all(paths::components_dir())?;
+fn run(state: &Arc<Mutex<SetupState>>, ctx: &eframe::egui::Context) -> Result<(), Failure> {
+    let failure = |component, url: &str| {
+        let url = url.to_string();
+        move |e: anyhow::Error| Failure { component, url, cause: format!("{e:#}").trim_start_matches("io: ").to_string() }
+    };
+    get_server(state, ctx).map_err(failure("scrcpy", paths::SCRCPY_SERVER_URL))?;
+    get_adb(state, ctx).map_err(failure("Android platform-tools", paths::platform_tools_url()))
+}
 
+fn get_server(state: &Arc<Mutex<SetupState>>, ctx: &eframe::egui::Context) -> Result<()> {
+    std::fs::create_dir_all(paths::components_dir())?;
     if needs_server() {
-        set(state, ctx, "Descargando servidor de scrcpy…", 0.0);
-        let data = download(paths::SCRCPY_SERVER_URL, |p| set(state, ctx, "Descargando servidor de scrcpy…", p))?;
+        let msg = t("Descargando servidor de scrcpy…", "Downloading the scrcpy server…");
+        set(state, ctx, msg, 0.0);
+        let data = download(paths::SCRCPY_SERVER_URL, |p| set(state, ctx, msg, p))?;
         let hash = Sha256::digest(&data);
         let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         if hex != paths::SCRCPY_SERVER_SHA256 {
@@ -64,11 +92,15 @@ fn run(state: &Arc<Mutex<SetupState>>, ctx: &eframe::egui::Context) -> Result<()
         }
         std::fs::write(paths::server_path(), &data)?;
     }
+    Ok(())
+}
 
+fn get_adb(state: &Arc<Mutex<SetupState>>, ctx: &eframe::egui::Context) -> Result<()> {
     if needs_adb() {
-        set(state, ctx, "Descargando Android platform-tools (adb)…", 0.0);
-        let data = download(paths::platform_tools_url(), |p| set(state, ctx, "Descargando Android platform-tools (adb)…", p))?;
-        set(state, ctx, "Descomprimiendo platform-tools…", 1.0);
+        let msg = t("Descargando Android platform-tools (adb)…", "Downloading Android platform-tools (adb)…");
+        set(state, ctx, msg, 0.0);
+        let data = download(paths::platform_tools_url(), |p| set(state, ctx, msg, p))?;
+        set(state, ctx, t("Descomprimiendo platform-tools…", "Unpacking platform-tools…"), 1.0);
         let mut zip = zip::ZipArchive::new(Cursor::new(data)).context("zip de platform-tools inválido")?;
         zip.extract(paths::components_dir()).context("no se pudo descomprimir platform-tools")?;
         if !paths::bundled_adb().is_file() {
@@ -87,7 +119,7 @@ fn set(state: &Arc<Mutex<SetupState>>, ctx: &eframe::egui::Context, msg: &str, p
 
 fn download(url: &str, mut on_progress: impl FnMut(f32)) -> Result<Vec<u8>> {
     log(format!("Descargando {url}"));
-    let mut resp = ureq::get(url).call().with_context(|| format!("no se pudo descargar {url}"))?;
+    let mut resp = ureq::get(url).call()?;
     let total: Option<u64> = resp
         .headers()
         .get("content-length")
