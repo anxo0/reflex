@@ -626,6 +626,7 @@ mod tests {
     ///   sonido ha llegado y `tono 3` manda 3 segundos de un pitido.
     /// - `espera 1.5`, `mueve 0.5 0.5`, `clic`, `pulsa`, `suelta`, `rueda -120`, `tecla 27` (en hexadecimal;
     ///   `e53` si es extendida; varias juntas con `+`), `copia texto`, `foto x.png`.
+    /// - `teclas no`: los atajos del sistema se quedan en el PC de quien controla; `teclas si`, en este.
     #[test]
     #[ignore]
     fn pc_de_mentira() {
@@ -706,6 +707,10 @@ mod tests {
                             break;
                         }
                     }
+                }
+                "teclas" => {
+                    let p = Permissions { control: true, clipboard: true, audio: true, keys: rest == "si" };
+                    c.send(Channel::Ctl, crate::session_io::encode_perms(p));
                 }
                 "mudo" => {
                     if let State::Live { session, .. } = &c.state {

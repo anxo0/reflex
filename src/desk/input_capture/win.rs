@@ -203,11 +203,23 @@ impl Drop for KeyboardCapture {
     }
 }
 
+/// winit pide el teclado en crudo (`RegisterRawInputDevices`) para unos avisos que aquí no
+/// usa nadie, y con eso Windows no llama al gancho mientras la ventana de delante es de este
+/// proceso: Windows y Alt+Tab actuaban en los dos PC. El ratón en crudo no se toca.
+fn drop_raw_keyboard() {
+    use windows_sys::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
+    let keyboard = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_REMOVE, hwndTarget: std::ptr::null_mut() };
+    if unsafe { RegisterRawInputDevices(&keyboard, 1, std::mem::size_of::<RAWINPUTDEVICE>() as u32) } == 0 {
+        crate::logs::log(format!("Teclado: sigue pedido en crudo ({})", std::io::Error::last_os_error()));
+    }
+}
+
 fn hook_thread(ready: std::sync::mpsc::Sender<Result<u32>>) {
     unsafe {
         // Crea la cola de mensajes del hilo antes de dar su id (si no, PostThreadMessageW falla).
         let mut msg: MSG = std::mem::zeroed();
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+        drop_raw_keyboard();
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), GetModuleHandleW(std::ptr::null()), 0);
         if hook.is_null() {
             let _ = ready.send(Err(anyhow!("no se pudo poner el gancho de teclado: {}", std::io::Error::last_os_error())));
@@ -476,6 +488,30 @@ mod hook_tests {
         // Lo apuntado que ya no está pulsado de verdad se olvida: el teclado no se queda aquí.
         assert_eq!(s.keep_here((0x1E, false)), None);
         assert!(s.kept.lock().unwrap().is_empty());
+    }
+
+    /// Con los atajos aquí, escribir (también con AltGr) sigue yendo al otro PC y se queda
+    /// solo lo del sistema. Llama al gancho a mano, sin pulsar nada, pero lo comparte con
+    /// otras pruebas: `cargo test --bin ReflexDesk el_gancho_reparte -- --ignored`.
+    #[test]
+    #[ignore]
+    fn el_gancho_reparte() {
+        static SENT: Mutex<Vec<(u16, bool)>> = Mutex::new(Vec::new());
+        let s = Arc::new(shared(false, &SENT));
+        s.window.store(unsafe { GetForegroundWindow() } as isize, Ordering::SeqCst);
+        *HOOK.lock().unwrap() = Some(s);
+        let key = |vk: u32, scan: u32, extended: bool, down: bool| {
+            let k = KBDLLHOOKSTRUCT { vkCode: vk, scanCode: scan, flags: if extended { LLKHF_EXTENDED } else { 0 } | if down { 0 } else { LLKHF_UP }, time: 0, dwExtraInfo: 0 };
+            unsafe { hook_proc(HC_ACTION as i32, 0, &raw const k as LPARAM) == 1 }
+        };
+        // AltGr+2 como lo manda Windows: un Ctrl falso (0x21D) y el Alt derecho.
+        let keys = [(0xA2, 0x21D, false), (0xA5, 0x38, true), (0x32, 0x03, false)];
+        assert!(keys.iter().all(|k| key(k.0, k.1, k.2, true)) && keys.iter().rev().all(|k| key(k.0, k.1, k.2, false)));
+        assert_eq!(*SENT.lock().unwrap(), [(0x1D, true), (0x38, true), (0x03, true), (0x03, false), (0x38, false), (0x1D, false)]);
+        // La tecla Windows no se traga ni se manda.
+        assert!(!key(0x5B, 0x5B, true, true) && !key(0x5B, 0x5B, true, false));
+        assert_eq!(SENT.lock().unwrap().len(), 6);
+        *HOOK.lock().unwrap() = None;
     }
 
     /// La ventana es la segunda vía: lo que el gancho deja pasar tampoco se manda desde ella.
