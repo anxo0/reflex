@@ -913,16 +913,19 @@ impl ReflexApp {
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            // La versión a la derecha; al actualizarse, lo que va haciendo ocupa el centro.
-            let note = self.update_note();
-            if note.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
-            let color = if note.is_some() { accent() } else { muted() };
-            let line = note.unwrap_or_else(|| t("Libre, open source y sin límite de tiempo", "Free, open source, no time limits").to_string());
-            let r = ui.label(RichText::new(line).size(11.0).color(color)).rect;
-            let right = ui.max_rect().right() - 8.0;
-            ui.painter().text(pos2(right, r.top()), egui::Align2::RIGHT_TOP, concat!("v", env!("CARGO_PKG_VERSION")), egui::FontId::proportional(11.0), muted());
+            // Como en Reflex Desk: la versión a la izquierda y, a la derecha, cómo va la
+            // actualización. Mientras no hay ninguna, el lema.
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+            let font = egui::FontId::proportional(11.0);
+            let version = format!("{} {}", t("Versión", "Version"), env!("CARGO_PKG_VERSION"));
+            ui.painter().text(r.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, version, font.clone(), muted());
+            let right = r.right_center() - vec2(8.0, 0.0);
+            let Some(note) = self.update_note() else {
+                ui.painter().text(right, egui::Align2::RIGHT_CENTER, t("Libre, open source y sin límite de tiempo", "Free, open source, no time limits"), font, muted());
+                return;
+            };
+            ui.painter().text(right, egui::Align2::RIGHT_CENTER, note, font, accent());
+            ctx.request_repaint_after(Duration::from_millis(100));
         });
     }
 
