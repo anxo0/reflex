@@ -624,6 +624,8 @@ mod tests {
     ///   le llegan: los apunta.
     /// - `mudo`: deja de tratar lo que llega (ni suena ni se copia aquí); `pico` dice cuánto
     ///   sonido ha llegado y `tono 3` manda 3 segundos de un pitido.
+    /// - `aprieta 38` y `levanta 38`: una tecla mantenida; `teclas no` o `si`: dónde actúan las
+    ///   teclas de Windows (solo con `recibe`).
     /// - `espera 1.5`, `mueve 0.5 0.5`, `clic`, `pulsa`, `suelta`, `rueda -120`, `tecla 27` (en hexadecimal;
     ///   `e53` si es extendida; varias juntas con `+`), `copia texto`, `foto x.png`.
     #[test]
@@ -694,6 +696,8 @@ mod tests {
                             if let State::Live { session, .. } = &mut c.state {
                                 if std::mem::take(&mut hooked) {
                                     session.set_hook(None);
+                                    #[cfg(target_os = "linux")]
+                                    std::mem::forget(crate::linux::portal::Share::start());
                                 }
                             }
                             for _ in 0..100 {
@@ -740,6 +744,11 @@ mod tests {
                     let keys: Vec<(u16, bool)> = rest.split('+').map(|k| (u16::from_str_radix(k.trim_start_matches('e'), 16).unwrap(), k.starts_with('e'))).collect();
                     keys.iter().for_each(|&(sc, extended)| send(&c, InputEvent::Key { sc, extended, down: true }));
                     keys.iter().rev().for_each(|&(sc, extended)| send(&c, InputEvent::Key { sc, extended, down: false }));
+                }
+                "teclas" => c.send(Channel::Ctl, crate::session_io::encode_perms(Permissions { control: true, clipboard: true, audio: true, keys: rest == "si" })),
+                b @ ("aprieta" | "levanta") => {
+                    let (sc, extended) = (u16::from_str_radix(rest.trim_start_matches('e'), 16).unwrap(), rest.starts_with('e'));
+                    send(&c, InputEvent::Key { sc, extended, down: b == "aprieta" });
                 }
                 "copia" => crate::clipboard::encode(7, rest).into_iter().for_each(|m| c.send(Channel::Ctl, m)),
                 "foto" => {
