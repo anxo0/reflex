@@ -18,7 +18,7 @@ object Prefs {
     var fps by mutableIntStateOf(60); private set
     var audio by mutableStateOf(true); private set
     var keepScreen by mutableStateOf(true); private set
-    /** 0 según el sistema, 1 claro, 2 oscuro. */
+    /** 0 según el sistema, 1 claro, 2 oscuro, 3 grafito. */
     var theme by mutableIntStateOf(0); private set
     /** 0 automático, 1 español, 2 inglés. */
     var lang by mutableIntStateOf(0); private set

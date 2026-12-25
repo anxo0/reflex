@@ -1,6 +1,6 @@
 //! Interfaz gráfica (egui), diseño «Compacta»: una ventana del tamaño de un móvil.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,53 +18,108 @@ use crate::{paths, setup};
 
 // Colores del manual de marca.
 const BLUE: Color32 = Color32::from_rgb(0x00, 0x14, 0x89);
-const BLUE_BRIGHT: Color32 = Color32::from_rgb(0x24, 0x47, 0xE0);
-const ICE: Color32 = Color32::from_rgb(0xA9, 0xBF, 0xFF);
-const DARK_RAISED: Color32 = Color32::from_rgb(0x15, 0x1A, 0x2E);
-const DARK_LINE: Color32 = Color32::from_rgb(0x26, 0x2D, 0x47);
-const DARK_TEXT: Color32 = Color32::from_rgb(0xEE, 0xF2, 0xFF);
-const DARK_MUTED: Color32 = Color32::from_rgb(0xA3, 0xAB, 0xC8);
 const REC: Color32 = Color32::from_rgb(0xFF, 0x5A, 0x4F);
-const TOOLTIP: Color32 = Color32::from_rgb(0x0B, 0x0E, 0x1A);
 
-// Colores que cambian con el tema claro u oscuro.
-static DARK: AtomicBool = AtomicBool::new(false);
+// Colores que cambian con el tema: 0 claro, 1 oscuro, 2 grafito.
+static LOOK: AtomicU8 = AtomicU8::new(0);
 
-fn pick(light: Color32, dark: Color32) -> Color32 {
-    if DARK.load(Ordering::Relaxed) { dark } else { light }
+const fn hex(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+fn pick(light: u32, dark: u32, graphite: u32) -> Color32 {
+    hex(match LOOK.load(Ordering::Relaxed) {
+        2 => graphite,
+        1 => dark,
+        _ => light,
+    })
+}
+fn graphite() -> bool {
+    LOOK.load(Ordering::Relaxed) == 2
 }
 fn ink() -> Color32 {
-    pick(Color32::from_rgb(0x0B, 0x0E, 0x1A), DARK_TEXT)
+    pick(0x0B0E1A, 0xEEF2FF, 0xE4E6EA)
 }
 fn muted() -> Color32 {
-    pick(Color32::from_rgb(0x4A, 0x51, 0x70), DARK_MUTED)
+    pick(0x4A5170, 0xA3ABC8, 0xB1B5BE)
 }
 fn surface() -> Color32 {
-    pick(Color32::from_rgb(0xF6, 0xF8, 0xFC), Color32::from_rgb(0x0C, 0x10, 0x1F))
+    pick(0xF6F8FC, 0x0C101F, 0x2B2D31)
 }
 /// Fondo de tarjetas y campos.
 fn raised() -> Color32 {
-    pick(Color32::WHITE, DARK_RAISED)
+    pick(0xFFFFFF, 0x151A2E, 0x36393F)
 }
 fn line() -> Color32 {
-    pick(Color32::from_rgb(0xDC, 0xE2, 0xF0), DARK_LINE)
+    pick(0xDCE2F0, 0x262D47, 0x43464D)
 }
+/// Relleno suave: cuadro de los iconos, notas, filas al pasar el ratón.
 fn ice_soft() -> Color32 {
-    pick(Color32::from_rgb(0xEE, 0xF2, 0xFF), Color32::from_rgb(0x1E, 0x27, 0x4A))
+    pick(0xEEF2FF, 0x1E274A, 0x43464D)
 }
-/// Azul para textos e iconos (en oscuro, el hielo: el azul de marca no se leería).
+/// Azul para textos e iconos (en oscuro, el hielo: el azul de marca no se leería; en grafito, gris).
 fn accent() -> Color32 {
-    pick(BLUE, ICE)
+    pick(0x001489, 0xA9BFFF, 0xD9DBE0)
+}
+/// Enlaces y «Actualizando a la X».
+fn link() -> Color32 {
+    pick(0x001489, 0xA9BFFF, 0x8FA3FF)
 }
 /// Azul para rellenos (botones, tarjeta del móvil).
 fn brand() -> Color32 {
-    pick(BLUE, BLUE_BRIGHT)
+    pick(0x001489, 0x2447E0, 0x3A5AD9)
+}
+/// Azul vivo: interruptor, barra de descarga y texto seleccionado.
+fn brand_bright() -> Color32 {
+    pick(0x2447E0, 0x2447E0, 0x3A5AD9)
+}
+/// Texto e iconos sobre azul.
+fn on_brand() -> Color32 {
+    pick(0xFFFFFF, 0xFFFFFF, 0xF1F3FA)
+}
+fn on_brand_soft() -> Color32 {
+    pick(0xDCE6FF, 0xDCE6FF, 0xDCE4FF)
+}
+/// Giro de espera.
+fn spinner() -> Color32 {
+    pick(0x2447E0, 0x2447E0, 0x8FA3FF)
 }
 fn err_col() -> Color32 {
-    pick(Color32::from_rgb(0xB4, 0x23, 0x18), Color32::from_rgb(0xFF, 0x8A, 0x80))
+    pick(0xB42318, 0xFF8A80, 0xF0948C)
 }
 fn ok_col() -> Color32 {
-    pick(Color32::from_rgb(0x1D, 0x7A, 0x46), Color32::from_rgb(0x6E, 0xE7, 0xA0))
+    pick(0x1D7A46, 0x6EE7A0, 0x8ADBAA)
+}
+/// Marco del móvil y barra de controles: iguales en claro y en oscuro.
+fn bezel() -> Color32 {
+    pick(0x151A2E, 0x151A2E, 0x36393F)
+}
+fn bezel_line() -> Color32 {
+    pick(0x262D47, 0x262D47, 0x43464D)
+}
+fn on_bezel() -> Color32 {
+    pick(0xEEF2FF, 0xEEF2FF, 0xE4E6EA)
+}
+fn on_bezel_soft() -> Color32 {
+    pick(0xA3ABC8, 0xA3ABC8, 0xB1B5BE)
+}
+/// Mensaje emergente y pista de un botón.
+fn hint_bg() -> Color32 {
+    pick(0x0B0E1A, 0x0B0E1A, 0x1B1C1F)
+}
+/// Pantalla apagada del móvil, y el azul de los detalles que van sobre la pantalla.
+fn screen_off() -> Color32 {
+    pick(0x050710, 0x050710, 0x1B1C1F)
+}
+fn ice() -> Color32 {
+    pick(0xA9BFFF, 0xA9BFFF, 0x8FA3FF)
+}
+/// Velo detrás de los diálogos.
+fn modal_scrim() -> Color32 {
+    if graphite() { Color32::from_rgba_unmultiplied(20, 21, 24, 153) } else { Color32::from_black_alpha(110) }
+}
+/// Velo al pasar el ratón: azul, o blanco en grafito.
+fn hover_tint(alpha: u8) -> Color32 {
+    if graphite() { Color32::from_white_alpha(alpha / 2) } else { Color32::from_rgba_unmultiplied(0x24, 0x47, 0xE0, alpha) }
 }
 
 pub const WINDOW: Vec2 = vec2(440.0, 860.0);
@@ -109,7 +164,7 @@ pub struct ReflexApp {
     screen: Screen,
     lang: Lang,
     theme: ThemePref,
-    dark_applied: Option<bool>,
+    look_applied: Option<u8>,
     settings_page: SettingsPage,
     adb: Option<Adb>,
     setup: Arc<Mutex<setup::SetupState>>,
@@ -188,7 +243,7 @@ impl ReflexApp {
             screen: if cfg!(debug_assertions) && std::env::var("REFLEX_PANTALLA").is_ok_and(|v| v == "ajustes") { Screen::Settings } else { Screen::Home },
             lang: i18n::init(),
             theme: load_theme_pref(),
-            dark_applied: None,
+            look_applied: None,
             settings_page: SettingsPage::Root,
             adb: None,
             setup: Arc::new(Mutex::new(setup::SetupState::default())),
@@ -375,7 +430,7 @@ impl ReflexApp {
         let Some((model, serial)) = self.confirm_forget.clone() else { return };
         let mut choice = None;
         let frame = egui::Frame::new().fill(raised()).stroke(Stroke::new(1.0, line())).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(20));
-        let modal = egui::Modal::new(egui::Id::unique("quitar_movil")).frame(frame).backdrop_color(Color32::from_black_alpha(110)).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("quitar_movil")).frame(frame).backdrop_color(modal_scrim()).show(ctx, |ui| {
             ui.set_width(300.0);
             ui.label(RichText::new(format!("{} {model}?", t("¿Quitar", "Remove"))).size(17.0).strong().color(ink()));
             ui.add_space(6.0);
@@ -392,7 +447,7 @@ impl ReflexApp {
                 if cancel.clicked() {
                     choice = Some(false);
                 }
-                let remove = ui.add(egui::Button::new(RichText::new(t("Quitar", "Remove")).strong().color(Color32::WHITE)).fill(pick(Color32::from_rgb(0xB4, 0x23, 0x18), Color32::from_rgb(0xD9, 0x3A, 0x2F))).corner_radius(CornerRadius::same(10)).min_size(vec2(w, 40.0)));
+                let remove = ui.add(egui::Button::new(RichText::new(t("Quitar", "Remove")).strong().color(on_brand())).fill(pick(0xB42318, 0xD93A2F, 0xC2392E)).corner_radius(CornerRadius::same(10)).min_size(vec2(w, 40.0)));
                 hover_overlay(ui, &remove, 10, Color32::from_white_alpha(24));
                 if remove.clicked() {
                     choice = Some(true);
@@ -754,11 +809,11 @@ impl ReflexApp {
         let err = st.error.clone();
         if running {
             ui.label(RichText::new(&st.message).color(muted()));
-            let bar = ui.add(egui::ProgressBar::new(st.progress).fill(BLUE_BRIGHT)).rect;
+            let bar = ui.add(egui::ProgressBar::new(st.progress).fill(brand_bright())).rect;
             // El número va en blanco sobre lo azul y en el color del texto sobre lo que falta.
             let edge = bar.left() + (bar.width() * st.progress.clamp(0.0, 1.0)).max(bar.height());
             let (filled, rest) = (egui::Rect::from_min_max(bar.min, pos2(edge, bar.bottom())), egui::Rect::from_min_max(pos2(edge, bar.top()), bar.max));
-            for (part, color) in [(filled, Color32::WHITE), (rest, ink())] {
+            for (part, color) in [(filled, on_brand()), (rest, ink())] {
                 let at = bar.left_center() + vec2(8.0, 0.0);
                 ui.painter().with_clip_rect(part).text(at, egui::Align2::LEFT_CENTER, format!("{:.0}%", st.progress * 100.0), egui::TextStyle::Button.resolve(ui.style()), color);
             }
@@ -811,11 +866,11 @@ impl ReflexApp {
                 card(brand(), None).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        icon_tile(ui, icon!("smartphone"), Color32::WHITE, BLUE_BRIGHT);
+                        icon_tile(ui, icon!("smartphone"), on_brand(), brand_bright());
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(d.label()).size(16.0).strong().color(Color32::WHITE));
+                            ui.label(RichText::new(d.label()).size(16.0).strong().color(on_brand()));
                             let how = if d.is_wireless() { t("Por Wi-Fi", "Over Wi-Fi") } else { t("Por cable USB", "Over USB cable") };
-                            ui.label(RichText::new(how).size(12.0).color(Color32::from_rgb(0xDC, 0xE6, 0xFF)));
+                            ui.label(RichText::new(how).size(12.0).color(on_brand_soft()));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                             let tip = if d.is_wireless() {
@@ -823,7 +878,7 @@ impl ReflexApp {
                             } else {
                                 t("Quitar de la lista (desenchufa el cable para que deje de salir)", "Remove from the list (unplug the cable so it stops showing)")
                             };
-                            if icon_button(ui, icon!("close"), Color32::from_rgb(0xDC, 0xE6, 0xFF), tip).clicked() {
+                            if icon_button(ui, icon!("close"), on_brand_soft(), tip).clicked() {
                                 forget = Some((d.label(), d.is_wireless().then(|| d.serial.clone())));
                             }
                         });
@@ -837,13 +892,13 @@ impl ReflexApp {
                     .corner_radius(CornerRadius::same(12))
                     .min_size(vec2(ui.available_width(), 46.0));
                     let r = ui.add(b);
-                    hover_overlay(ui, &r, 12, Color32::from_rgba_unmultiplied(0x24, 0x47, 0xE0, 30));
+                    hover_overlay(ui, &r, 12, hover_tint(30));
                     if r.clicked() {
                         start = Some(d.serial.clone());
                     }
                     if !d.is_wireless() {
                         ui.add_space(4.0);
-                        let link = ui.add(egui::Button::new(RichText::new(t("Pasar a Wi-Fi y quitar el cable", "Switch to Wi-Fi and unplug")).size(12.0).color(Color32::WHITE)).frame(false));
+                        let link = ui.add(egui::Button::new(RichText::new(t("Pasar a Wi-Fi y quitar el cable", "Switch to Wi-Fi and unplug")).size(12.0).color(on_brand())).frame(false));
                         if link.clicked() {
                             to_wifi = Some(d.serial.clone());
                         }
@@ -887,7 +942,7 @@ impl ReflexApp {
                                     .corner_radius(CornerRadius::same(10))
                                     .min_size(vec2(0.0, 34.0));
                                 let r = ui.add(b);
-                                hover_overlay(ui, &r, 10, Color32::from_rgba_unmultiplied(0x24, 0x47, 0xE0, 26));
+                                hover_overlay(ui, &r, 10, hover_tint(26));
                                 if r.on_hover_text(t("Lo busca en tu Wi-Fi. Necesita «Depuración inalámbrica» activada", "Looks for it on your Wi-Fi. Needs “Wireless debugging” on")).clicked() {
                                     reconnect = Some(p.clone());
                                 }
@@ -954,7 +1009,7 @@ impl ReflexApp {
                 ui.painter().text(right, egui::Align2::RIGHT_CENTER, t("Libre, open source y sin límite de tiempo", "Free, open source, no time limits"), font, muted());
                 return;
             };
-            ui.painter().text(right, egui::Align2::RIGHT_CENTER, note, font, accent());
+            ui.painter().text(right, egui::Align2::RIGHT_CENTER, note, font, link());
             ctx.request_repaint_after(Duration::from_millis(100));
         });
     }
@@ -986,7 +1041,7 @@ impl ReflexApp {
             numbered(ui, 3, t("Entra en «Depuración inalámbrica» y pulsa «Vincular dispositivo con código de vinculación».", "Open “Wireless debugging” and tap “Pair device with pairing code”."));
             ui.add_space(18.0);
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(BLUE_BRIGHT));
+                ui.add(egui::Spinner::new().size(16.0).color(spinner()));
                 ui.label(RichText::new(t("Buscando tu móvil en la red…", "Looking for your phone on the network…")).color(muted()));
             });
             ui.add_space(14.0);
@@ -1021,7 +1076,7 @@ impl ReflexApp {
         match &stage {
             WifiStage::Working(m) => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(16.0).color(BLUE_BRIGHT));
+                    ui.add(egui::Spinner::new().size(16.0).color(spinner()));
                     ui.label(RichText::new(m).color(muted()));
                 });
             }
@@ -1033,7 +1088,7 @@ impl ReflexApp {
 
         ui.add_space(8.0);
         let manual_label = if self.manual { t("Ocultar opciones a mano", "Hide manual options") } else { t("Escribir la IP a mano", "Type the IP manually") };
-        if ui.add(egui::Button::new(RichText::new(manual_label).size(13.0).color(accent())).frame(false)).clicked() {
+        if ui.add(egui::Button::new(RichText::new(manual_label).size(13.0).color(link())).frame(false)).clicked() {
             self.manual = !self.manual;
         }
         if self.manual {
@@ -1069,7 +1124,7 @@ impl ReflexApp {
         let usb: Vec<_> = devices.iter().filter(|d| !d.is_wireless()).cloned().collect();
         if usb.is_empty() {
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(16.0).color(BLUE_BRIGHT));
+                ui.add(egui::Spinner::new().size(16.0).color(spinner()));
                 ui.label(RichText::new(t("Esperando a tu móvil…", "Waiting for your phone…")).color(muted()));
             });
             ui.add_space(10.0);
@@ -1135,7 +1190,7 @@ impl ReflexApp {
                         crate::miracast::open_projection_settings();
                     }
                     ui.add_space(6.0);
-                    if ui.add(egui::Button::new(RichText::new(t("Probar otra vez", "Try again")).size(13.0).color(accent())).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(t("Probar otra vez", "Try again")).size(13.0).color(link())).frame(false)).clicked() {
                         retry = true;
                     }
                 } else if !installing && crate::miracast::installed_needs_restart() {
@@ -1146,12 +1201,12 @@ impl ReflexApp {
                         ui.label(RichText::new(t("Windows activa «Pantalla inalámbrica» al reiniciar. Comprueba también que el Wi-Fi del PC está encendido: se usa para recibir aunque tengas internet por cable.", "Windows turns on “Wireless Display” after a restart. Also check the PC's Wi-Fi is on: it is used to receive even if your internet comes through a cable.")).size(13.0).color(ink()));
                     });
                     ui.add_space(8.0);
-                    if ui.add(egui::Button::new(RichText::new(t("Ya he reiniciado, probar otra vez", "I have restarted, try again")).size(13.0).color(accent())).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(t("Ya he reiniciado, probar otra vez", "I have restarted, try again")).size(13.0).color(link())).frame(false)).clicked() {
                         retry = true;
                     }
                 } else if installing {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(16.0).color(BLUE_BRIGHT));
+                        ui.add(egui::Spinner::new().size(16.0).color(spinner()));
                         ui.label(RichText::new(t("Instalando… puede tardar unos minutos.", "Installing… it can take a few minutes.")).color(muted()));
                     });
                 } else {
@@ -1169,10 +1224,10 @@ impl ReflexApp {
                         self.retry_cast_after_install = true;
                     }
                     ui.add_space(6.0);
-                    if ui.add(egui::Button::new(RichText::new(t("Prefiero instalarlo yo desde Configuración", "I prefer to install it from Settings")).size(13.0).color(accent())).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(t("Prefiero instalarlo yo desde Configuración", "I prefer to install it from Settings")).size(13.0).color(link())).frame(false)).clicked() {
                         crate::miracast::open_optional_features();
                     }
-                    if ui.add(egui::Button::new(RichText::new(t("Ya lo he instalado", "I have installed it")).size(13.0).color(accent())).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(t("Ya lo he instalado", "I have installed it")).size(13.0).color(link())).frame(false)).clicked() {
                         retry = true;
                     }
                 }
@@ -1192,7 +1247,7 @@ impl ReflexApp {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0).color(BLUE_BRIGHT));
+                    ui.add(egui::Spinner::new().size(14.0).color(spinner()));
                     ui.label(RichText::new(t("En cuanto lo enciendas, seguimos solos.", "As soon as you turn it on, we carry on.")).size(12.0).color(muted()));
                 });
                 // Vuelve a mirar cada pocos segundos.
@@ -1232,7 +1287,7 @@ impl ReflexApp {
                 card(raised(), Some(line())).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(18.0).color(BLUE_BRIGHT));
+                        ui.add(egui::Spinner::new().size(18.0).color(spinner()));
                         ui.vertical(|ui| {
                             let msg = if matches!(status, crate::miracast::CastStatus::Starting) { t("Preparando…", "Getting ready…") } else { t("Esperando a tu móvil…", "Waiting for your phone…") };
                             ui.label(RichText::new(msg).strong().color(ink()));
@@ -1295,7 +1350,7 @@ impl ReflexApp {
                         ui.add(egui::Image::from_texture((tex.id(), tex.size_vec2())).fit_to_exact_size(vec2(132.0, 132.0)).corner_radius(CornerRadius::same(8)));
                     }
                     None => {
-                        ui.add_sized(vec2(132.0, 132.0), egui::Spinner::new().size(24.0).color(BLUE_BRIGHT));
+                        ui.add_sized(vec2(132.0, 132.0), egui::Spinner::new().size(24.0).color(spinner()));
                     }
                 }
                 ui.add_space(8.0);
@@ -1307,7 +1362,7 @@ impl ReflexApp {
                     ui.label(RichText::new(format!("{} {pc}", t("Este PC aparece como", "This PC shows up as"))).size(12.0).color(muted()));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(14.0).color(BLUE_BRIGHT));
+                        ui.add(egui::Spinner::new().size(14.0).color(spinner()));
                         let msg = if matches!(state, crate::companion::State::Starting) { t("Preparando…", "Getting ready…") } else { t("Esperando a tu móvil…", "Waiting for your phone…") };
                         ui.label(RichText::new(msg).size(12.0).strong().color(ink()));
                     });
@@ -1323,7 +1378,7 @@ impl ReflexApp {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(t("¿No tienes la app?", "Don't have the app?")).size(12.0).color(accent()));
-                if ui.add(egui::Button::new(RichText::new(t("Descárgala de GitHub", "Get it from GitHub")).size(12.0).strong().color(accent()).underline()).frame(false)).clicked() {
+                if ui.add(egui::Button::new(RichText::new(t("Descárgala de GitHub", "Get it from GitHub")).size(12.0).strong().color(link()).underline()).frame(false)).clicked() {
                     ctx.open_url(egui::OpenUrl::new_tab(APP_DOWNLOAD_URL));
                 }
             });
@@ -1333,7 +1388,7 @@ impl ReflexApp {
         if let crate::companion::State::Asking(phone) = &state {
             let mut answer = None;
             let frame = egui::Frame::new().fill(raised()).stroke(Stroke::new(1.0, line())).corner_radius(CornerRadius::same(18)).inner_margin(Margin::same(20));
-            egui::Modal::new(egui::Id::unique("aceptar_app")).frame(frame).backdrop_color(Color32::from_black_alpha(110)).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("aceptar_app")).frame(frame).backdrop_color(modal_scrim()).show(ctx, |ui| {
                 ui.set_width(300.0);
                 ui.label(RichText::new(format!("{} «{phone}» {}", t("¿Dejar que", "Let"), t("envíe su pantalla?", "send its screen?"))).size(16.0).strong().color(ink()));
                 ui.add_space(6.0);
@@ -1343,7 +1398,7 @@ impl ReflexApp {
                     if primary_button(ui, t("Aceptar", "Accept"), None).clicked() {
                         answer = Some(true);
                     }
-                    if ui.add(egui::Button::new(RichText::new(t("Rechazar", "Reject")).color(accent())).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(t("Rechazar", "Reject")).color(link())).frame(false)).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -1389,7 +1444,7 @@ impl ReflexApp {
                 card(raised(), Some(line())).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(18.0).color(BLUE_BRIGHT));
+                        ui.add(egui::Spinner::new().size(18.0).color(spinner()));
                         ui.vertical(|ui| {
                             let msg = if matches!(state, iphone::State::Starting) { t("Preparando…", "Getting ready…") } else { t("Esperando a tu iPhone…", "Waiting for your iPhone…") };
                             ui.label(RichText::new(msg).strong().color(ink()));
@@ -1472,8 +1527,8 @@ impl ReflexApp {
         let corner = egui::Rect::from_min_max(phone.max - vec2(30.0, 30.0), phone.max);
         let radius = (phone.width().min(phone.height()) * 0.09).clamp(14.0, 40.0);
         self.shape.push((phone, radius));
-        ui.painter().rect_filled(phone, CornerRadius::same(radius as u8), DARK_RAISED);
-        ui.painter().rect_stroke(phone, CornerRadius::same(radius as u8), Stroke::new(1.0, DARK_LINE), egui::StrokeKind::Inside);
+        ui.painter().rect_filled(phone, CornerRadius::same(radius as u8), bezel());
+        ui.painter().rect_stroke(phone, CornerRadius::same(radius as u8), Stroke::new(1.0, bezel_line()), egui::StrokeKind::Inside);
         // Se puede arrastrar por toda la ventana: no hay nada que tocar en la pantalla.
         let drag = ui.interact(phone, ui.scope_id().with("mover_envio"), Sense::click_and_drag());
         if drag.drag_started() && !self.fullscreen && !corner.contains(drag.interact_pointer_pos().unwrap_or_default()) {
@@ -1514,20 +1569,20 @@ impl ReflexApp {
             Some(tex) => {
                 egui::Image::from_texture((tex.id(), tex.size_vec2())).corner_radius(inner_radius).paint_at(ui, screen);
                 if dark {
-                    ui.painter().rect_filled(screen, inner_radius, Color32::from_rgb(0x05, 0x07, 0x10));
+                    ui.painter().rect_filled(screen, inner_radius, screen_off());
                     let logo = (screen.width() * 0.22).clamp(48.0, 96.0);
                     let c = screen.center();
                     egui::Image::new(egui::include_image!("../assets/icon-128.png")).paint_at(ui, egui::Rect::from_center_size(c - vec2(0.0, 20.0), vec2(logo, logo)));
-                    ui.painter().text(c + vec2(0.0, logo / 2.0 + 4.0), egui::Align2::CENTER_TOP, t("Pantalla apagada", "Screen off"), egui::FontId::proportional(15.0), DARK_TEXT);
+                    ui.painter().text(c + vec2(0.0, logo / 2.0 + 4.0), egui::Align2::CENTER_TOP, t("Pantalla apagada", "Screen off"), egui::FontId::proportional(15.0), on_bezel());
                 }
             }
             None => {
                 ui.painter().rect_filled(screen, inner_radius, Color32::BLACK);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(screen).layout(egui::Layout::top_down(egui::Align::Center)));
                 child.add_space(screen.height() / 2.0 - 40.0);
-                child.add(egui::Spinner::new().size(32.0).color(ICE));
+                child.add(egui::Spinner::new().size(32.0).color(ice()));
                 child.add_space(10.0);
-                child.label(RichText::new(t("Esperando la imagen…", "Waiting for the picture…")).color(DARK_MUTED));
+                child.label(RichText::new(t("Esperando la imagen…", "Waiting for the picture…")).color(on_bezel_soft()));
             }
         }
         let mut start_resize = false;
@@ -1537,7 +1592,7 @@ impl ReflexApp {
             if k > 0.0 {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
                 let c = phone.max - vec2(radius * 0.32, radius * 0.32);
-                let col = ICE.gamma_multiply(k);
+                let col = ice().gamma_multiply(k);
                 ui.painter().line_segment([c + vec2(-14.0, 0.0), c + vec2(0.0, -14.0)], Stroke::new(2.0, col));
                 ui.painter().line_segment([c + vec2(-7.0, 0.0), c + vec2(0.0, -7.0)], Stroke::new(2.0, col));
             }
@@ -1615,7 +1670,7 @@ impl ReflexApp {
                         ui.label(RichText::new("Reflex Mirror").size(22.0).strong().color(ink()));
                         ui.label(RichText::new(format!("{} {} · {} anxo0", t("Versión", "Version"), env!("CARGO_PKG_VERSION"), t("por", "by"))).size(12.0).color(muted()));
                         if let Some(r) = self.updater.stage().release() {
-                            ui.label(RichText::new(format!("{} {} {}", t("Hay una versión nueva:", "A new version is out:"), r.version, t("(mira en Inicio)", "(see Home)"))).size(12.0).color(accent()));
+                            ui.label(RichText::new(format!("{} {} {}", t("Hay una versión nueva:", "A new version is out:"), r.version, t("(mira en Inicio)", "(see Home)"))).size(12.0).color(link()));
                         }
                         ui.add_space(12.0);
                         ui.label(RichText::new(t("Libre, open source y sin límite de tiempo. Licencia GPL-3.0: puedes usarlo, estudiarlo, cambiarlo y compartirlo.", "Free, open source, no time limits. GPL-3.0 license: you can use, study, change and share it.")).size(13.0).color(muted()));
@@ -1680,7 +1735,7 @@ impl ReflexApp {
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new(t("Ver novedades", "What's new")).size(12.0).color(accent())).frame(false)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(t("Ver novedades", "What's new")).size(12.0).color(link())).frame(false)).clicked() {
                         ctx.open_url(egui::OpenUrl::new_tab(&r.page));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1714,7 +1769,7 @@ impl ReflexApp {
         });
         ui.add_space(16.0);
         section(ui, t("APARIENCIA", "APPEARANCE"));
-        let themes = [(t("Sistema", "System"), ThemePref::System), (t("Claro", "Light"), ThemePref::Light), (t("Oscuro", "Dark"), ThemePref::Dark)];
+        let themes = [(t("Sistema", "System"), ThemePref::System), (t("Claro", "Light"), ThemePref::Light), (t("Oscuro", "Dark"), ThemePref::Dark), (t("Grafito", "Graphite"), ThemePref::Graphite)];
         if let Some(v) = segmented(ui, &themes, &self.theme) {
             self.theme = v;
             save_theme_pref(v);
@@ -1800,11 +1855,11 @@ impl ReflexApp {
         if self.tools_hidden {
             let tab = egui::Rect::from_min_size(pos2(rect.min.x, rect.center().y - 28.0), vec2(28.0, 56.0));
             let resp = ui.interact(tab, ui.scope_id().with("mostrar_controles"), Sense::click());
-            let fill = if resp.hovered() { DARK_LINE } else { DARK_RAISED };
+            let fill = if resp.hovered() { bezel_line() } else { bezel() };
             self.shape.push((tab, 14.0));
             ui.painter().rect_filled(tab, CornerRadius::same(14), fill);
-            ui.painter().rect_stroke(tab, CornerRadius::same(14), Stroke::new(1.0, DARK_LINE), egui::StrokeKind::Inside);
-            egui::Image::new(icon!("chevron-left")).tint(DARK_TEXT).paint_at(ui, egui::Rect::from_center_size(tab.center(), vec2(16.0, 16.0)));
+            ui.painter().rect_stroke(tab, CornerRadius::same(14), Stroke::new(1.0, bezel_line()), egui::StrokeKind::Inside);
+            egui::Image::new(icon!("chevron-left")).tint(on_bezel()).paint_at(ui, egui::Rect::from_center_size(tab.center(), vec2(16.0, 16.0)));
             if resp.hovered() {
                 hint.set(Some((tab, t("Mostrar controles", "Show controls"))));
             }
@@ -1814,8 +1869,8 @@ impl ReflexApp {
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
             let column = egui::Frame::new()
-                .fill(DARK_RAISED)
-                .stroke(Stroke::new(1.0, DARK_LINE))
+                .fill(bezel())
+                .stroke(Stroke::new(1.0, bezel_line()))
                 .corner_radius(CornerRadius::same(16))
                 .inner_margin(Margin::symmetric(4, 8))
                 .show(&mut child, |ui| {
@@ -1833,35 +1888,35 @@ impl ReflexApp {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             // Asa para mover la ventana (no tiene barra de título).
                             let (r, resp) = ui.allocate_exact_size(vec2(40.0, 28.0), Sense::click_and_drag());
-                            egui::Image::new(icon!("grip")).tint(DARK_MUTED).paint_at(ui, egui::Rect::from_center_size(r.center(), vec2(18.0, 18.0)));
+                            egui::Image::new(icon!("grip")).tint(on_bezel_soft()).paint_at(ui, egui::Rect::from_center_size(r.center(), vec2(18.0, 18.0)));
                             if resp.drag_started() {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                             }
                             if resp.hovered() {
                                 hint.set(Some((r, t("Arrastra para mover", "Drag to move"))));
                             }
-                            if tool(ui, icon!("chevron-right"), DARK_MUTED, t("Esconder controles", "Hide controls")) {
+                            if tool(ui, icon!("chevron-right"), on_bezel_soft(), t("Esconder controles", "Hide controls")) {
                                 self.tools_hidden = true;
                             }
                             if android {
                                 divider(ui);
-                                if tool(ui, icon!("back"), DARK_TEXT, t("Atrás (clic derecho)", "Back (right click)")) {
+                                if tool(ui, icon!("back"), on_bezel(), t("Atrás (clic derecho)", "Back (right click)")) {
                                     self.press(keycode::BACK);
                                 }
-                                if tool(ui, icon!("home"), DARK_TEXT, t("Inicio (clic central)", "Home (middle click)")) {
+                                if tool(ui, icon!("home"), on_bezel(), t("Inicio (clic central)", "Home (middle click)")) {
                                     self.press(keycode::HOME);
                                 }
-                                if tool(ui, icon!("recents"), DARK_TEXT, t("Apps recientes", "Recent apps")) {
+                                if tool(ui, icon!("recents"), on_bezel(), t("Apps recientes", "Recent apps")) {
                                     self.press(keycode::APP_SWITCH);
                                 }
                                 divider(ui);
-                                if tool(ui, icon!("volume-up"), DARK_TEXT, t("Subir volumen", "Volume up")) {
+                                if tool(ui, icon!("volume-up"), on_bezel(), t("Subir volumen", "Volume up")) {
                                     self.press(keycode::VOLUME_UP);
                                 }
-                                if tool(ui, icon!("volume-down"), DARK_TEXT, t("Bajar volumen", "Volume down")) {
+                                if tool(ui, icon!("volume-down"), on_bezel(), t("Bajar volumen", "Volume down")) {
                                     self.press(keycode::VOLUME_DOWN);
                                 }
-                                if tool(ui, icon!("rotate"), DARK_TEXT, t("Girar", "Rotate")) {
+                                if tool(ui, icon!("rotate"), on_bezel(), t("Girar", "Rotate")) {
                                     self.send(ControlMsg::RotateDevice);
                                 }
                                 let (img, tip) = if self.device_screen_off {
@@ -1869,14 +1924,14 @@ impl ReflexApp {
                                 } else {
                                     (icon!("moon"), t("Apagar pantalla del móvil (sigue duplicando)", "Turn off the phone's screen (keeps mirroring)"))
                                 };
-                                if tool(ui, img, DARK_TEXT, tip) {
+                                if tool(ui, img, on_bezel(), tip) {
                                     self.device_screen_off = !self.device_screen_off;
                                     self.send(ControlMsg::SetDisplayPower(!self.device_screen_off));
                                 }
-                                if tool(ui, icon!("bell"), DARK_TEXT, t("Notificaciones", "Notifications")) {
+                                if tool(ui, icon!("bell"), on_bezel(), t("Notificaciones", "Notifications")) {
                                     self.send(ControlMsg::ExpandNotifications);
                                 }
-                                if tool(ui, icon!("power"), DARK_TEXT, t("Bloquear o desbloquear el móvil", "Lock or wake the phone")) {
+                                if tool(ui, icon!("power"), on_bezel(), t("Bloquear o desbloquear el móvil", "Lock or wake the phone")) {
                                     self.press(keycode::POWER);
                                 }
                             }
@@ -1884,19 +1939,19 @@ impl ReflexApp {
                                 use crate::companion::Key;
                                 divider(ui);
                                 let mut key = None;
-                                if tool(ui, icon!("back"), DARK_TEXT, t("Atrás (clic derecho)", "Back (right click)")) {
+                                if tool(ui, icon!("back"), on_bezel(), t("Atrás (clic derecho)", "Back (right click)")) {
                                     key = Some(Key::Back);
                                 }
-                                if tool(ui, icon!("home"), DARK_TEXT, t("Inicio (clic central)", "Home (middle click)")) {
+                                if tool(ui, icon!("home"), on_bezel(), t("Inicio (clic central)", "Home (middle click)")) {
                                     key = Some(Key::Home);
                                 }
-                                if tool(ui, icon!("recents"), DARK_TEXT, t("Apps recientes", "Recent apps")) {
+                                if tool(ui, icon!("recents"), on_bezel(), t("Apps recientes", "Recent apps")) {
                                     key = Some(Key::Recents);
                                 }
-                                if tool(ui, icon!("bell"), DARK_TEXT, t("Notificaciones", "Notifications")) {
+                                if tool(ui, icon!("bell"), on_bezel(), t("Notificaciones", "Notifications")) {
                                     key = Some(Key::Notifications);
                                 }
-                                if tool(ui, icon!("power"), DARK_TEXT, t("Bloquear el móvil", "Lock the phone")) {
+                                if tool(ui, icon!("power"), on_bezel(), t("Bloquear el móvil", "Lock the phone")) {
                                     key = Some(Key::Lock);
                                 }
                                 if let (Some(k), Some(r)) = (key, &self.app_rx) {
@@ -1905,7 +1960,7 @@ impl ReflexApp {
                             }
                             if android || ios || app {
                                 divider(ui);
-                                if tool(ui, icon!("camera"), DARK_TEXT, t("Hacer captura", "Take a screenshot")) {
+                                if tool(ui, icon!("camera"), on_bezel(), t("Hacer captura", "Take a screenshot")) {
                                     self.screenshot();
                                 }
                                 let (img, tip) = if self.is_recording() { (icon!("stop"), t("Parar grabación", "Stop recording")) } else { (icon!("record"), t("Grabar la pantalla", "Record the screen")) };
@@ -1914,14 +1969,14 @@ impl ReflexApp {
                                 }
                             }
                             divider(ui);
-                            if tool(ui, icon!("maximize"), DARK_TEXT, t("Pantalla completa (F11)", "Full screen (F11)")) {
+                            if tool(ui, icon!("maximize"), on_bezel(), t("Pantalla completa (F11)", "Full screen (F11)")) {
                                 self.toggle_fullscreen(ctx);
                             }
                             divider(ui);
-                            if tool(ui, icon!("minus"), DARK_TEXT, t("Minimizar", "Minimize")) {
+                            if tool(ui, icon!("minus"), on_bezel(), t("Minimizar", "Minimize")) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                             }
-                            if tool(ui, icon!("close"), DARK_TEXT, t("Desconectar", "Disconnect")) {
+                            if tool(ui, icon!("close"), on_bezel(), t("Desconectar", "Disconnect")) {
                                 if android {
                                     self.stop_session(ctx);
                                 } else if ios {
@@ -1933,7 +1988,7 @@ impl ReflexApp {
                                 }
                             }
                             let (r, resp) = ui.allocate_exact_size(vec2(40.0, 28.0), Sense::click_and_drag());
-                            egui::Image::new(icon!("resize")).tint(DARK_MUTED).paint_at(ui, egui::Rect::from_center_size(r.center(), vec2(16.0, 16.0)));
+                            egui::Image::new(icon!("resize")).tint(on_bezel_soft()).paint_at(ui, egui::Rect::from_center_size(r.center(), vec2(16.0, 16.0)));
                             // Cambio de tamaño propio: crece en diagonal y mantiene la forma del móvil.
                             if resp.drag_started() {
                                 self.begin_native_resize(ctx);
@@ -1949,13 +2004,13 @@ impl ReflexApp {
 
         // La pista sale a la izquierda: a la derecha no cabe dentro de la ventana.
         if let Some((r, tip)) = hint.get() {
-            let galley = fg.layout_no_wrap(tip.to_string(), egui::FontId::proportional(12.5), DARK_TEXT);
+            let galley = fg.layout_no_wrap(tip.to_string(), egui::FontId::proportional(12.5), on_bezel());
             let size = galley.size() + vec2(20.0, 12.0);
             let bg = egui::Rect::from_min_size(pos2(rect.min.x - 8.0 - size.x, r.center().y - size.y / 2.0), size);
             self.shape.push((bg, 8.0));
-            fg.rect_filled(bg, CornerRadius::same(8), TOOLTIP);
-            fg.rect_stroke(bg, CornerRadius::same(8), Stroke::new(1.0, DARK_LINE), egui::StrokeKind::Inside);
-            fg.galley(bg.min + vec2(10.0, 6.0), galley, DARK_TEXT);
+            fg.rect_filled(bg, CornerRadius::same(8), hint_bg());
+            fg.rect_stroke(bg, CornerRadius::same(8), Stroke::new(1.0, bezel_line()), egui::StrokeKind::Inside);
+            fg.galley(bg.min + vec2(10.0, 6.0), galley, on_bezel());
         }
     }
 
@@ -2043,8 +2098,8 @@ impl ReflexApp {
 
         let radius = (phone.width().min(phone.height()) * 0.09).clamp(14.0, 40.0);
         self.shape.push((phone, radius));
-        ui.painter().rect_filled(phone, CornerRadius::same(radius as u8), DARK_RAISED);
-        ui.painter().rect_stroke(phone, CornerRadius::same(radius as u8), Stroke::new(1.0, DARK_LINE), egui::StrokeKind::Inside);
+        ui.painter().rect_filled(phone, CornerRadius::same(radius as u8), bezel());
+        ui.painter().rect_stroke(phone, CornerRadius::same(radius as u8), Stroke::new(1.0, bezel_line()), egui::StrokeKind::Inside);
         // El marco del móvil también sirve para arrastrar la ventana.
         let bezel = ui.interact(phone, ui.scope_id().with("marco"), Sense::click_and_drag());
         if bezel.drag_started() && !self.fullscreen && !screen.contains(bezel.interact_pointer_pos().unwrap_or_default()) {
@@ -2056,24 +2111,24 @@ impl ReflexApp {
             ui.painter().rect_filled(screen, inner_radius, Color32::BLACK);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(screen).layout(egui::Layout::top_down(egui::Align::Center)));
             child.add_space(screen.height() / 2.0 - 40.0);
-            child.add(egui::Spinner::new().size(32.0).color(ICE));
+            child.add(egui::Spinner::new().size(32.0).color(ice()));
             child.add_space(10.0);
             let msg = match status {
                 Status::Starting(m) => m,
                 _ => t("Esperando la imagen…", "Waiting for the picture…").into(),
             };
-            child.label(RichText::new(msg).color(DARK_MUTED));
+            child.label(RichText::new(msg).color(on_bezel_soft()));
             self.mirror_tools(ui, ctx, tools);
             return;
         };
         egui::Image::from_texture((tex.id(), tex.size_vec2())).corner_radius(inner_radius).paint_at(ui, screen);
         if session.shared.screen_dark.load(std::sync::atomic::Ordering::Relaxed) {
-            ui.painter().rect_filled(screen, inner_radius, Color32::from_rgb(0x05, 0x07, 0x10));
+            ui.painter().rect_filled(screen, inner_radius, screen_off());
             let logo = (screen.width() * 0.22).clamp(48.0, 96.0);
             let c = screen.center();
             egui::Image::new(egui::include_image!("../assets/icon-128.png")).paint_at(ui, egui::Rect::from_center_size(c - vec2(0.0, 20.0), vec2(logo, logo)));
-            ui.painter().text(c + vec2(0.0, logo / 2.0 + 4.0), egui::Align2::CENTER_TOP, t("Pantalla apagada", "Screen off"), egui::FontId::proportional(15.0), DARK_TEXT);
-            ui.painter().text(c + vec2(0.0, logo / 2.0 + 26.0), egui::Align2::CENTER_TOP, t("Toca para encenderla", "Click to wake it"), egui::FontId::proportional(12.0), DARK_MUTED);
+            ui.painter().text(c + vec2(0.0, logo / 2.0 + 4.0), egui::Align2::CENTER_TOP, t("Pantalla apagada", "Screen off"), egui::FontId::proportional(15.0), on_bezel());
+            ui.painter().text(c + vec2(0.0, logo / 2.0 + 26.0), egui::Align2::CENTER_TOP, t("Toca para encenderla", "Click to wake it"), egui::FontId::proportional(12.0), on_bezel_soft());
         }
         let resp = ui.interact(screen, ui.scope_id().with("pantalla"), Sense::click_and_drag());
         let mut save_size = false;
@@ -2085,7 +2140,7 @@ impl ReflexApp {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
                 // Dos trazos en la esquina, como un asa de tamaño.
                 let c = phone.max - vec2(radius * 0.32, radius * 0.32);
-                let col = ICE.gamma_multiply(k);
+                let col = ice().gamma_multiply(k);
                 ui.painter().line_segment([c + vec2(-14.0, 0.0), c + vec2(0.0, -14.0)], Stroke::new(2.0, col));
                 ui.painter().line_segment([c + vec2(-7.0, 0.0), c + vec2(0.0, -7.0)], Stroke::new(2.0, col));
             }
@@ -2201,7 +2256,7 @@ impl ReflexApp {
             let p = pos2(screen.min.x + 14.0, screen.max.y - 20.0);
             ui.painter().rect_filled(egui::Rect::from_min_size(p - vec2(6.0, 11.0), vec2(92.0, 22.0)), CornerRadius::same(11), Color32::from_black_alpha(170));
             ui.painter().circle_filled(p + vec2(5.0, 0.0), 4.5, REC);
-            ui.painter().text(p + vec2(15.0, 0.0), egui::Align2::LEFT_CENTER, t("Grabando", "Recording"), egui::FontId::proportional(12.0), DARK_TEXT);
+            ui.painter().text(p + vec2(15.0, 0.0), egui::Align2::LEFT_CENTER, t("Grabando", "Recording"), egui::FontId::proportional(12.0), on_bezel());
         }
 
         self.mirror_tools(ui, ctx, tools);
@@ -2347,17 +2402,18 @@ fn mirror_window_size(height: f32, aspect: f32) -> Vec2 {
     vec2(phone.x + GAP + TOOLS_W, phone.y.max(TOOLS_MIN_H))
 }
 
-fn apply_theme(ctx: &egui::Context, dark: bool) {
-    DARK.store(dark, Ordering::Relaxed);
+fn apply_theme(ctx: &egui::Context, look: u8) {
+    LOOK.store(look, Ordering::Relaxed);
+    let dark = look > 0;
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = surface();
     v.window_fill = raised();
     v.window_stroke = Stroke::new(1.0, line());
     v.override_text_color = Some(ink());
-    v.hyperlink_color = accent();
-    v.selection.bg_fill = BLUE_BRIGHT;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.hyperlink_color = link();
+    v.selection.bg_fill = brand_bright();
+    v.selection.stroke = Stroke::new(1.0, on_brand());
     v.extreme_bg_color = raised();
     v.faint_bg_color = ice_soft();
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
@@ -2367,7 +2423,7 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, line());
     v.widgets.inactive.weak_bg_fill = raised();
     v.widgets.hovered.weak_bg_fill = ice_soft();
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pick(ICE, Color32::from_rgb(0x3A, 0x47, 0x7A)));
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pick(0xA9BFFF, 0x3A477A, 0x666A74));
     v.widgets.active.weak_bg_fill = ice_soft();
     // Los mismos colores para los dos temas de egui: si eframe cambia de tema por su cuenta
     // (sigue al sistema), se siguen viendo los que eligió el usuario.
@@ -2385,12 +2441,14 @@ enum ThemePref {
     System,
     Light,
     Dark,
+    Graphite,
 }
 
 fn load_theme_pref() -> ThemePref {
     match std::fs::read_to_string(paths::data_dir().join("tema.txt")).unwrap_or_default().trim() {
         "claro" => ThemePref::Light,
         "oscuro" => ThemePref::Dark,
+        "grafito" => ThemePref::Graphite,
         _ => ThemePref::System,
     }
 }
@@ -2400,6 +2458,7 @@ fn save_theme_pref(p: ThemePref) {
         ThemePref::System => "sistema",
         ThemePref::Light => "claro",
         ThemePref::Dark => "oscuro",
+        ThemePref::Graphite => "grafito",
     };
     let _ = std::fs::create_dir_all(paths::data_dir());
     let _ = std::fs::write(paths::data_dir().join("tema.txt"), v);
@@ -2470,7 +2529,7 @@ fn icon_button_raw(ui: &mut egui::Ui, src: egui::ImageSource<'static>, tint: Col
             (true, false) => Color32::from_white_alpha(26),
             (true, true) => Color32::from_white_alpha(44),
             (false, false) => ice_soft(),
-            (false, true) => pick(Color32::from_rgb(0xDC, 0xE6, 0xFF), Color32::from_rgb(0x2A, 0x35, 0x60)),
+            (false, true) => pick(0xDCE6FF, 0x2A3560, 0x4F535B),
         };
         ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(10), fill.gamma_multiply(hover));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2505,15 +2564,15 @@ fn option_card(ui: &mut egui::Ui, src: egui::ImageSource<'static>, title: &str, 
         .interact(Sense::click());
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        ui.painter().rect_stroke(r.rect, CornerRadius::same(18), Stroke::new(1.5, ICE), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r.rect, CornerRadius::same(18), Stroke::new(1.5, ice()), egui::StrokeKind::Inside);
     }
     r
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str, icon: Option<egui::ImageSource<'static>>) -> egui::Response {
-    let text = RichText::new(label).strong().size(15.0).color(Color32::WHITE);
+    let text = RichText::new(label).strong().size(15.0).color(on_brand());
     let b = match icon {
-        Some(src) => egui::Button::image_and_text(egui::Image::new(src).tint(Color32::WHITE).fit_to_exact_size(vec2(16.0, 16.0)), text),
+        Some(src) => egui::Button::image_and_text(egui::Image::new(src).tint(on_brand()).fit_to_exact_size(vec2(16.0, 16.0)), text),
         None => egui::Button::new(text),
     };
     let r = ui.add(b.fill(brand()).corner_radius(CornerRadius::same(12)).min_size(vec2(ui.available_width(), 50.0)));
@@ -2553,7 +2612,7 @@ fn numbered(ui: &mut egui::Ui, n: usize, text: &str) {
 
 fn divider(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(28.0, 9.0), Sense::hover());
-    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, DARK_LINE));
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, bezel_line()));
 }
 
 /// Botones segmentados del mismo ancho; devuelve la opción pulsada.
@@ -2565,14 +2624,14 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, options: &[(&str, T)], curr
         ui.spacing_mut().item_spacing.x = gap;
         for (label, value) in options {
             let selected = value == current;
-            let b = egui::Button::new(RichText::new(*label).color(if selected { Color32::WHITE } else { ink() }))
+            let b = egui::Button::new(RichText::new(*label).color(if selected { on_brand() } else { ink() }))
                 .fill(if selected { brand() } else { raised() })
                 .stroke(Stroke::new(1.0, if selected { brand() } else { line() }))
                 .corner_radius(CornerRadius::same(10))
                 .min_size(vec2(w, 38.0));
             let r = ui.add(b);
             if !selected {
-                hover_overlay(ui, &r, 10, Color32::from_rgba_unmultiplied(0x24, 0x47, 0xE0, 22));
+                hover_overlay(ui, &r, 10, hover_tint(22));
             }
             if r.clicked() {
                 picked = Some(*value);
@@ -2590,10 +2649,10 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let k = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let bg = if *on { BLUE_BRIGHT } else { line() };
+    let bg = if *on { brand_bright() } else { line() };
     ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
     let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), k);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, on_brand());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -2661,14 +2720,15 @@ impl eframe::App for ReflexApp {
         let ctx = ui.ctx().clone();
         self.shape.clear();
 
-        let dark = match self.theme {
-            ThemePref::System => ctx.system_theme() == Some(egui::Theme::Dark),
-            ThemePref::Light => false,
-            ThemePref::Dark => true,
+        let look = match self.theme {
+            ThemePref::System => (ctx.system_theme() == Some(egui::Theme::Dark)) as u8,
+            ThemePref::Light => 0,
+            ThemePref::Dark => 1,
+            ThemePref::Graphite => 2,
         };
-        if self.dark_applied != Some(dark) {
-            self.dark_applied = Some(dark);
-            apply_theme(&ctx, dark);
+        if self.look_applied != Some(look) {
+            self.look_applied = Some(look);
+            apply_theme(&ctx, look);
         }
 
         if self.adb.is_none() && self.setup.lock().unwrap().done {
@@ -2802,9 +2862,9 @@ impl eframe::App for ReflexApp {
                 if let Some((msg, _)) = notice {
                     let toast = egui::Rect::from_min_max(pos2(full.min.x, full.max.y - 64.0), pos2(full.max.x - 8.0, full.max.y));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(toast));
-                    egui::Frame::new().fill(TOOLTIP).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(14, 10)).show(&mut child, |ui| {
+                    egui::Frame::new().fill(hint_bg()).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(14, 10)).show(&mut child, |ui| {
                         ui.set_width(toast.width() - 28.0);
-                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(DARK_TEXT)).wrap());
+                        ui.add(egui::Label::new(RichText::new(msg).size(12.0).color(on_bezel())).wrap());
                     });
                 }
                 // Asa para cambiar el tamaño de la ventana.

@@ -1,13 +1,18 @@
 package io.github.anxo0.reflex.ui
 
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import io.github.anxo0.reflex.Prefs
@@ -47,16 +52,54 @@ private val Dark = darkColorScheme(
     error = Color(0xFFFF5A4F),
 )
 
+/** Gris mate, sin tinte azul: los mismos valores que en el PC. */
+private val Graphite = darkColorScheme(
+    primary = Color(0xFF8FA3FF),
+    onPrimary = Color(0xFF1B1C1F),
+    primaryContainer = Color(0xFF43464D),
+    onPrimaryContainer = Color(0xFFD9DBE0),
+    secondary = Color(0xFF8FA3FF),
+    secondaryContainer = Color(0xFF3A5AD9),
+    onSecondaryContainer = Color(0xFFF1F3FA),
+    background = Color(0xFF2B2D31),
+    surface = Color(0xFF2B2D31),
+    surfaceContainerLowest = Color(0xFF36393F),
+    surfaceContainerHigh = Color(0xFF36393F),
+    surfaceContainerHighest = Color(0xFF43464D),
+    surfaceVariant = Color(0xFF43464D),
+    onSurface = Color(0xFFE4E6EA),
+    onSurfaceVariant = Color(0xFFB1B5BE),
+    outline = Color(0xFF666A74),
+    outlineVariant = Color(0xFF43464D),
+    error = Color(0xFFF0948C),
+)
+
+private val graphite get() = Prefs.theme == 3
+
+// En grafito el azul de los enlaces (primary) no sirve ni para rellenos ni para títulos.
+val brandFill: Color @Composable get() = if (graphite) Color(0xFF3A5AD9) else MaterialTheme.colorScheme.primary
+val onBrandFill: Color @Composable get() = if (graphite) Color(0xFFF1F3FA) else MaterialTheme.colorScheme.onPrimary
+val titleColor: Color @Composable get() = if (graphite) Color(0xFFD9DBE0) else MaterialTheme.colorScheme.primary
+val stopFill: Color @Composable get() = if (graphite) Color(0xFFC2392E) else MaterialTheme.colorScheme.error
+
 @Composable
 fun isDark(): Boolean = when (Prefs.theme) {
     1 -> false
-    2 -> true
+    2, 3 -> true
     else -> isSystemInDarkTheme()
 }
 
 @Composable
 fun ReflexTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isDark()) Dark else Light, content = content)
+    val dark = isDark()
+    // Los iconos de las barras del sistema siguen al tema de la app, no al del móvil.
+    val activity = LocalContext.current as? ComponentActivity
+    DisposableEffect(dark) {
+        val style = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
+        activity?.enableEdgeToEdge(style, style)
+        onDispose {}
+    }
+    MaterialTheme(colorScheme = if (graphite) Graphite else if (dark) Dark else Light, content = content)
 }
 
 /** Iconos de Material Symbols, dibujados aquí para no cargar la librería entera. */

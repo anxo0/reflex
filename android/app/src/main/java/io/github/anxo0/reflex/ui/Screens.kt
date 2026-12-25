@@ -39,6 +39,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.anxo0.reflex.ControlService
@@ -72,6 +74,8 @@ import io.github.anxo0.reflex.tr
 import kotlinx.coroutines.delay
 
 private val cs @Composable get() = MaterialTheme.colorScheme
+private val fillButton @Composable get() = ButtonDefaults.buttonColors(containerColor = brandFill, contentColor = onBrandFill)
+private val fillSwitch @Composable get() = SwitchDefaults.colors(checkedTrackColor = brandFill, checkedThumbColor = onBrandFill)
 
 @Composable
 fun ReflexApp(a: MainActivity) {
@@ -123,7 +127,7 @@ private fun TopBar(title: String, onBack: (() -> Unit)? = null, action: (@Compos
             title,
             fontSize = 22.sp,
             fontWeight = FontWeight.Medium,
-            color = if (onBack == null) cs.primary else cs.onSurface,
+            color = if (onBack == null) titleColor else cs.onSurface,
             modifier = Modifier.weight(1f).padding(start = if (onBack == null) 0.dp else 4.dp),
         )
         action?.invoke()
@@ -148,7 +152,7 @@ private fun IconCircle(icon: ImageVector, filled: Boolean = true) {
 
 @Composable
 private fun Section(text: String) {
-    Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = cs.primary, modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 8.dp))
+    Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = titleColor, modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 8.dp))
 }
 
 @Composable
@@ -195,7 +199,7 @@ private fun HomeScreen(a: MainActivity) {
                     null,
                     onClick = null,
                 ) {
-                    Button(onClick = { if (allow) Updater.allow(a) else Updater.installNow(a) }) {
+                    Button(onClick = { if (allow) Updater.allow(a) else Updater.installNow(a) }, colors = fillButton) {
                         Text(if (allow) tr("Permitir", "Allow") else tr("Actualizar", "Update"))
                     }
                 }
@@ -203,7 +207,7 @@ private fun HomeScreen(a: MainActivity) {
             Spacer(Modifier.height(24.dp))
         }
         Row(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("En tu red", "On your network"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = cs.primary, modifier = Modifier.weight(1f))
+            Text(tr("En tu red", "On your network"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = titleColor, modifier = Modifier.weight(1f))
             Text(tr("Buscando…", "Searching…"), fontSize = 13.sp, color = cs.onSurfaceVariant)
         }
         LinearProgressIndicator(
@@ -307,6 +311,7 @@ private fun CodeScreen(a: MainActivity) {
             onClick = { a.connectWithCode(code) },
             enabled = code.length == 4,
             modifier = Modifier.padding(horizontal = 24.dp).fillMaxWidth().height(56.dp),
+            colors = fillButton,
             shape = RoundedCornerShape(28.dp),
         ) { Text(tr("Conectar", "Connect"), fontSize = 16.sp) }
     }
@@ -347,7 +352,7 @@ private fun StreamingScreen(a: MainActivity) {
                 Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(tr("No se pudo enviar", "Could not send"), fontSize = 28.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
                     Text(StreamState.error, fontSize = 15.sp, lineHeight = 22.sp, color = cs.onSurfaceVariant)
-                    Button(onClick = { StreamState.phase = StreamState.Phase.Idle }, shape = RoundedCornerShape(28.dp)) { Text(tr("Volver", "Back")) }
+                    Button(onClick = { StreamState.phase = StreamState.Phase.Idle }, colors = fillButton, shape = RoundedCornerShape(28.dp)) { Text(tr("Volver", "Back")) }
                 }
             }
             else -> {
@@ -360,7 +365,7 @@ private fun StreamingScreen(a: MainActivity) {
                 }
                 Group {
                     Row2(tr("Sonido en el PC", "Sound on the PC"), tr("El sonido de las apps se oye en el PC", "App sound plays on the PC"), Icons.Volume, onClick = { Prefs.saveAudio(!Prefs.audio) }) {
-                        Switch(checked = Prefs.audio, onCheckedChange = { Prefs.saveAudio(it) })
+                        Switch(checked = Prefs.audio, onCheckedChange = { Prefs.saveAudio(it) }, colors = fillSwitch)
                     }
                     GroupDivider()
                     val control = ControlService.instance != null
@@ -370,13 +375,13 @@ private fun StreamingScreen(a: MainActivity) {
                     }
                     GroupDivider()
                     Row2(tr("No apagar la pantalla", "Keep the screen on"), null, Icons.Sun, onClick = { Prefs.saveKeepScreen(!Prefs.keepScreen) }) {
-                        Switch(checked = Prefs.keepScreen, onCheckedChange = { Prefs.saveKeepScreen(it) })
+                        Switch(checked = Prefs.keepScreen, onCheckedChange = { Prefs.saveKeepScreen(it) }, colors = fillSwitch)
                     }
                 }
                 Spacer(Modifier.height(32.dp))
                 Button(
                     onClick = { StreamService.stop(a) },
-                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = Color.White),
+                    colors = ButtonDefaults.buttonColors(containerColor = stopFill, contentColor = Color.White),
                     modifier = Modifier.padding(horizontal = 24.dp).fillMaxWidth().height(56.dp),
                     shape = RoundedCornerShape(28.dp),
                 ) { Text(tr("Dejar de enviar", "Stop sending"), fontSize = 16.sp) }
@@ -393,8 +398,12 @@ private fun <T> Choice(title: String, options: List<Pair<String, T>>, current: T
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = cs.onSurface)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             options.forEachIndexed { i, (label, v) ->
-                SegmentedButton(selected = v == current, onClick = { onPick(v) }, shape = SegmentedButtonDefaults.itemShape(i, options.size)) {
-                    Text(label, fontSize = 13.sp, maxLines = 1)
+                SegmentedButton(
+                    selected = v == current, onClick = { onPick(v) }, shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                    // Con cuatro opciones la marca no cabe en un móvil estrecho; el color ya dice cuál es.
+                    icon = { if (options.size < 4) SegmentedButtonDefaults.Icon(v == current) },
+                ) {
+                    Text(label, fontSize = if (options.size < 4) 13.sp else 12.sp, letterSpacing = 0.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Visible)
                 }
             }
         }
@@ -412,7 +421,7 @@ private fun SettingsScreen(a: MainActivity) {
             Choice(tr("Fluidez (fotogramas por segundo)", "Smoothness (frames per second)"), listOf("30" to 30, "60" to 60, "90" to 90), Prefs.fps) { Prefs.saveFps(it) }
             GroupDivider(20)
             Row2(tr("Enviar el sonido", "Send the sound"), tr("Android 10 o superior", "Android 10 or newer"), null, onClick = { Prefs.saveAudio(!Prefs.audio) }) {
-                Switch(checked = Prefs.audio, onCheckedChange = { Prefs.saveAudio(it) })
+                Switch(checked = Prefs.audio, onCheckedChange = { Prefs.saveAudio(it) }, colors = fillSwitch)
             }
             GroupDivider(20)
             val control = ControlService.instance != null
@@ -425,7 +434,7 @@ private fun SettingsScreen(a: MainActivity) {
         }
         Section(tr("Aplicación", "App"))
         Group {
-            Choice(tr("Tema", "Theme"), listOf(tr("Sistema", "System") to 0, tr("Claro", "Light") to 1, tr("Oscuro", "Dark") to 2), Prefs.theme) { Prefs.saveTheme(it) }
+            Choice(tr("Tema", "Theme"), listOf(tr("Sistema", "System") to 0, tr("Claro", "Light") to 1, tr("Oscuro", "Dark") to 2, tr("Grafito", "Graphite") to 3), Prefs.theme) { Prefs.saveTheme(it) }
             GroupDivider(20)
             Choice(tr("Idioma", "Language"), listOf(tr("Automático", "Automatic") to 0, "Español" to 1, "English" to 2), Prefs.lang) { Prefs.saveLang(it) }
         }
