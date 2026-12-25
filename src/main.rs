@@ -24,14 +24,14 @@ mod window;
 
 fn main() -> eframe::Result<()> {
     if !instance::acquire() {
-        return Ok(()); // ya hay un Reflex abierto: se le ha pedido que se muestre
+        return Ok(()); // ya hay un Reflex Mirror abierto: se le ha pedido que se muestre
     }
     paths::migrate_legacy_data();
     logs::init();
     logs::install_crash_log();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Reflex")
+            .with_title("Reflex Mirror")
             .with_inner_size([440.0, 860.0])
             .with_min_inner_size([360.0, 560.0])
             .with_transparent(true)
@@ -42,7 +42,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Reflex",
+        "Reflex Mirror",
         options,
         Box::new(|cc| Ok(Box::new(app::ReflexApp::new(cc)))),
     )

@@ -104,7 +104,7 @@ impl Receiver {
         };
         std::thread::spawn(move || {
             if let Err(e) = w.run() {
-                log(format!("App Reflex: {e:#}"));
+                log(format!("App Reflex Mirror: {e:#}"));
                 *w.state.lock().unwrap() = State::Failed(format!("{e:#}"));
                 w.ctx.request_repaint();
             }
@@ -191,21 +191,21 @@ impl Worker {
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         *self.port.lock().unwrap() = port;
-        let _mdns = Advertiser::start(&self.name, port).map_err(|e| log(format!("App Reflex: sin mDNS ({e:#})"))).ok();
+        let _mdns = Advertiser::start(&self.name, port).map_err(|e| log(format!("App Reflex Mirror: sin mDNS ({e:#})"))).ok();
         // Búsqueda por difusión: para redes que bloquean mDNS (la app la usa con el código).
         let udp = UdpSocket::bind(("0.0.0.0", PORT)).ok();
         if let Some(u) = &udp {
             let _ = u.set_nonblocking(true);
         }
-        log(format!("App Reflex: esperando en el puerto {port}"));
+        log(format!("App Reflex Mirror: esperando en el puerto {port}"));
         self.set(State::Waiting);
 
         while !self.stop.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((s, addr)) => {
-                    log(format!("App Reflex: conexión desde {addr}"));
+                    log(format!("App Reflex Mirror: conexión desde {addr}"));
                     if let Err(e) = self.serve(s) {
-                        log(format!("App Reflex: {e:#}"));
+                        log(format!("App Reflex Mirror: {e:#}"));
                         if !self.stop.load(Ordering::Relaxed) {
                             self.shared.notice(format!("{}: {e:#}", crate::i18n::t("La app se desconectó", "The app disconnected")));
                         }
@@ -287,7 +287,7 @@ impl Worker {
         *self.shared.device_name.lock().unwrap() = phone.clone();
         let size = (hello.get("w").and_then(|v| v.parse().ok()).unwrap_or(0), hello.get("h").and_then(|v| v.parse().ok()).unwrap_or(0));
         *self.shared.video_size.lock().unwrap() = size;
-        log(format!("App Reflex: {phone} conectado ({}x{})", size.0, size.1));
+        log(format!("App Reflex Mirror: {phone} conectado ({}x{})", size.0, size.1));
         self.set(State::Connected(phone));
 
         s.set_read_timeout(Some(Duration::from_secs(15)))?;
@@ -329,7 +329,7 @@ impl Worker {
                             Ok(p) => player = Some(p),
                             Err(e) => {
                                 audio_failed = true;
-                                log(format!("App Reflex: sin audio ({e:#})"));
+                                log(format!("App Reflex Mirror: sin audio ({e:#})"));
                             }
                         }
                     }
@@ -340,7 +340,7 @@ impl Worker {
                 SIZE if payload.len() >= 8 => {
                     let w = u32::from_be_bytes(payload[..4].try_into().unwrap());
                     let h = u32::from_be_bytes(payload[4..8].try_into().unwrap());
-                    log(format!("App Reflex: la pantalla giró, {w}x{h}"));
+                    log(format!("App Reflex Mirror: la pantalla giró, {w}x{h}"));
                     *self.shared.video_size.lock().unwrap() = (w, h);
                     if self.shared.recorder.lock().unwrap().as_ref().is_some_and(|r| r.is_started()) {
                         crate::android::session::finish_recording(&self.shared);
@@ -402,7 +402,7 @@ fn remember_id(id: &str) {
 /// Nombre con el que el PC sale en la app.
 pub fn pc_name() -> String {
     let pc = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
-    if pc.is_empty() { "Reflex".into() } else { pc }
+    if pc.is_empty() { "Reflex Mirror".into() } else { pc }
 }
 
 /// IP de este PC en la red local (la de la ruta por defecto; no envía nada).
