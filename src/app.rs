@@ -2716,6 +2716,16 @@ fn map_key(key: egui::Key, m: egui::Modifiers) -> Option<(u32, u32)> {
 }
 
 impl eframe::App for ReflexApp {
+    /// Se intentó abrir otro Reflex: en vez de eso, se muestra este. Va aquí y no en `ui`
+    /// porque eframe no llama a `ui` con la ventana minimizada.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if crate::instance::take_show_request() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shape.clear();
@@ -2797,13 +2807,6 @@ impl eframe::App for ReflexApp {
         }
         if !self.ios_live && self.screen != Screen::Iphone && let Some(r) = self.airplay.take() {
             r.stop();
-        }
-
-        // Se intentó abrir otro Reflex: en vez de eso, se muestra este.
-        if crate::instance::take_show_request() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
         // Se actualiza sola, pero solo en Inicio y sin nada en marcha: nunca corta un móvil ni
