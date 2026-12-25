@@ -1945,7 +1945,7 @@ fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context,
     }
     let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
     if let Some(k) = &input.keyboard {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         k.set_system(perms.is_none_or(|p| p.keys));
         k.set_active(focused);
     }
