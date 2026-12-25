@@ -6,18 +6,20 @@
 
 #[cfg(windows)]
 mod imp {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR,
-        SetWindowRgn,
+        BLACKNESS, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetDC, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PatBlt,
+        RGN_OR, ReleaseDC, SetWindowRgn,
     };
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
     use windows_sys::Win32::UI::Controls::MARGINS;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOP, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-        WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WM_SETICON, WM_SETTEXT, WS_VISIBLE,
+        GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, HWND_TOP, IsIconic, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
+        WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WM_PAINT, WM_SETICON, WM_SETTEXT, WM_SIZE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     // Mensajes no documentados con los que uxtheme pinta la barra de título clásica.
@@ -38,6 +40,23 @@ mod imp {
 
     static HWND_VALUE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+    /// Se ha minimizado y falta el primer fotograma de la vuelta. Minimizada, la ventana mide
+    /// 160 x 28 y OpenGL se queda con ese tamaño durante un fotograma: al volver se veía una
+    /// esquina suelta de la app. Hasta el segundo, la ventana se deja vacía.
+    static RESTORED: AtomicBool = AtomicBool::new(false);
+
+    /// Vacía la ventana: negro sin opacidad, o sea transparente.
+    fn clear(hwnd: HWND) {
+        // SAFETY: hwnd es la ventana viva que recibe el mensaje; el DC se suelta aquí.
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut r);
+            let dc = GetDC(hwnd);
+            PatBlt(dc, 0, 0, r.right, r.bottom, BLACKNESS);
+            ReleaseDC(hwnd, dc);
+        }
+    }
+
     /// Dónde estaba la ventana antes de la pantalla completa (píxeles físicos).
     static BEFORE_FULLSCREEN: std::sync::Mutex<Option<RECT>> = std::sync::Mutex::new(None);
 
@@ -55,8 +74,27 @@ mod imp {
                 SetWindowLongPtrW(hwnd, GWL_STYLE, style);
                 r
             },
-            // El fondo lo pinta egui entero: si Windows lo borra antes, parpadea.
-            WM_ERASEBKGND => 1,
+            // El fondo lo pinta egui entero: si Windows lo borra antes, parpadea. Solo se vacía al
+            // volver de la barra de tareas (ver RESTORED).
+            WM_ERASEBKGND => {
+                if RESTORED.load(Ordering::Relaxed) {
+                    clear(hwnd);
+                }
+                1
+            }
+            WM_SIZE => {
+                if wparam == SIZE_MINIMIZED as usize {
+                    RESTORED.store(true, Ordering::Relaxed);
+                }
+                unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+            }
+            WM_PAINT if unsafe { IsIconic(hwnd) } == 0 && RESTORED.swap(false, Ordering::Relaxed) => {
+                let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                clear(hwnd);
+                // SAFETY: hwnd es la ventana que está recibiendo el mensaje.
+                unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+                r
+            }
             // Mientras arrastras la esquina, Windows nos deja corregir el rectángulo:
             // así la ventana mantiene la forma del móvil y el redimensionado es el nativo, fluido.
             WM_SIZING => {
@@ -78,8 +116,19 @@ mod imp {
                 }
                 unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
             }
-            // Al activar/desactivar, no repintar el marco (lparam -1 lo evita).
-            WM_NCACTIVATE => unsafe { DefSubclassProc(hwnd, msg, wparam, -1) },
+            // Al activarse o desactivarse, Windows pinta el marco antiguo aunque lparam sea -1, y se
+            // queda a la vista hasta el siguiente fotograma. Mientras atiende el mensaje, la ventana
+            // no tiene estilo de marco: no hay nada que pintar. No vale quitarle WS_VISIBLE, como con
+            // el título: eframe la creería escondida y tardaría en volver a dibujar.
+            WM_NCACTIVATE => unsafe {
+                let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW as isize));
+                let r = DefSubclassProc(hwnd, msg, wparam, -1);
+                // Se devuelven solo esos: si algo cambió otro estilo entre medias, se respeta.
+                let now = GetWindowLongPtrW(hwnd, GWL_STYLE);
+                SetWindowLongPtrW(hwnd, GWL_STYLE, now | (style & WS_OVERLAPPEDWINDOW as isize));
+                r
+            },
             _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
         }
     }
