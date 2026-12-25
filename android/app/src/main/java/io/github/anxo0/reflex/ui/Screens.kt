@@ -1,6 +1,5 @@
 package io.github.anxo0.reflex.ui
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,7 +61,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.anxo0.reflex.ControlService
 import io.github.anxo0.reflex.MainActivity
 import io.github.anxo0.reflex.Page
 import io.github.anxo0.reflex.Pc
@@ -86,32 +84,45 @@ fun ReflexApp(a: MainActivity) {
             a.page == Page.Settings -> SettingsScreen(a)
             else -> HomeScreen(a)
         }
-        if (a.controlHelp) ControlHelpDialog(a)
+        if (StreamState.phase == StreamState.Phase.Idle) UpdateDialog(a)
     }
 }
 
-/** Cómo activar el control desde el PC, con el paso de los ajustes restringidos. */
+/** Aviso de versión nueva al abrir la app, y cómo va hasta que Android la instala. */
 @Composable
-private fun ControlHelpDialog(a: MainActivity) {
+private fun UpdateDialog(a: MainActivity) {
+    val s = Updater.state
+    if (s == Updater.State.Idle) return
+    val later: @Composable () -> Unit = { TextButton(onClick = { Updater.later() }) { Text(tr("Más tarde", "Later")) } }
     AlertDialog(
-        onDismissRequest = { a.controlHelp = false },
-        title = { Text(tr("Controlar desde el PC", "Control from the PC")) },
+        onDismissRequest = { if (s !is Updater.State.Downloading) Updater.later() },
+        title = {
+            Text(
+                when (s) {
+                    is Updater.State.Downloading -> tr("Descargando la ${s.version}", "Downloading ${s.version}")
+                    is Updater.State.Allow -> tr("Falta un permiso", "One permission left")
+                    Updater.State.Failed -> tr("No se pudo actualizar", "Could not update")
+                    else -> tr("Hay una versión nueva", "New version available")
+                },
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(tr("Activa «Reflex Mirror: control desde el PC» en Accesibilidad y acepta el aviso.", "Turn on “Reflex Mirror: control from the PC” in Accessibility and accept the prompt."))
-                if (Build.VERSION.SDK_INT >= 33) {
-                    Text(
-                        tr(
-                            "Si sale en gris («ajuste restringido»): ábrelo una vez para que salga el aviso, luego ve a Información de la app, toca ⋮ arriba a la derecha y elige «Permitir ajustes restringidos». Después vuelve a activarlo.",
-                            "If it is greyed out (“restricted setting”): open it once so the notice appears, then go to App info, tap ⋮ at the top right and pick “Allow restricted settings”. Then turn it on again.",
-                        ),
-                        fontSize = 14.sp, color = cs.onSurfaceVariant,
-                    )
-                }
+            when (s) {
+                is Updater.State.Available -> Text(tr("Versión ${s.release.version}. Tienes la ${a.version}.", "Version ${s.release.version}. You have ${a.version}."))
+                is Updater.State.Downloading -> LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth(), color = cs.secondary, trackColor = cs.surfaceVariant)
+                is Updater.State.Allow -> Text(tr("Activa «Permitir de esta fuente» para Reflex Mirror y vuelve atrás. Solo hay que hacerlo una vez.", "Turn on “Allow from this source” for Reflex Mirror and go back. You only do this once."))
+                else -> Text(tr("Comprueba la conexión y vuelve a abrir la app.", "Check your connection and open the app again."))
             }
         },
-        confirmButton = { TextButton(onClick = { a.openControlSetting() }) { Text(tr("Abrir Accesibilidad", "Open Accessibility")) } },
-        dismissButton = if (Build.VERSION.SDK_INT >= 33) ({ TextButton(onClick = { a.openAppInfo() }) { Text(tr("Información de la app", "App info")) } }) else null,
+        confirmButton = {
+            when (s) {
+                is Updater.State.Available -> Button(onClick = { Updater.update(a, s.release) }, colors = fillButton) { Text(tr("Actualizar", "Update")) }
+                is Updater.State.Allow -> Button(onClick = { Updater.allow(a) }, colors = fillButton) { Text(tr("Abrir ajustes", "Open settings")) }
+                Updater.State.Failed -> TextButton(onClick = { Updater.later() }) { Text(tr("Vale", "OK")) }
+                else -> {}
+            }
+        },
+        dismissButton = if (s is Updater.State.Available || s is Updater.State.Allow) later else null,
     )
 }
 
@@ -188,24 +199,6 @@ private fun HomeScreen(a: MainActivity) {
                 fontSize = 15.sp, lineHeight = 22.sp, color = cs.onSurfaceVariant,
             )
         }
-        val update = Updater.state
-        if (update is Updater.State.Ready && update.step != Updater.Step.Leave) {
-            val allow = update.step == Updater.Step.Allow
-            Group {
-                Row2(
-                    tr("Nueva versión: ${update.version}", "New version: ${update.version}"),
-                    if (allow) tr("Deja que Reflex Mirror instale apps y se actualizará sola. Solo esta vez.", "Let Reflex Mirror install apps and it will update by itself. Only this once.")
-                    else tr("Android te pedirá que lo confirmes", "Android will ask you to confirm"),
-                    null,
-                    onClick = null,
-                ) {
-                    Button(onClick = { if (allow) Updater.allow(a) else Updater.installNow(a) }, colors = fillButton) {
-                        Text(if (allow) tr("Permitir", "Allow") else tr("Actualizar", "Update"))
-                    }
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-        }
         Row(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("En tu red", "On your network"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = titleColor, modifier = Modifier.weight(1f))
             Text(tr("Buscando…", "Searching…"), fontSize = 13.sp, color = cs.onSurfaceVariant)
@@ -243,16 +236,7 @@ private fun HomeScreen(a: MainActivity) {
             tr("Reflex Mirror es libre y no tiene límite de tiempo. Solo se ve el móvil en el PC mientras tú lo envías.", "Reflex Mirror is free and has no time limit. Your phone only shows on the PC while you send it."),
             fontSize = 12.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp),
         )
-        // Como en el PC: la versión a la izquierda y cómo va la actualización a la derecha.
-        Row(Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("${tr("Versión", "Version")} ${a.version}", fontSize = 12.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant)
-            val note = when (update) {
-                is Updater.State.Downloading -> tr("Actualizando a la ${update.version}", "Updating to ${update.version}") + " · ${(update.progress * 100).toInt()} %"
-                is Updater.State.Ready -> if (update.step != Updater.Step.Leave) "" else tr("La ${update.version} se instala al salir de la app", "${update.version} installs when you leave the app")
-                Updater.State.Idle -> ""
-            }
-            Text(note, fontSize = 12.sp, lineHeight = 17.sp, color = cs.primary, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
-        }
+        Text("${tr("Versión", "Version")} ${a.version}", fontSize = 12.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp))
     }
 }
 
@@ -368,12 +352,6 @@ private fun StreamingScreen(a: MainActivity) {
                         Switch(checked = Prefs.audio, onCheckedChange = { Prefs.saveAudio(it) }, colors = fillSwitch)
                     }
                     GroupDivider()
-                    val control = ControlService.instance != null
-                    Row2(tr("Controlar desde el PC", "Control from the PC"), tr("Con el ratón y el teclado", "With mouse and keyboard"), Icons.Mouse, onClick = if (control) null else ({ a.openAccessibility() })) {
-                        if (control) Text(tr("Activado", "On"), fontSize = 14.sp, color = cs.primary, fontWeight = FontWeight.Medium)
-                        else FilledTonalButton(onClick = { a.openAccessibility() }) { Text(tr("Permitir", "Allow")) }
-                    }
-                    GroupDivider()
                     Row2(tr("No apagar la pantalla", "Keep the screen on"), null, Icons.Sun, onClick = { Prefs.saveKeepScreen(!Prefs.keepScreen) }) {
                         Switch(checked = Prefs.keepScreen, onCheckedChange = { Prefs.saveKeepScreen(it) }, colors = fillSwitch)
                     }
@@ -423,14 +401,6 @@ private fun SettingsScreen(a: MainActivity) {
             Row2(tr("Enviar el sonido", "Send the sound"), tr("Android 10 o superior", "Android 10 or newer"), null, onClick = { Prefs.saveAudio(!Prefs.audio) }) {
                 Switch(checked = Prefs.audio, onCheckedChange = { Prefs.saveAudio(it) }, colors = fillSwitch)
             }
-            GroupDivider(20)
-            val control = ControlService.instance != null
-            Row2(
-                tr("Control desde el PC", "Control from the PC"),
-                if (control) tr("Permitido", "Allowed") else tr("Sin permiso todavía", "Not allowed yet"),
-                null,
-                onClick = { a.openAccessibility() },
-            ) { Icon(Icons.Chevron, null, tint = cs.onSurfaceVariant) }
         }
         Section(tr("Aplicación", "App"))
         Group {

@@ -2,14 +2,12 @@ package io.github.anxo0.reflex
 
 import android.Manifest
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -34,8 +32,10 @@ class MainActivity : ComponentActivity() {
     /** A dónde se enviará cuando Android dé permiso para capturar la pantalla. */
     private var pending: Triple<List<Pc>, String, String>? = null
 
+    /** Se acaba de abrir la app (no es un giro ni una vuelta desde otra). */
+    private var opened = false
+
     private val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        Updater.hold = false
         val p = pending ?: return@registerForActivityResult
         pending = null
         if (r.resultCode == Activity.RESULT_OK && r.data != null) {
@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
-        Updater.init(application)
+        opened = savedInstanceState == null
         discovery = Discovery(this)
         setContent {
             ReflexTheme {
@@ -73,12 +73,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (pending == null) Updater.hold = false
         discovery.start()
+        Updater.onStart(this, opened)
+        opened = false
     }
 
     override fun onStop() {
         discovery.stop()
+        Updater.onStop(this)
         super.onStop()
     }
 
@@ -119,7 +121,6 @@ class MainActivity : ComponentActivity() {
     fun connect(pcs: List<Pc>, code: String, mode: String) {
         message = ""
         pending = Triple(pcs, code, mode)
-        Updater.hold = true
         val needed = buildList {
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
             if (Prefs.audio && Build.VERSION.SDK_INT >= 29) add(Manifest.permission.RECORD_AUDIO)
@@ -130,34 +131,6 @@ class MainActivity : ComponentActivity() {
     private fun askCapture() {
         val mpm = getSystemService(MediaProjectionManager::class.java)
         capture.launch(mpm.createScreenCaptureIntent())
-    }
-
-    /** El aviso que explica cómo activar el control (y los ajustes restringidos). */
-    var controlHelp by mutableStateOf(false)
-
-    fun openAccessibility() {
-        controlHelp = true
-    }
-
-    /** Abre el ajuste de Reflex dentro de Accesibilidad; si el móvil no lo deja, la lista general. */
-    fun openControlSetting() {
-        Updater.hold = true
-        controlHelp = false
-        val component = ComponentName(this, ControlService::class.java).flattenToString()
-        val direct = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
-            .putExtra(Intent.EXTRA_COMPONENT_NAME, component)
-            .putExtra(":settings:fragment_args_key", component)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { startActivity(direct) }.onFailure {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
-    }
-
-    /** Información de la app, donde está «Permitir ajustes restringidos» (menú ⋮). */
-    fun openAppInfo() {
-        Updater.hold = true
-        controlHelp = false
-        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun openHelp() {

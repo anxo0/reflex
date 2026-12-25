@@ -53,7 +53,6 @@ Mirror and control your phone's screen on your computer. Runs on Windows and mac
 With the APK and with USB or Wi-Fi debugging:
 
 - Real-time screen mirroring (H.264)
-- **Control with the mouse**: tap and swipe, plus Back, Home, Recents, notifications and screen lock
 - **Phone audio on the PC** (Android 10+ with the APK, Android 11+ with debugging)
 - The window is the phone itself, with a floating control bar you can hide
 - Resize diagonally keeping the phone's shape, or with Ctrl + mouse wheel; the size is remembered
@@ -62,6 +61,7 @@ With the APK and with USB or Wi-Fi debugging:
 
 Only with USB or Wi-Fi debugging:
 
+- **Control with the mouse**: tap and swipe, plus Back, Home, Recents, notifications and screen lock
 - **Type with the PC keyboard** and scroll with the mouse wheel
 - Shared clipboard: Ctrl+C / Ctrl+V between PC and phone
 - Up to 120 fps
@@ -91,7 +91,7 @@ The easiest way, because you do not have to turn on the developer options. It wo
 2. In Reflex Mirror, on the computer, open **From the phone**.
 3. On the phone, pick your computer from the list, scan the QR code or type the code, and accept the prompt.
 
-To control the phone from the computer, give the app the accessibility permission it asks for.
+The APK sends the picture and the sound. To control the phone from the computer, connect it with **Wireless** or **With cable**, below.
 
 If you would rather not install anything on the phone, use Wi-Fi debugging or a cable. Both need the **Developer options**: on the phone, go to *Settings, About phone* and tap *Build number* 7 times.
 
@@ -123,13 +123,13 @@ If the sound stays on the iPhone, it chose another output: Bluetooth headphones,
 
 Reflex Mirror checks GitHub for a newer release when it opens and every 6 hours after that. On Windows it updates by itself: it downloads the new version, checks it against the SHA-256 that GitHub publishes for the file and opens again, never while you are mirroring a phone. If you update from 0.1.9 or earlier, that first time you click **Update** and Windows asks for permission. On Linux and macOS, Home shows the new version and opens the release page. Set `REFLEX_NO_UPDATE=1` to turn the check off.
 
-The Android app updates itself too. It downloads the new version when you open it, checks its SHA-256 and installs it when you leave the app, never while it is sending the screen. On Android 12 or newer you allow Reflex Mirror to install apps once, and after that it does not ask again unless Android requires it. On Android 8 to 11 the system asks you to confirm each update. Version 0.1.11 and earlier do not have this: install the next APK by hand once.
+The Android app checks when you open it. If there is a new version it asks you: **Update** downloads it, checks its SHA-256 and opens the Android installer, which asks you to confirm. The first time, Android also asks you to allow Reflex Mirror to install apps. Version 0.1.11 and earlier do not have this: install the next APK by hand once.
 
 Only one Reflex Mirror runs at a time: opening it again brings the open window to the front. Otherwise two AirPlay receivers would show up on the iPhone.
 
 ### Controls
 
-With the APK only the clicks and drags of this table reach the phone. The rest need USB or Wi-Fi debugging, except the last two rows, which always work.
+They need USB or Wi-Fi debugging, except the last two rows, which always work.
 
 | On the PC | On the phone |
 |---|---|

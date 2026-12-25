@@ -145,7 +145,7 @@ class StreamService : Service() {
                     appendLine("w=$w")
                     appendLine("h=$h")
                     appendLine("audio=${if (Prefs.audio) 1 else 0}")
-                    appendLine("control=${if (ControlService.instance != null) 1 else 0}")
+                    appendLine("control=0")
                 }
                 c.send(Proto.HELLO, hello.toByteArray())
                 if (mode == "list") StreamState.phase = StreamState.Phase.WaitingAccept
@@ -284,33 +284,13 @@ class StreamService : Service() {
         }
     }
 
-    /** Lo que manda el PC: toques y teclas. Y avisa al PC si se puede controlar. */
+    /** Lo que manda el PC. Los toques y las teclas se ignoran: controlar el móvil pide Accesibilidad. */
     private fun controlLoop(c: Conn) {
-        var lastControl = ControlService.instance != null
-        thread(name = "reflex-control-state") {
-            while (running) {
-                val now = ControlService.instance != null
-                if (now != lastControl) {
-                    lastControl = now
-                    runCatching { c.send(Proto.CONTROL, byteArrayOf(if (now) 1 else 0)) }
-                }
-                Thread.sleep(1000)
-            }
-        }
         try {
             while (running) {
-                val (type, p) = c.read()
-                when (type) {
-                    Proto.TOUCH -> if (p.size >= 9) {
-                        val bb = ByteBuffer.wrap(p)
-                        val action = bb.get().toInt()
-                        ControlService.instance?.touch(action, bb.getFloat(1), bb.getFloat(5))
-                    }
-                    Proto.KEY -> if (p.isNotEmpty()) ControlService.instance?.key(p[0].toInt())
-                    Proto.PC_BYE -> {
-                        finish(null)
-                        return
-                    }
+                if (c.read().first == Proto.PC_BYE) {
+                    finish(null)
+                    return
                 }
             }
         } catch (_: Exception) {
@@ -377,7 +357,6 @@ class StreamService : Service() {
 
     override fun onDestroy() {
         running = false
-        Updater.left()
         super.onDestroy()
     }
 }

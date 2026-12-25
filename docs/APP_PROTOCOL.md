@@ -22,7 +22,7 @@ Every message, in both directions, is `[type u8][length u32 big-endian][payload]
 | `0x03` | VIDEO | `pts u64` (microseconds) + `flags u8` (bit 0: key frame) + H.264 Annex B |
 | `0x04` | AUDIO | PCM 16-bit little-endian, stereo, 48 kHz |
 | `0x05` | SIZE | `width u32` + `height u32` (the screen rotated) |
-| `0x06` | CONTROL | `u8`: 1 if the accessibility service is on and the PC may control the phone |
+| `0x06` | CONTROL | `u8`: 1 if the PC may control the phone. Sent by versions up to 0.1.12, with the accessibility service on. Newer ones do not have that service, always say `control=0` and ignore TOUCH and KEY |
 | `0x07` | BYE | empty |
 
 ### PC to phone

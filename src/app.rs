@@ -1332,7 +1332,7 @@ impl ReflexApp {
         }
         ui.label(RichText::new(t("Envía la pantalla con la app", "Cast with the app")).size(24.0).strong().color(ink()));
         ui.add_space(8.0);
-        ui.label(RichText::new(t("Imagen y sonido, y si le das permiso, control desde el PC. Funciona con cualquier Android 8 o superior en la misma red.", "Picture and sound, and with your permission, control from the PC. Works with any Android 8 or newer on the same network.")).color(muted()));
+        ui.label(RichText::new(t("Imagen y sonido, con cualquier Android 8 o superior en la misma red. Para controlar el móvil desde el PC, usa «Con cable» o «Sin cable».", "Picture and sound, with any Android 8 or newer on the same network. To control the phone from the PC, use “With cable” or “Wireless”.")).color(muted()));
         ui.add_space(14.0);
 
         // El QR se rehace si cambia (por ejemplo, otra IP).
