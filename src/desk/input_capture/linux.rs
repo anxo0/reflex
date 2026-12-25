@@ -20,11 +20,10 @@ use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy as _, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{zwp_keyboard_shortcuts_inhibit_manager_v1 as manager, zwp_keyboard_shortcuts_inhibitor_v1 as inhibitor};
 
+use super::PhysKey;
 use crate::input::InputEvent;
 use crate::linux::keymap::from_evdev;
 use crate::logs::log;
-
-type PhysKey = (u16, bool);
 
 /// La conexión y la ventana de la app (punteros de Wayland), que viven lo que la app.
 static WINDOW: Mutex<Option<(usize, usize)>> = Mutex::new(None);

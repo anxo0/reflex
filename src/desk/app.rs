@@ -213,7 +213,7 @@ impl DeskApp {
         let ctx = cc.egui_ctx.clone();
         call.wake_picture = Arc::new(move || ctx.request_repaint_after(Duration::from_nanos(1)));
         let store = Store::load();
-        let perms = Permissions { control: true, clipboard: store.settings.clipboard_default, audio: true };
+        let perms = Permissions { control: true, clipboard: store.settings.clipboard_default, audio: true, keys: true };
         // Solo en depuración: `REFLEX_DESK_VISTA=ajustes` abre en Ajustes.
         let (shots_tx, shots_rx) = std::sync::mpsc::channel();
         if std::env::args().any(|a| a == crate::platform::AT_START) {
@@ -482,9 +482,9 @@ impl DeskApp {
                 self.my_screens.1 = None;
                 self.hidden_screens = debug_hidden_screens();
                 self.ask_admin = false;
-                self.perms = Permissions { control: true, clipboard: self.store.settings.clipboard_default, audio: true };
+                self.perms = Permissions { control: true, clipboard: self.store.settings.clipboard_default, audio: true, keys: true };
                 if let State::Incoming { trust: Trust::KeyChanged, .. } = self.call.state {
-                    self.perms = Permissions { control: false, clipboard: false, audio: false };
+                    self.perms = Permissions { control: false, clipboard: false, audio: false, keys: true };
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -599,6 +599,11 @@ impl DeskApp {
             let control = !(5..9).contains(&since.elapsed().as_secs());
             self.call.set_perms(Permissions { control, ..self.call.perms });
         }
+        // `REFLEX_DESK_TECLAS`: deja en el otro PC las teclas de Windows desde el segundo 5.
+        if let (State::Live { role: Role::Helped, since, .. }, true) = (&self.call.state, std::env::var_os("REFLEX_DESK_TECLAS").is_some()) {
+            let keys = since.elapsed().as_secs() < 5;
+            self.call.set_perms(Permissions { keys, ..self.call.perms });
+        }
         // `REFLEX_DESK_RATON`: la persona de este PC usa su ratón entre los segundos 5 y 7.
         if let (State::Live { role: Role::Helped, since, .. }, Some(io), true) = (&self.call.state, &self.call.io, std::env::var_os("REFLEX_DESK_RATON").is_some()) {
             if (5..7).contains(&since.elapsed().as_secs()) {
@@ -627,12 +632,12 @@ impl DeskApp {
                     let mut perms = self.perms;
                     // `REFLEX_DESK_SOLO_VER`: acepta sin control ni sonido, para no molestar.
                     if std::env::var_os("REFLEX_DESK_SOLO_VER").is_some() {
-                        perms = Permissions { control: false, clipboard: false, audio: false };
+                        perms = Permissions { control: false, clipboard: false, audio: false, keys: true };
                     }
                     // `REFLEX_DESK_UAC`: con control y permisos de administrador (ver `admin`).
                     let admin = std::env::var_os("REFLEX_DESK_UAC").is_some();
                     if admin {
-                        perms = Permissions { control: true, clipboard: false, audio: false };
+                        perms = Permissions { control: true, clipboard: false, audio: false, keys: true };
                     }
                     self.apply(vec![Act::Accept(perms, admin)]);
                 }
@@ -1923,7 +1928,8 @@ fn draw_remote_pointer(ctx: &egui::Context, cache: &mut Option<(u32, egui::Textu
 fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context, image: Option<Rect>, bar: Option<Rect>, over_bar: bool, ctrl_alt_del: bool) {
     let Some(sink) = call.input_sink() else { return };
     let send = move |ev: crate::input::InputEvent| sink(ev.channel(), ev.encode());
-    let control = call.io.as_ref().and_then(|io| io.remote_perms()).is_some_and(|p| p.control);
+    let perms = call.io.as_ref().and_then(|io| io.remote_perms());
+    let control = perms.is_some_and(|p| p.control);
     let Some(image) = image.filter(|_| control) else {
         input.game.stop();
         if input.running() {
@@ -1939,6 +1945,8 @@ fn drive_remote_input(input: &mut RemoteInput, call: &Call, ctx: &egui::Context,
     }
     let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
     if let Some(k) = &input.keyboard {
+        #[cfg(windows)]
+        k.set_system(perms.is_none_or(|p| p.keys));
         k.set_active(focused);
     }
     // Con un juego que atrapa el ratón, las posiciones pasan por `filter`, que no las manda.
@@ -2300,7 +2308,16 @@ impl DeskApp {
             (false, true) => 60.0,
             (false, false) => 84.0,
         };
-        let h = if waiting { SHARE_H } else { PANEL_SIZE.y - spare + 64.0 * (rows - 1) as f32 };
+        let h = PANEL_SIZE.y - spare + 64.0 * (rows - 1) as f32;
+        let h = if waiting {
+            SHARE_H
+        } else if self.call.io.as_ref().is_some_and(|io| io.can_choose_keys()) {
+            // Con las teclas de Windows, los permisos van en dos filas iguales. Los ajustes
+            // rápidos miden al menos lo mismo, para que la ventana no salte al abrirlos.
+            h.max(PANEL_SIZE.y + 24.0 - if crate::admin::NEEDED { 0.0 } else { 84.0 })
+        } else {
+            h
+        };
         if h == self.panel_h {
             return;
         }
@@ -2406,32 +2423,45 @@ impl DeskApp {
                 } else {
                 // Permisos: cada uno es un bloque que se pulsa.
                 let half = (w - 8.0) / 2.0;
+                let four = self.call.io.as_ref().is_some_and(|io| io.can_choose_keys());
+                let (mouse_w, mouse_h) = if four { (half, 100.0) } else { (w, 76.0) };
+                let control = perms.control && share == (crate::platform::ShareState::Ready { control: true });
                 let tile = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
                 if share == (crate::platform::ShareState::Ready { control: true }) {
                     let note = if perms.control { tr("Puede usarlos", "Allowed") } else { tr("Solo puede mirar", "View only") };
-                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut perms.control, Icon::Cursor, tr("Ratón y teclado", "Mouse and keyboard"), note);
+                    ui::permission_tile(ui, p, tile(x, y, mouse_w, mouse_h), &mut perms.control, Icon::Cursor, tr("Ratón y teclado", "Mouse and keyboard"), note, four);
                 } else {
                     // Se compartió la pantalla sin activar el control en el aviso del sistema.
                     let mut on = false;
-                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut on, Icon::Cursor, tr("Ratón y teclado", "Mouse and keyboard"), tr("Solo mira. Pulsa para permitirlo", "View only. Click to allow"));
+                    ui::permission_tile(ui, p, tile(x, y, mouse_w, mouse_h), &mut on, Icon::Cursor, tr("Ratón y teclado", "Mouse and keyboard"), if four { tr("Pulsa para permitir", "Click to allow") } else { tr("Solo mira. Pulsa para permitirlo", "View only. Click to allow") }, four);
                     if on {
                         perms.control = true;
                         crate::platform::ask_share_again();
                     }
                 }
-                let sound = tile(x + half + 8.0, y + 84.0, half, 100.0);
+                if four {
+                    // Sin teclado no llega ningún atajo: se ve apagado, pero no se olvida.
+                    let mut on = perms.keys && control;
+                    let note = if on { tr("En este PC", "On this PC") } else { tr("En el suyo", "On theirs") };
+                    ui::permission_tile(ui, p, tile(x + half + 8.0, y, half, 100.0), &mut on, Icon::Windows, tr("Teclas de Windows", "Windows keys"), note, true);
+                    if control {
+                        perms.keys = on;
+                    }
+                }
+                let y = y + mouse_h + 8.0;
+                let sound = tile(x + half + 8.0, y, half, 100.0);
                 if perms.clipboard || self.off_by_other.0 {
-                    self.panel_free.push(tile(x, y + 84.0, half, 100.0));
+                    self.panel_free.push(tile(x, y, half, 100.0));
                 }
                 if perms.audio || self.off_by_other.1 {
                     self.panel_free.push(sound);
                 }
                 let note = if perms.clipboard { tr("Lo comparte", "Shared") } else { tr("No lo comparte", "Not shared") };
-                ui::permission_tile(ui, p, tile(x, y + 84.0, half, 100.0), &mut perms.clipboard, Icon::Clipboard, tr("Portapapeles", "Clipboard"), note);
+                ui::permission_tile(ui, p, tile(x, y, half, 100.0), &mut perms.clipboard, Icon::Clipboard, tr("Portapapeles", "Clipboard"), note, four);
                 let note = if perms.audio { tr("Lo escucha", "Shared") } else { tr("No lo escucha", "Not shared") };
-                ui::permission_tile(ui, p, sound, &mut perms.audio, Icon::Volume, tr("Sonido", "Sound"), note);
+                ui::permission_tile(ui, p, sound, &mut perms.audio, Icon::Volume, tr("Sonido", "Sound"), note, four);
                 if crate::admin::NEEDED {
-                    self.admin_tile(ui, p, tile(x, y + 192.0, w, 76.0), perms.control);
+                    self.admin_tile(ui, p, tile(x, y + 108.0, w, 76.0), perms.control);
                 }
                 }
             }
@@ -2449,6 +2479,7 @@ impl DeskApp {
             let was = self.call.perms;
             let other = crate::platform::SYSTEM_ASKS && crate::input_inject::remote_click_recent();
             perms.control = by_other(was.control, perms.control, other, &mut false);
+            perms.keys = by_other(was.keys, perms.keys, other, &mut false);
             perms.clipboard = by_other(was.clipboard, perms.clipboard, other, &mut self.off_by_other.0);
             perms.audio = by_other(was.audio, perms.audio, other, &mut self.off_by_other.1);
             if perms != was {
@@ -2570,7 +2601,7 @@ impl DeskApp {
         } else {
             ui::icon(ui.painter(), if active { Icon::ShieldCheck } else { Icon::Shield }, ic, ink);
         }
-        ui::tile_text(ui, pos2(rect.left() + 48.0, rect.center().y), tr("Ventanas de administrador", "Administrator windows"), note, 14.0, ink);
+        ui::tile_text(ui, pos2(rect.left() + 48.0, rect.center().y), tr("Ventanas de administrador", "Administrator windows"), note, 14.0, 0.0, ink);
         if asking || !(control || given) {
             return;
         }

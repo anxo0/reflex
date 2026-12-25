@@ -16,7 +16,7 @@ pub use self::relative::can_reach;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use self::win::{EXTRA_INFO, Injector, panel_guard};
+pub use self::win::{EXTRA_INFO, Injector, panel_guard, press_here};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

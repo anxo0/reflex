@@ -494,6 +494,12 @@ fn send(inputs: &[INPUT]) {
     }
 }
 
+/// Pulsa estas teclas en este PC, en orden. Las suelta la persona al levantar los dedos.
+pub fn press_here(keys: &[(u16, bool)]) {
+    let inputs: Vec<INPUT> = keys.iter().map(|&(sc, extended)| key_input(sc, extended, true)).collect();
+    send(&inputs);
+}
+
 /// Nombre del programa de una ventana (solo el archivo, sin la ruta ni el título).
 fn window_exe(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
     let unknown = "desconocido".to_string();

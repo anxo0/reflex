@@ -25,6 +25,52 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use self::linux::{KeyboardCapture, attach_window, window};
 
+/// Tecla física: código de escaneo y si es extendida.
+pub type PhysKey = (u16, bool);
+
+/// A dónde va una tecla que se pulsa controlando otro PC.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Route {
+    Remote,
+    Local,
+    /// Se queda aquí, y también los modificadores que ya se le habían mandado al otro PC.
+    HandOver,
+}
+
+pub fn is_modifier((sc, _): PhysKey) -> bool {
+    matches!(sc, 0x1D | 0x38 | 0x2A | 0x36 | 0x5B | 0x5C)
+}
+
+/// Decide a dónde va la pulsación de `key`. `system`: los atajos del sistema van al otro
+/// PC. `sent`: lo que él tiene pulsado por nosotros. `kept`: lo pulsado que se quedó aquí.
+pub fn route(system: bool, sent: &HashSet<PhysKey>, kept: &HashSet<PhysKey>, key: PhysKey) -> Route {
+    // Un atajo que empezó aquí acaba aquí, aunque la opción cambie a medias.
+    if !kept.is_empty() {
+        return Route::Local;
+    }
+    if system {
+        return Route::Remote;
+    }
+    let held = |sc, extended| sent.contains(&(sc, extended));
+    let ctrl = held(0x1D, false) || held(0x1D, true);
+    // AltGr llega como Ctrl izquierdo + Alt derecho, y no es ni Ctrl ni Alt.
+    let altgr = held(0x38, true) && ctrl;
+    let alt = held(0x38, false) || held(0x38, true) && !altgr;
+    let ours = match key {
+        (0x5B | 0x5C, true) => true,
+        (0x0F, false) => alt,
+        (0x01, false) => alt || ctrl && !altgr,
+        _ => false,
+    };
+    if !ours {
+        Route::Remote
+    } else if sent.iter().any(|k| is_modifier(*k)) {
+        Route::HandOver
+    } else {
+        Route::Local
+    }
+}
+
 /// Unidades de Windows por línea de rueda (`WHEEL_DELTA`).
 const WHEEL_DELTA: f32 = 120.0;
 /// Puntos de egui que equivalen a un paso de rueda, para los paneles táctiles.
@@ -211,6 +257,40 @@ mod tests {
             source: MouseWheelSource::Unknown,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    const CTRL: PhysKey = (0x1D, false);
+    const ALT: PhysKey = (0x38, false);
+    const ALTGR: PhysKey = (0x38, true);
+    const SHIFT: PhysKey = (0x2A, false);
+    const WIN: PhysKey = (0x5B, true);
+    const TAB: PhysKey = (0x0F, false);
+    const ESC: PhysKey = (0x01, false);
+    const R: PhysKey = (0x13, false);
+
+    #[test]
+    fn a_donde_va_cada_atajo() {
+        use Route::*;
+        let go = |system, sent: &[PhysKey], kept: &[PhysKey], key| route(system, &sent.iter().copied().collect(), &kept.iter().copied().collect(), key);
+        // Encendido: todo al otro PC.
+        for (sent, key) in [(&[][..], WIN), (&[ALT], TAB), (&[CTRL], ESC), (&[WIN], R)] {
+            assert_eq!(go(true, sent, &[], key), Remote);
+        }
+        // Apagado: los atajos del sistema se quedan, con sus modificadores.
+        assert_eq!(go(false, &[], &[], WIN), Local);
+        assert_eq!(go(false, &[], &[], (0x5C, true)), Local);
+        assert_eq!(go(false, &[], &[WIN], R), Local);
+        for (sent, key) in [(&[ALT][..], TAB), (&[ALT, SHIFT], TAB), (&[ALTGR], TAB), (&[ALT], ESC), (&[CTRL], ESC), (&[CTRL, SHIFT], ESC), (&[CTRL], WIN)] {
+            assert_eq!(go(false, sent, &[], key), HandOver, "{sent:?} + {key:?}");
+        }
+        // Lo demás sigue yendo al otro PC: escribir, Ctrl+C, Ctrl+Tab, Esc y AltGr.
+        for (sent, key) in [(&[][..], R), (&[], TAB), (&[], ESC), (&[], ALT), (&[], CTRL), (&[CTRL], (0x2E, false)), (&[CTRL], TAB), (&[ALT], (0x3E, false)), (&[CTRL, ALTGR], (0x03, false)), (&[CTRL, ALTGR], TAB), (&[CTRL, ALTGR], ESC)] {
+            assert_eq!(go(false, sent, &[], key), Remote, "{sent:?} + {key:?}");
+        }
+        // Una letra que se mantiene no hace falta pasarla aquí.
+        assert_eq!(go(false, &[R], &[], WIN), Local);
+        // Lo que empezó aquí acaba aquí aunque se encienda a medias.
+        assert_eq!(go(true, &[], &[WIN], R), Local);
     }
 
     #[test]

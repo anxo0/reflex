@@ -31,6 +31,10 @@ pub struct Shared {
     control: AtomicBool,
     clipboard: AtomicBool,
     audio: AtomicBool,
+    keys: AtomicBool,
+    /// Ayudado: el sistema del otro PC. Las versiones que no lo dicen no saben repartir
+    /// los atajos.
+    peer_os: Mutex<Option<Os>>,
     /// Que ayuda: sonido del otro PC silenciado.
     mute: AtomicBool,
     /// Lo que el otro PC nos deja hacer (solo en el que ayuda).
@@ -159,6 +163,7 @@ impl Shared {
         s.control.store(perms.control, Ordering::Relaxed);
         s.clipboard.store(perms.clipboard, Ordering::Relaxed);
         s.audio.store(perms.audio, Ordering::Relaxed);
+        s.keys.store(perms.keys, Ordering::Relaxed);
         Arc::new(s)
     }
 
@@ -166,6 +171,12 @@ impl Shared {
         self.control.store(p.control, Ordering::Relaxed);
         self.clipboard.store(p.clipboard, Ordering::Relaxed);
         self.audio.store(p.audio, Ordering::Relaxed);
+        self.keys.store(p.keys, Ordering::Relaxed);
+    }
+
+    /// Ayudado: si se puede elegir dónde actúan los atajos del sistema.
+    pub fn can_choose_keys(&self) -> bool {
+        keys_choice(Os::HERE, *self.peer_os.lock().unwrap())
     }
 
     pub fn remote_perms(&self) -> Option<Permissions> {
@@ -371,12 +382,19 @@ struct PermMessage {
     /// Las versiones que no lo mandan no tienen sonido.
     #[serde(default)]
     audio: bool,
+    /// Las versiones que no lo mandan reciben siempre los atajos.
+    #[serde(default = "yes")]
+    keys: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 const PERM_TAG: &str = "perm";
 
 pub fn encode_perms(p: Permissions) -> Vec<u8> {
-    serde_json::to_vec(&PermMessage { t: PERM_TAG.into(), control: p.control, clipboard: p.clipboard, audio: p.audio }).unwrap_or_default()
+    serde_json::to_vec(&PermMessage { t: PERM_TAG.into(), control: p.control, clipboard: p.clipboard, audio: p.audio, keys: p.keys }).unwrap_or_default()
 }
 
 pub fn decode_perms(bytes: &[u8]) -> Option<Permissions> {
@@ -384,7 +402,47 @@ pub fn decode_perms(bytes: &[u8]) -> Option<Permissions> {
         return None;
     }
     let m: PermMessage = serde_json::from_slice(bytes).ok()?;
-    (m.t == PERM_TAG).then_some(Permissions { control: m.control, clipboard: m.clipboard, audio: m.audio })
+    (m.t == PERM_TAG).then_some(Permissions { control: m.control, clipboard: m.clipboard, audio: m.audio, keys: m.keys })
+}
+
+/// Sistema de un equipo.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Os {
+    Windows,
+    Linux,
+    Mac,
+    /// Uno que esta versión no conoce.
+    #[serde(other)]
+    Other,
+}
+
+impl Os {
+    const HERE: Self = if cfg!(windows) { Self::Windows } else if cfg!(target_os = "linux") { Self::Linux } else { Self::Mac };
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct OsMessage {
+    t: String,
+    os: Os,
+}
+
+const OS_TAG: &str = "os";
+
+fn encode_os(os: Os) -> Vec<u8> {
+    serde_json::to_vec(&OsMessage { t: OS_TAG.into(), os }).unwrap_or_default()
+}
+
+fn decode_os(bytes: &[u8]) -> Option<Os> {
+    let m: OsMessage = serde_json::from_slice(bytes).ok()?;
+    (m.t == OS_TAG).then_some(m.os)
+}
+
+/// Si entre estos dos equipos se elige dónde actúan los atajos del sistema. Con un Mac no:
+/// sus teclas son otras.
+fn keys_choice(here: Os, peer: Option<Os>) -> bool {
+    let ok = |os| matches!(os, Os::Windows | Os::Linux);
+    ok(here) && peer.is_some_and(ok)
 }
 
 pub struct SessionIo {
@@ -503,7 +561,7 @@ impl SessionIo {
     /// Lo que se permite de verdad: sin el permiso del sistema no hay control que dar.
     fn perms(&self) -> Permissions {
         let system = cfg!(test) || crate::platform::share_state() == crate::platform::ShareState::Ready { control: true };
-        Permissions { control: system && self.shared.control.load(Ordering::Relaxed), clipboard: self.shared.clipboard.load(Ordering::Relaxed), audio: self.shared.audio.load(Ordering::Relaxed) }
+        Permissions { control: system && self.shared.control.load(Ordering::Relaxed), clipboard: self.shared.clipboard.load(Ordering::Relaxed), audio: self.shared.audio.load(Ordering::Relaxed), keys: self.shared.keys.load(Ordering::Relaxed) || !self.shared.can_choose_keys() }
     }
 
     /// Ayudado: aplica en este PC un evento de ratón o teclado del otro.
@@ -586,6 +644,13 @@ impl DataHook for SessionIo {
                     self.shared.pointer_apart.store(crate::cursor::SUPPORTED, Ordering::Relaxed);
                     return true;
                 }
+                if let Some(os) = decode_os(data) {
+                    *self.shared.peer_os.lock().unwrap() = Some(os);
+                    if let Some(w) = self.shared.wake.lock().unwrap().as_ref() {
+                        w();
+                    }
+                    return true;
+                }
                 if crate::sound::decode_short(data) {
                     if let Some(c) = &self.sound_out {
                         c.use_short();
@@ -628,8 +693,11 @@ impl DataHook for SessionIo {
                 }
                 if let Some(p) = decode_perms(data) {
                     // Los permisos son lo primero que llega: el canal ya está abierto.
-                    if self.shared.remote.lock().unwrap().replace(p).is_none() && self.sound_in.is_some() {
-                        reply.push((Channel::Ctl, crate::sound::encode_short()));
+                    if self.shared.remote.lock().unwrap().replace(p).is_none() {
+                        reply.push((Channel::Ctl, encode_os(Os::HERE)));
+                        if self.sound_in.is_some() {
+                            reply.push((Channel::Ctl, crate::sound::encode_short()));
+                        }
                     }
                     if let Some(c) = &self.clip {
                         c.set_enabled(p.clipboard);
@@ -766,7 +834,7 @@ mod tests {
 
     #[test]
     fn permisos_ida_y_vuelta() {
-        let p = Permissions { control: false, clipboard: true, audio: true };
+        let p = Permissions { control: false, clipboard: true, audio: true, keys: true };
         assert_eq!(decode_perms(&encode_perms(p)), Some(p));
         assert_eq!(decode_perms(br#"{"t":"clip","control":true,"clipboard":true}"#), None);
         assert_eq!(decode_perms(b"\x01\x02"), None);
@@ -774,15 +842,15 @@ mod tests {
 
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
-        let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
+        let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false, keys: true });
         let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
-        assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true, audio: true }), &mut reply));
-        assert_eq!(io.perms(), Permissions { control: false, clipboard: false, audio: false });
+        assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true, audio: true, keys: true }), &mut reply));
+        assert_eq!(io.perms(), Permissions { control: false, clipboard: false, audio: false, keys: true });
         // Y anuncia los suyos en el primer tick.
         io.tick(&mut reply);
         assert_eq!(reply.len(), 1);
-        assert_eq!(decode_perms(&reply[0].1), Some(Permissions { control: false, clipboard: false, audio: false }));
+        assert_eq!(decode_perms(&reply[0].1), Some(Permissions { control: false, clipboard: false, audio: false, keys: true }));
     }
 
     #[test]
@@ -808,7 +876,7 @@ mod tests {
         let mon = |name: &str, left: i32| Monitor { name: name.into(), left, top: 0, width: 1920, height: 1080, primary: name == "A" };
         // La principal no es la primera de la lista.
         let all = vec![mon("Z", -1920), mon("A", 0), mon("B", 1920)];
-        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false });
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false, keys: true });
         let video: crate::stream::SwitchHandle = Default::default();
         shared.set_video_switch(video.clone());
         shared.set_monitor(Some(all[2].clone()));
@@ -830,7 +898,7 @@ mod tests {
 
     #[test]
     fn se_avisa_solo_si_quitan_la_que_se_ve() {
-        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false });
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false, keys: true });
         let list = |ns: &[usize], current: usize| Screens { list: ns.iter().map(|n| ScreenInfo { width: 1, height: 1, primary: *n == 1, n: *n }).collect(), current };
         shared.update_screens(list(&[1, 2, 3], 1));
         assert_eq!(shared.take_lost_screen(), None);
@@ -849,7 +917,7 @@ mod tests {
 
     #[test]
     fn no_se_puede_pedir_una_pantalla_no_compartida() {
-        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false });
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false, keys: true });
         let video: crate::stream::SwitchHandle = Default::default();
         shared.set_video_switch(video.clone());
         shared.set_allowed(Some(vec!["no existe".into()]));
@@ -868,7 +936,7 @@ mod tests {
     #[test]
     fn sin_control_el_administrador_queda_en_pausa() {
         use std::io::BufRead;
-        let perms = |control| Permissions { control, clipboard: false, audio: false };
+        let perms = |control| Permissions { control, clipboard: false, audio: false, keys: true };
         let shared = Shared::new(perms(true));
         shared.set_monitor(Some(Monitor { name: "A".into(), left: 0, top: 0, width: 1920, height: 1080, primary: true }));
         let (link, mut far) = crate::admin::AdminLink::fake();
@@ -908,7 +976,7 @@ mod tests {
     #[test]
     fn el_raton_de_la_persona_manda() {
         use std::io::BufRead;
-        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false });
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false, keys: true });
         shared.set_monitor(Some(Monitor { name: "A".into(), left: 0, top: 0, width: 1920, height: 1080, primary: true }));
         // Se mira lo que llega a la copia elevada: así la prueba no mueve el ratón.
         let (link, mut far) = crate::admin::AdminLink::fake();
@@ -939,7 +1007,7 @@ mod tests {
         assert!(line().contains(r#""n":2"#));
         assert!(line().contains(r#""d":true"#));
         // Sin permiso de control no hay turno, y quien ayuda apunta el aviso.
-        shared.set_perms(Permissions { control: false, clipboard: false, audio: false });
+        shared.set_perms(Permissions { control: false, clipboard: false, audio: false, keys: true });
         shared.person_mouse.note();
         io.tick(&mut reply);
         assert!(busy(&mut reply).is_empty());
@@ -950,12 +1018,53 @@ mod tests {
 
     #[test]
     fn el_que_ayuda_apunta_los_permisos() {
-        let shared = Shared::new(Permissions { control: true, clipboard: true, audio: true });
+        let shared = Shared::new(Permissions { control: true, clipboard: true, audio: true, keys: true });
         let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
-        assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true, audio: true }), &mut reply));
-        assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true, audio: true }));
+        assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true, audio: true, keys: true }), &mut reply));
+        assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true, audio: true, keys: true }));
         assert!(!io.on_data(Channel::Ctl, b"hola", &mut reply));
+    }
+
+    #[test]
+    fn con_un_mac_no_se_eligen_los_atajos() {
+        use Os::*;
+        for here in [Windows, Linux, Mac] {
+            for peer in [Windows, Linux, Mac] {
+                assert_eq!(keys_choice(here, Some(peer)), here != Mac && peer != Mac, "{here:?} con {peer:?}");
+            }
+            // Una versión anterior no dice qué sistema tiene.
+            assert!(!keys_choice(here, None));
+            assert!(!keys_choice(here, decode_os(br#"{"t":"os","os":"otro"}"#)));
+        }
+    }
+
+    #[test]
+    fn los_atajos_entre_versiones() {
+        // Sin el dato, los atajos siguen yendo al otro PC.
+        assert!(decode_perms(br#"{"t":"perm","control":true,"clipboard":true,"audio":true}"#).unwrap().keys);
+        let p = Permissions { control: true, clipboard: true, audio: true, keys: false };
+        assert_eq!(decode_perms(&encode_perms(p)), Some(p));
+        // El aviso del sistema no lo entiende nadie como otra cosa.
+        let m = encode_os(Os::Linux);
+        assert_eq!(decode_os(&m), Some(Os::Linux));
+        assert!(InputEvent::decode(&m).is_none() && decode_perms(&m).is_none() && decode_choose(&m).is_none() && decode_screens(&m).is_none());
+        assert!(clipboard::decode(&m).is_none() && crate::sound::decode_packet(&m).is_none() && !crate::cursor::decode_can(&m) && !crate::sound::decode_short(&m));
+    }
+
+    /// Mientras el otro PC no diga que sabe repartirlos, no se le quitan.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn sin_saber_el_sistema_los_atajos_van_al_ayudado() {
+        let shared = Shared::new(Permissions { control: true, clipboard: false, audio: false, keys: false });
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut reply = Vec::new();
+        assert!(io.perms().keys && !shared.can_choose_keys());
+        assert!(io.on_data(Channel::Ctl, &encode_os(Os::Mac), &mut reply));
+        assert!(io.perms().keys && !shared.can_choose_keys());
+        assert!(io.on_data(Channel::Ctl, &encode_os(Os::Windows), &mut reply));
+        assert!(!io.perms().keys && shared.can_choose_keys());
+        assert!(reply.is_empty());
     }
 
     /// Con la 0.5.0: ni ella entiende el aviso como otra cosa, ni aquí falta nada sin él.
@@ -965,6 +1074,6 @@ mod tests {
         assert!(crate::sound::decode_short(&m));
         assert!(InputEvent::decode(&m).is_none() && decode_perms(&m).is_none() && decode_choose(&m).is_none());
         assert!(clipboard::decode(&m).is_none() && crate::sound::decode_packet(&m).is_none() && !crate::cursor::decode_can(&m));
-        assert!(!crate::sound::decode_short(&encode_perms(Permissions { control: true, clipboard: true, audio: true })));
+        assert!(!crate::sound::decode_short(&encode_perms(Permissions { control: true, clipboard: true, audio: true, keys: true })));
     }
 }

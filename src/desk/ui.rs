@@ -48,6 +48,8 @@ pub enum Icon {
     Volume,
     /// Altavoz silenciado.
     VolumeOff,
+    /// Logo de Windows, relleno.
+    Windows,
 }
 
 fn arc(c: Pos2, r: f32, from_deg: f32, to_deg: f32, steps: usize) -> Vec<Pos2> {
@@ -236,6 +238,11 @@ pub fn icon(painter: &egui::Painter, ic: Icon, rect: Rect, color: Color32) {
         Icon::Pencil => {
             closed(vec![p(16.0, 3.5), p(20.5, 8.0), p(8.0, 20.5), p(3.5, 20.5), p(3.5, 16.0)]);
             line(vec![p(13.5, 6.0), p(18.0, 10.5)]);
+        }
+        Icon::Windows => {
+            for (x, y) in [(3.0, 3.0), (12.75, 3.0), (3.0, 12.75), (12.75, 12.75)] {
+                painter.rect_filled(Rect::from_min_max(p(x, y), p(x + 8.25, y + 8.25)), 0.0, color);
+            }
         }
         Icon::Monitor => {
             painter.rect_stroke(Rect::from_min_max(p(3.0, 4.0), p(21.0, 16.0)), 2.0 * s, st, StrokeKind::Middle);
@@ -597,8 +604,9 @@ pub fn radio(ui: &mut Ui, p: &Palette, selected: bool, title: &str, note: &str, 
 }
 
 /// Bloque de permiso: encendido va del color de la acción; apagado, del hueco.
-/// Ancho, con el icono a la izquierda; estrecho, con el icono encima.
-pub fn permission_tile(ui: &mut Ui, p: &Palette, rect: Rect, on: &mut bool, ic: Icon, title: &str, note: &str) {
+/// Ancho, con el icono a la izquierda; estrecho, con el icono encima. `small`: con la letra
+/// y el margen de cuando van cuatro, que si no hay títulos que no caben.
+pub fn permission_tile(ui: &mut Ui, p: &Palette, rect: Rect, on: &mut bool, ic: Icon, title: &str, note: &str, small: bool) {
     let resp = ui.interact(rect, ui.scope_id().with(("permiso", title)), Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -611,10 +619,13 @@ pub fn permission_tile(ui: &mut Ui, p: &Palette, rect: Rect, on: &mut bool, ic: 
     ui.painter().rect_filled(rect, CornerRadius::same(20), bg);
     focus_ring(ui, p, &resp, rect, 20.0);
     let wide = rect.width() > 200.0;
-    let at = if wide { pos2(rect.left() + 16.0, rect.center().y - 11.0) } else { rect.min + vec2(16.0, 14.0) };
+    let pad = if small { 14.0 } else { 16.0 };
+    let at = if wide { pos2(rect.left() + 16.0, rect.center().y - 11.0) } else { rect.min + vec2(pad, 14.0) };
     icon(ui.painter(), ic, Rect::from_min_size(at, vec2(22.0, 22.0)), ink);
-    let text = if wide { pos2(rect.left() + 50.0, rect.center().y) } else { pos2(rect.left() + 16.0, rect.bottom() - 33.0) };
-    tile_text(ui, text, title, note, 15.0, ink);
+    let text = if wide { pos2(rect.left() + 50.0, rect.center().y) } else { pos2(rect.left() + pad, rect.bottom() - 17.0 - pad) };
+    // Algo más junta: es lo que necesita «Teclas de Windows» para caber.
+    let (size, spacing) = if small { (14.0, -0.28) } else { (15.0, 0.0) };
+    tile_text(ui, text, title, note, size, spacing, ink);
 }
 
 /// Fondo y tinta de un bloque de permiso.
@@ -623,8 +634,10 @@ pub fn tile_colors(p: &Palette, on: bool) -> (Color32, Color32) {
 }
 
 /// Título y nota de un bloque de permiso, centrados en vertical en `at`.
-pub fn tile_text(ui: &Ui, at: Pos2, title: &str, note: &str, size: f32, ink: Color32) {
-    ui.painter().text(at - vec2(0.0, 9.5), Align2::LEFT_CENTER, title, font(size, Weight::Semibold), ink);
+pub fn tile_text(ui: &Ui, at: Pos2, title: &str, note: &str, size: f32, extra_letter_spacing: f32, ink: Color32) {
+    let job = egui::text::LayoutJob::single_section(title.into(), egui::TextFormat { font_id: font(size, Weight::Semibold), color: ink, extra_letter_spacing, ..Default::default() });
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(at - vec2(0.0, 9.5 + g.size().y / 2.0), g, ink);
     ui.painter().text(at + vec2(0.0, 9.5), Align2::LEFT_CENTER, note, font(13.0, Weight::Regular), ink);
 }
 

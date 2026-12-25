@@ -56,6 +56,9 @@ pub struct Permissions {
     pub clipboard: bool,
     /// Puede oír lo que suena en este PC.
     pub audio: bool,
+    /// Los atajos del sistema (Windows, Alt+Tab, Ctrl+Esc) actúan en este PC y no en el
+    /// de quien controla.
+    pub keys: bool,
 }
 
 /// Cómo acabó una llamada, para el aviso de la interfaz.
@@ -146,7 +149,7 @@ pub struct Context<'a> {
 
 impl Call {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true, audio: true }, screens: None, finished: Vec::new(), io: None, use_gpu: true, send_gpu: !cfg!(target_os = "linux"), wake_picture: wake.clone(), wake }
+        Self { state: State::Idle, outcome: None, perms: Permissions { control: true, clipboard: true, audio: true, keys: true }, screens: None, finished: Vec::new(), io: None, use_gpu: true, send_gpu: !cfg!(target_os = "linux"), wake_picture: wake.clone(), wake }
     }
 
     pub fn is_idle(&self) -> bool {
@@ -233,10 +236,11 @@ impl Call {
         if perms != self.perms {
             let yn = |b: bool| if b { "sí" } else { "no" };
             crate::logs::log(format!(
-                "Permisos cambiados en el panel: control {}, portapapeles {}, audio {}{}",
+                "Permisos cambiados en el panel: control {}, portapapeles {}, audio {}, teclas de Windows {}{}",
                 yn(perms.control),
                 yn(perms.clipboard),
                 yn(perms.audio),
+                yn(perms.keys),
                 if crate::input_inject::remote_click_recent() { " (justo después de un clic del otro PC)" } else { "" }
             ));
         }
@@ -573,14 +577,14 @@ mod tests {
         }
         {
             let id = idb.lock().unwrap();
-            b.accept(&Context { identity: &id, signal: &sb, my_name: "Mamá", refuse_all: false, trust: &never }, Permissions { control: true, clipboard: false, audio: false }, None);
+            b.accept(&Context { identity: &id, signal: &sb, my_name: "Mamá", refuse_all: false, trust: &never }, Permissions { control: true, clipboard: false, audio: false, keys: true }, None);
         }
         wait(&mut a, &mut b, "sesión en marcha", &|a, b| matches!(a.state, State::Live { .. }) && matches!(b.state, State::Live { .. }));
         // Los permisos del ayudado (b) llegan al que ayuda por el gancho de la sesión.
-        wait(&mut a, &mut b, "permisos del ayudado", &|a, _| a.io.as_ref().and_then(|io| io.remote_perms()) == Some(Permissions { control: true, clipboard: false, audio: false }));
+        wait(&mut a, &mut b, "permisos del ayudado", &|a, _| a.io.as_ref().and_then(|io| io.remote_perms()) == Some(Permissions { control: true, clipboard: false, audio: false, keys: true }));
         // Y si los cambia a mitad, también.
-        b.set_perms(Permissions { control: false, clipboard: false, audio: false });
-        wait(&mut a, &mut b, "permisos cambiados", &|a, _| a.io.as_ref().and_then(|io| io.remote_perms()) == Some(Permissions { control: false, clipboard: false, audio: false }));
+        b.set_perms(Permissions { control: false, clipboard: false, audio: false, keys: false });
+        wait(&mut a, &mut b, "permisos cambiados", &|a, _| a.io.as_ref().and_then(|io| io.remote_perms()) == Some(Permissions { control: false, clipboard: false, audio: false, keys: false }));
 
         // Llega imagen al que ayuda (b comparte su pantalla).
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -680,7 +684,7 @@ mod tests {
                     loop {
                         assert!(Instant::now() < end, "sin conexión: {:?}", c.outcome);
                         step(&mut c, &mut ready);
-                        let all = Permissions { control: true, clipboard: true, audio: true };
+                        let all = Permissions { control: true, clipboard: true, audio: true, keys: true };
                         if matches!(c.state, State::Incoming { .. }) {
                             let id = id.lock().unwrap();
                             c.accept(&Context { identity: &id, signal: &signal, my_name: "PC de mentira", refuse_all: false, trust: &trust }, all, None);

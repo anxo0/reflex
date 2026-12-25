@@ -100,6 +100,7 @@ Para probar una llamada en un solo PC se abren dos copias con perfiles distintos
 | `REFLEX_DESK_LLAMAR=código` | Llama a ese código al abrir |
 | `REFLEX_DESK_ACEPTAR=1` | Acepta la llamada sola |
 | `REFLEX_DESK_SOLO_VER=1` | Entra sin ratón ni teclado |
+| `REFLEX_DESK_TECLAS=1` | A los 5 segundos deja las teclas de Windows en el equipo de quien controla |
 | `REFLEX_DESK_PANTALLAS=6` | Finge que hay 6 pantallas |
 | `REFLEX_DESK_TEMA=oscuro` | Abre con ese tema (`oscuro` o `grafito`) |
 | `REFLEX_NO_UPDATE=1` | No busca actualizaciones |

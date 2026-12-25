@@ -168,7 +168,7 @@ What it does:
 - **Games** (Windows): when a game on the other PC captures the mouse, yours adapts by itself. Ctrl+Alt+Z releases it.
 - **Sharp image**: H.264 that adapts to your connection, up to 2K without scaling down.
 - **Several screens**: if the other PC has more than one, choose which one you see from the bar. The person in front decides which ones you can see, and can change it at any time.
-- **Full keyboard**: with the session window in front, every key goes to the other PC, Windows key and Alt+Tab included.
+- **Full keyboard**: with the session window in front, every key goes to the other PC, Windows key and Alt+Tab included. The person on that PC can leave those shortcuts on yours.
 - **Shared clipboard**: copy on one PC, paste on the other.
 - **Sound**: hear what plays on the other PC, if they allow it, and mute it from the bar.
 - **Administrator windows** (Windows only): the person in front can grant administrator rights from their panel (Windows asks them first), so installers and admin tools can be used too. Their panel can never be clicked from the other PC, except to minimise it.

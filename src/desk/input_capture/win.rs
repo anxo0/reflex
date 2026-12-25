@@ -16,21 +16,19 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageExtraInfo, GetMessageW, GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, MSG, PM_NOREMOVE,
     WH_KEYBOARD_LL, WM_QUIT,
 };
 
+use super::{PhysKey, Route, is_modifier, route};
 use crate::input::{vk_is_extended, InputEvent};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC_EX};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, MapVirtualKeyW, MAPVK_VK_TO_VSC_EX, MAPVK_VSC_TO_VK_EX, VK_LWIN, VK_RWIN};
 
 /// Función que recibe cada evento capturado. Se llama desde el hilo del gancho y desde
 /// el que llame a `set_active`, así que debe ser rápida (por ejemplo, `RtcSession::send`
 /// o meterlo en un canal) y poder usarse desde varios hilos.
 pub type InputSink = Box<dyn Fn(InputEvent) + Send + Sync + 'static>;
-
-/// Tecla física: código de escaneo y si es extendida.
-type PhysKey = (u16, bool);
 
 struct Shared {
     active: AtomicBool,
@@ -38,6 +36,10 @@ struct Shared {
     window: AtomicIsize,
     /// Teclas cuya pulsación nos hemos tragado y mandado al otro PC.
     pressed: Mutex<HashSet<PhysKey>>,
+    /// Los atajos del sistema (Windows, Alt+Tab, Ctrl+Esc) van al otro PC.
+    system: AtomicBool,
+    /// Modificadores pulsados que se han quedado en este PC.
+    kept: Mutex<HashSet<PhysKey>>,
     sink: InputSink,
 }
 
@@ -65,6 +67,43 @@ impl Shared {
             (self.sink)(InputEvent::Key { sc, extended, down: false });
         }
     }
+
+    /// Lo mismo, a mitad de un atajo. Soltar Alt o Windows sin haber pulsado nada más
+    /// abriría el menú de la ventana o el de inicio: un Ctrl en medio lo evita.
+    fn release_shortcut(&self) {
+        let lone = {
+            let p = self.pressed.lock().unwrap();
+            p.iter().any(|k| matches!(k.0, 0x38 | 0x5B | 0x5C)) && !p.contains(&(0x1D, false))
+        };
+        if lone {
+            for down in [true, false] {
+                (self.sink)(InputEvent::Key { sc: 0x1D, extended: false, down });
+            }
+        }
+        self.release_pressed();
+    }
+
+    /// Decide a dónde va la pulsación de `key` y, si se queda aquí, lo apunta. Devuelve
+    /// los modificadores que hay que pulsar en este PC antes que ella.
+    fn keep_here(&self, key: PhysKey) -> Option<Vec<PhysKey>> {
+        let mut kept = self.kept.lock().unwrap();
+        // Con la pantalla de bloqueo delante (Windows+L) no llega el soltar.
+        kept.retain(|k| still_down(*k));
+        let r = route(self.system.load(Ordering::Acquire), &self.pressed.lock().unwrap(), &kept, key);
+        let mut moved = Vec::new();
+        if r == Route::HandOver {
+            moved.extend(self.pressed.lock().unwrap().iter().copied().filter(|k| is_modifier(*k)));
+        }
+        if r != Route::Remote {
+            kept.extend(moved.iter().copied().chain(is_modifier(key).then_some(key)));
+        }
+        (r != Route::Remote).then_some(moved)
+    }
+}
+
+/// Si una tecla está pulsada en este PC.
+fn still_down((sc, extended): PhysKey) -> bool {
+    unsafe { GetAsyncKeyState(MapVirtualKeyW(sc as u32 | if extended { 0xE000 } else { 0 }, MAPVK_VSC_TO_VK_EX) as i32) < 0 }
 }
 
 /// Estado que lee el gancho (es una función sin contexto, así que va en un global).
@@ -86,6 +125,8 @@ impl KeyboardCapture {
             active: AtomicBool::new(false),
             window: AtomicIsize::new(0),
             pressed: Mutex::new(HashSet::new()),
+            system: AtomicBool::new(true),
+            kept: Mutex::new(HashSet::new()),
             sink: Box::new(sink),
         });
         {
@@ -127,6 +168,15 @@ impl KeyboardCapture {
         }
         if was && !on {
             self.shared.release_pressed();
+        }
+    }
+
+    /// Si los atajos del sistema van al otro PC o se quedan aquí. Al cambiar se suelta lo
+    /// pulsado. Se puede llamar en cada fotograma.
+    pub fn set_system(&self, on: bool) {
+        if self.shared.system.swap(on, Ordering::AcqRel) != on {
+            crate::logs::log(format!("Teclado: los atajos del sistema actúan en {}", if on { "el otro PC" } else { "este PC" }));
+            self.shared.release_shortcut();
         }
     }
 
@@ -209,8 +259,22 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
                     shared.release_pressed();
                     return 1;
                 }
+                if !down && shared.kept.lock().unwrap().remove(&key) {
+                    return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+                }
                 if shared.capturing() {
                     if down {
+                        if let Some(mut moved) = shared.keep_here(key) {
+                            if moved.is_empty() {
+                                return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+                            }
+                            // Estos ya nos los tragamos: se sueltan en el otro PC y se
+                            // pulsan aquí, con la tecla detrás para que lleguen en orden.
+                            shared.release_shortcut();
+                            moved.push(key);
+                            crate::input_inject::press_here(&moved);
+                            return 1;
+                        }
                         if !LOGGED_KEY.swap(true, Ordering::Relaxed) {
                             crate::logs::log("Teclado: primera tecla mandada al otro PC");
                         }
@@ -283,6 +347,9 @@ unsafe extern "system" fn window_proc(hwnd: windows_sys::Win32::Foundation::HWND
                 return 0;
             }
             if let Some(key) = physical_key(wparam as u32, scan, extended) {
+                if down && stays_here(&shared, key) {
+                    return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                }
                 if down {
                     if !LOGGED_WINDOW_KEY.swap(true, Ordering::Relaxed) {
                         crate::logs::log("Teclado: primera tecla mandada desde la ventana");
@@ -301,6 +368,22 @@ unsafe extern "system" fn window_proc(hwnd: windows_sys::Win32::Foundation::HWND
         }
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Lo mismo que decide el gancho, para las teclas que llegan a la ventana. Aquí la tecla ya
+/// ha pasado por este PC, así que no hay que volver a pulsar nada.
+fn stays_here(shared: &Shared, key: PhysKey) -> bool {
+    let system = shared.system.load(Ordering::Acquire);
+    let kept = shared.kept.lock().unwrap(); // antes que `pressed`, como el gancho
+    let r = route(system, &shared.pressed.lock().unwrap(), &kept, key);
+    drop(kept);
+    if r == Route::HandOver {
+        shared.release_shortcut();
+    }
+    // La ventana recibe las teclas más tarde que el gancho: puede que Windows ya no conste
+    // como pulsada, o que sea la pulsación que hemos repetido aquí.
+    let late = || unsafe { GetKeyState(VK_LWIN as i32) < 0 || GetKeyState(VK_RWIN as i32) < 0 || GetMessageExtraInfo() as usize == crate::input_inject::EXTRA_INFO };
+    r != Route::Remote || !system && late()
 }
 
 /// Tecla física de un evento del gancho, o `None` si no se debe mandar.
@@ -361,6 +444,54 @@ mod tests {
 mod hook_tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    fn shared(system: bool, sent: &'static Mutex<Vec<(u16, bool)>>) -> Shared {
+        Shared {
+            active: AtomicBool::new(true),
+            window: AtomicIsize::new(0),
+            pressed: Mutex::new(HashSet::new()),
+            system: AtomicBool::new(system),
+            kept: Mutex::new(HashSet::new()),
+            sink: Box::new(|e| {
+                if let InputEvent::Key { sc, down, .. } = e {
+                    sent.lock().unwrap().push((sc, down));
+                }
+            }),
+        }
+    }
+
+    /// Alt ya se ha mandado cuando llega Tab: se suelta allí sin abrir ningún menú y pasa a
+    /// este PC.
+    #[test]
+    fn alt_tab_se_queda_aqui() {
+        static SENT: Mutex<Vec<(u16, bool)>> = Mutex::new(Vec::new());
+        let s = shared(false, &SENT);
+        let (alt, tab) = ((0x38, false), (0x0F, false));
+        assert_eq!(s.keep_here(alt), None);
+        s.pressed.lock().unwrap().insert(alt);
+        assert_eq!(s.keep_here(tab), Some(vec![alt]));
+        s.release_shortcut();
+        assert_eq!(*SENT.lock().unwrap(), [(0x1D, true), (0x1D, false), (0x38, false)]);
+        assert!(s.pressed.lock().unwrap().is_empty() && s.kept.lock().unwrap().contains(&alt));
+        // Lo apuntado que ya no está pulsado de verdad se olvida: el teclado no se queda aquí.
+        assert_eq!(s.keep_here((0x1E, false)), None);
+        assert!(s.kept.lock().unwrap().is_empty());
+    }
+
+    /// La ventana es la segunda vía: lo que el gancho deja pasar tampoco se manda desde ella.
+    #[test]
+    fn la_ventana_no_manda_los_atajos_que_se_quedan() {
+        static SENT: Mutex<Vec<(u16, bool)>> = Mutex::new(Vec::new());
+        let (win, a) = ((0x5B, true), (0x1E, false));
+        let s = shared(false, &SENT);
+        assert!(stays_here(&s, win) && !stays_here(&s, a));
+        s.kept.lock().unwrap().insert(win);
+        assert!(stays_here(&s, a));
+        let s = shared(true, &SENT);
+        assert!(!stays_here(&s, win) && !stays_here(&s, a));
+        assert!(SENT.lock().unwrap().is_empty());
+    }
+
     /// Una tilde mientras se controla otro PC: la pulsación se manda y la ventana no puede
     /// recibir después el `WM_DEADCHAR` suelto, porque winit cierra la app.
     #[test]
@@ -380,6 +511,8 @@ mod hook_tests {
             active: AtomicBool::new(true),
             window: AtomicIsize::new(0),
             pressed: Mutex::new(HashSet::new()),
+            system: AtomicBool::new(true),
+            kept: Mutex::new(HashSet::new()),
             sink: Box::new(|_| {
                 SENT.fetch_add(1, Ordering::SeqCst);
             }),
