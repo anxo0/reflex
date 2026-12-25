@@ -121,7 +121,7 @@ If the sound stays on the iPhone, it chose another output: Bluetooth headphones,
 
 ### Updates
 
-Reflex Mirror checks GitHub for a newer release when it opens and every 6 hours after that. When there is one, Home shows it. **Update** downloads the installer (or the portable zip), checks it against the SHA-256 that GitHub publishes for the file, installs it silently and opens Reflex Mirror again. On Linux and macOS it opens the release page instead. Set `REFLEX_NO_UPDATE=1` to turn the check off.
+Reflex Mirror checks GitHub for a newer release when it opens and every 6 hours after that. On Windows it updates by itself: it downloads the new version, checks it against the SHA-256 that GitHub publishes for the file and opens again, never while you are mirroring a phone. If you update from 0.1.9 or earlier, that first time you click **Update** and Windows asks for permission. On Linux and macOS, Home shows the new version and opens the release page. Set `REFLEX_NO_UPDATE=1` to turn the check off.
 
 Only one Reflex Mirror runs at a time: opening it again brings the open window to the front. Otherwise two AirPlay receivers would show up on the iPhone.
 

@@ -105,6 +105,9 @@ Name: "{autoprograms}\Reflex Mirror"; Filename: "{app}\ReflexMirror.exe"
 Name: "{autodesktop}\Reflex Mirror"; Filename: "{app}\ReflexMirror.exe"; Check: QuiereEscritorio
 
 [Run]
+; Reflex Mirror updates itself without asking for administrator (src/update.rs): whoever installs
+; it may rewrite this one file. Not the folder: nothing can be added next to the uninstaller.
+Filename: "{sys}\icacls.exe"; Parameters: """{app}\ReflexMirror.exe"" /grant ""{%USERDOMAIN}\{username}:(M)"""; Flags: runhidden
 ; Wi-Fi mirroring and AirPlay listen for the phone: let them in, replacing any earlier rule
 ; ("Reflex" is the name it had up to 0.1.8).
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Reflex"""; Flags: runhidden
@@ -539,8 +542,17 @@ end;
 procedure InitializeWizard;
 var
   Redondo: Integer;
+  Carpeta, Real: String;
 begin
   if not RegQueryStringValue(HKA, ClaveDesinstalar, 'DisplayVersion', Previa) then Previa := '';
+  // It updates itself without this setup, so the program knows better than the registry.
+  if (Previa <> '') and RegQueryStringValue(HKA, ClaveDesinstalar, 'InstallLocation', Carpeta)
+    and GetVersionNumbersString(AddBackslash(Carpeta) + 'ReflexMirror.exe', Real) then
+  begin
+    // 0.1.10.0 is 0.1.10.
+    if Copy(Real, Length(Real) - 1, 2) = '.0' then Delete(Real, Length(Real) - 1, 2);
+    Previa := Real;
+  end;
   Log('Reflex already installed: ' + Previa);
   Limpia := False;
   BorrarDatos := False;

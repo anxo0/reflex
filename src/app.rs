@@ -184,7 +184,8 @@ impl ReflexApp {
         crate::window::init(cc);
         crate::instance::set_context(&cc.egui_ctx);
         let mut app = Self {
-            screen: Screen::Home,
+            // Solo en depuración: `REFLEX_PANTALLA=ajustes` abre ahí, para las capturas.
+            screen: if cfg!(debug_assertions) && std::env::var("REFLEX_PANTALLA").is_ok_and(|v| v == "ajustes") { Screen::Settings } else { Screen::Home },
             lang: i18n::init(),
             theme: load_theme_pref(),
             dark_applied: None,
@@ -912,7 +913,16 @@ impl ReflexApp {
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             ui.add_space(8.0);
-            ui.label(RichText::new(t("Libre, open source y sin límite de tiempo", "Free, open source, no time limits")).size(11.0).color(muted()));
+            // La versión a la derecha; al actualizarse, lo que va haciendo ocupa el centro.
+            let note = self.update_note();
+            if note.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            let color = if note.is_some() { accent() } else { muted() };
+            let line = note.unwrap_or_else(|| t("Libre, open source y sin límite de tiempo", "Free, open source, no time limits").to_string());
+            let r = ui.label(RichText::new(line).size(11.0).color(color)).rect;
+            let right = ui.max_rect().right() - 8.0;
+            ui.painter().text(pos2(right, r.top()), egui::Align2::RIGHT_TOP, concat!("v", env!("CARGO_PKG_VERSION")), egui::FontId::proportional(11.0), muted());
         });
     }
 
@@ -1527,8 +1537,6 @@ impl ReflexApp {
             SettingsPage::Root => t("Ajustes", "Settings"),
             SettingsPage::Android => "Android",
             SettingsPage::Iphone => t("iPhone y iPad", "iPhone and iPad"),
-            SettingsPage::Appearance => t("Apariencia", "Appearance"),
-            SettingsPage::Language => t("Idioma", "Language"),
             SettingsPage::About => t("Acerca de Reflex Mirror", "About Reflex Mirror"),
         };
         self.header(ui, Some(title));
@@ -1566,26 +1574,6 @@ impl ReflexApp {
                         );
                     });
                 }
-                SettingsPage::Appearance => {
-                    section(ui, t("TEMA", "THEME"));
-                    let opts = [(t("Sistema", "System"), ThemePref::System), (t("Claro", "Light"), ThemePref::Light), (t("Oscuro", "Dark"), ThemePref::Dark)];
-                    if let Some(v) = segmented(ui, &opts, &self.theme) {
-                        self.theme = v;
-                        save_theme_pref(v);
-                    }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(t("«Sistema» sigue el modo claro u oscuro de Windows.", "“System” follows the Windows light or dark mode.")).size(12.0).color(muted()));
-                }
-                SettingsPage::Language => {
-                    section(ui, t("IDIOMA DE REFLEX MIRROR", "REFLEX MIRROR LANGUAGE"));
-                    let langs = [(t("Automático", "Automatic"), Lang::Auto), ("Español", Lang::Es), ("English", Lang::En)];
-                    if let Some(v) = segmented(ui, &langs, &self.lang) {
-                        self.lang = v;
-                        i18n::set(v);
-                    }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(t("«Automático» usa el idioma de Windows.", "“Automatic” uses the Windows language.")).size(12.0).color(muted()));
-                }
                 SettingsPage::About => {
                     ui.vertical_centered(|ui| {
                         ui.add_space(8.0);
@@ -1606,11 +1594,22 @@ impl ReflexApp {
         });
     }
 
+    /// Lo que cuenta el pie mientras se actualiza sola.
+    fn update_note(&self) -> Option<String> {
+        use crate::update::Stage;
+        match self.updater.stage() {
+            Stage::Downloading { version, progress } => Some(format!("{} {version} · {:.0} %", t("Actualizando a la", "Updating to"), progress * 100.0)),
+            Stage::Restarting => Some(t("Reflex Mirror se volverá a abrir solo", "Reflex Mirror will open again by itself").to_string()),
+            _ => None,
+        }
+    }
+
     /// Aviso de versión nueva en Inicio: actualizar, ver novedades o dejarlo para luego.
     fn update_banner(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         use crate::update::Stage;
         let stage = self.updater.stage();
-        if stage == Stage::Idle {
+        // Cuando se actualiza sola lo cuenta el pie: aquí movería los botones de sitio.
+        if stage == Stage::Idle || self.update_note().is_some() || matches!(&stage, Stage::Available(r) if r.installs_silently()) {
             return;
         }
         card(raised(), Some(line())).show(ui, |ui| {
@@ -1623,25 +1622,13 @@ impl ReflexApp {
                             format!("{} {}", t("Nueva versión:", "New version:"), r.version),
                             format!("{} {}", t("Tienes la", "You have"), env!("CARGO_PKG_VERSION")),
                         ),
-                        Stage::Downloading { version, progress } => {
-                            (format!("{} {version}", t("Descargando", "Downloading")), format!("{:.0} %", progress * 100.0))
-                        }
-                        Stage::Restarting => (
-                            t("Instalando la actualización", "Installing the update").to_string(),
-                            t("Reflex Mirror se volverá a abrir solo", "Reflex Mirror will open again by itself").to_string(),
-                        ),
                         Stage::Failed { error, .. } => (t("No se pudo actualizar", "Could not update").to_string(), error.clone()),
-                        Stage::Idle => unreachable!(),
+                        Stage::Idle | Stage::Downloading { .. } | Stage::Restarting => unreachable!(),
                     };
                     ui.label(RichText::new(title).strong().color(ink()));
                     ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(muted())).wrap());
                 });
             });
-            if let Stage::Downloading { progress, .. } = &stage {
-                ui.add_space(10.0);
-                ui.add(egui::ProgressBar::new(*progress).desired_height(6.0).fill(brand()));
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
             if let Some(r) = stage.release() {
                 ui.add_space(12.0);
                 let label = if !r.can_install() {
@@ -1693,26 +1680,19 @@ impl ReflexApp {
             }
         });
         ui.add_space(16.0);
-        section(ui, t("APLICACIÓN", "APP"));
-        let theme = match self.theme {
-            ThemePref::System => t("Sistema", "System"),
-            ThemePref::Light => t("Claro", "Light"),
-            ThemePref::Dark => t("Oscuro", "Dark"),
-        };
-        let lang = match self.lang {
-            Lang::Auto => t("Automático", "Automatic"),
-            Lang::Es => "Español",
-            Lang::En => "English",
-        };
-        list_group(ui, |ui| {
-            if nav_row(ui, icon!("contrast"), t("Apariencia", "Appearance"), theme).clicked() {
-                go = Some(SettingsPage::Appearance);
-            }
-            list_divider(ui);
-            if nav_row(ui, icon!("globe"), t("Idioma", "Language"), lang).clicked() {
-                go = Some(SettingsPage::Language);
-            }
-        });
+        section(ui, t("APARIENCIA", "APPEARANCE"));
+        let themes = [(t("Sistema", "System"), ThemePref::System), (t("Claro", "Light"), ThemePref::Light), (t("Oscuro", "Dark"), ThemePref::Dark)];
+        if let Some(v) = segmented(ui, &themes, &self.theme) {
+            self.theme = v;
+            save_theme_pref(v);
+        }
+        ui.add_space(16.0);
+        section(ui, t("IDIOMA", "LANGUAGE"));
+        let langs = [(t("Automático", "Automatic"), Lang::Auto), ("Español", Lang::Es), ("English", Lang::En)];
+        if let Some(v) = segmented(ui, &langs, &self.lang) {
+            self.lang = v;
+            i18n::set(v);
+        }
         // Información, abajo del todo (como un pie). bottom_up: primero lo de más abajo.
         let mut log = false;
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -2397,8 +2377,6 @@ enum SettingsPage {
     Root,
     Android,
     Iphone,
-    Appearance,
-    Language,
     About,
 }
 
@@ -2735,9 +2713,19 @@ impl eframe::App for ReflexApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
-        // El instalador o la versión nueva ya están en marcha: se cierra para dejarles paso.
-        if self.updater.stage() == crate::update::Stage::Restarting {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // Se actualiza sola, pero solo en Inicio y sin nada en marcha: nunca corta un móvil ni
+        // un emparejamiento a medias.
+        let idle = self.screen == Screen::Home
+            && self.session.is_none()
+            && !(self.cast_live || self.ios_live || self.app_live)
+            && !self.task_busy.load(Ordering::SeqCst)
+            && self.components_ready();
+        self.updater.set_idle(idle);
+        match self.updater.stage() {
+            crate::update::Stage::Available(r) if idle && r.installs_silently() => self.updater.install(&ctx),
+            // El instalador o la versión nueva ya están en marcha: se cierra para dejarles paso.
+            crate::update::Stage::Restarting => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            _ => {}
         }
 
         let title = match self.active_shared() {

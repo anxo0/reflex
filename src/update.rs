@@ -1,9 +1,14 @@
 //! Actualizaciones: al abrir (y luego cada pocas horas) mira en GitHub si hay una
 //! versión publicada más nueva. Si la hay, la interfaz lo avisa y, al aceptar:
 //!
-//! - Instalado en Windows: descarga el instalador, comprueba su SHA-256 con el que
-//!   publica GitHub, lo ejecuta en silencio (pide permiso de administrador) y Reflex
-//!   se cierra; el instalador lo vuelve a abrir al terminar.
+//! - Instalado en Windows: el instalador deja que quien lo instaló cambie `ReflexMirror.exe`
+//!   (solo ese archivo, no la carpeta), así que se actualiza solo y sin permiso de
+//!   administrador: descarga el zip portable, saca el ejecutable nuevo a `updates\` y lo abre
+//!   con `PUT_IN_PLACE`. Ese espera a que Reflex se cierre, se copia encima y lo vuelve a abrir.
+//! - Instalado sin ese permiso (hasta la 0.1.9, o en la cuenta de otra persona): se pregunta,
+//!   porque se descarga el instalador y Windows pide permiso de administrador.
+//! - Hasta la 0.1.7 se buscaban `Reflex-{v}-setup.exe` y `Reflex-{v}-portable-win-x64.zip`: el CI
+//!   publica también copias con esos nombres para que esas versiones encuentren la nueva.
 //! - Portable: descarga el zip, comprueba su SHA-256 y cambia el ejecutable por el
 //!   nuevo (Windows deja renombrar un ejecutable en uso), y se reabre.
 //! - Reflex Desk, que es un exe suelto sin instalador ni portable: descarga `ReflexDesk.exe`
@@ -18,8 +23,7 @@
 //! la última release con su prefijo de tag y busca sus archivos según
 //! `app_id::get().asset_prefix`:
 //! `ReflexMirror-windows-x64-setup.exe` y `ReflexMirror-windows-x64-portable.zip` para Reflex
-//! (sin la versión, para que el README enlace siempre a la última; hasta la 0.1.7 eran
-//! `Reflex-{v}-setup.exe`, así que esas solo abren la página de la versión nueva), y
+//! (sin la versión, para que el README enlace siempre a la última), y
 //! `ReflexDesk.exe` y `ReflexDesk-linux-x64` para Reflex Desk, así que no se pisan. `app_id::set` tiene que llamarse antes de `Updater::start`.
 //!
 //! Cómo lo usa la interfaz de Reflex Desk (`src/desk/app.rs`):
@@ -34,10 +38,12 @@
 //!   llamada en curso (pidiendo, conectando o conectados, en cualquiera de los dos
 //!   lados) no se llama a `install`, y el aviso se guarda hasta que la sesión termine.
 //!   Si el usuario pulsa «Actualizar» durante una sesión, se le dice que se hará al
-//!   colgar. `install` cierra la app al terminar la descarga y cortaría la sesión.
+//!   colgar. Si la sesión empieza con la descarga a medias, `set_idle(false)` hace que
+//!   espere a que termine: solo entonces se cambia el ejecutable y se cierra la app.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,6 +57,8 @@ use crate::logs::log;
 
 const RELEASES: &str = "https://api.github.com/repos/anxo0/reflex/releases?per_page=30";
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// `ReflexMirror.exe --poner <ruta>`: copiarse encima del Reflex Mirror instalado y abrirlo.
+pub const PUT_IN_PLACE: &str = "--poner";
 /// Final del nombre del ejecutable de Linux en la release.
 const LINUX_SUFFIX: &str = "-linux-x64";
 
@@ -61,6 +69,9 @@ pub struct Release {
     /// Lo que se descarga para actualizar sin salir de la app (según cómo esté
     /// instalada). `None`: solo se puede abrir la página.
     asset: Option<Asset>,
+    /// Ya se intentó poner sola y se sigue en la versión anterior: esta vez se pregunta,
+    /// para no reiniciar la app una y otra vez.
+    tried: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,15 +109,16 @@ impl Release {
     }
 
     /// Se actualiza sin pedir nada (sin instalador ni permiso de administrador).
-    #[allow(dead_code)] // solo lo usa Reflex Desk
     pub fn installs_silently(&self) -> bool {
-        self.asset.as_ref().is_some_and(|a| !a.name.ends_with("-setup.exe"))
+        !self.tried && self.asset.as_ref().is_some_and(|a| !a.name.ends_with("-setup.exe"))
     }
 }
 
 #[derive(Clone)]
 pub struct Updater {
     stage: Arc<Mutex<Stage>>,
+    /// Se puede cerrar la app: no hay nada en marcha que se vaya a cortar.
+    idle: Arc<AtomicBool>,
 }
 
 impl Updater {
@@ -114,12 +126,12 @@ impl Updater {
     pub fn start(ctx: egui::Context) -> Self {
         cleanup_old_exe();
         let stage = Arc::new(Mutex::new(Stage::Idle));
+        let idle = Arc::new(AtomicBool::new(true));
         if std::env::var_os("REFLEX_NO_UPDATE").is_some_and(|v| !v.is_empty() && v != "0") {
-            return Self { stage };
+            return Self { stage, idle };
         }
         let st = stage.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
             loop {
                 // No se pisa una descarga en curso ni un error que el usuario aún ve.
                 if matches!(*st.lock().unwrap(), Stage::Idle | Stage::Available(_)) {
@@ -139,7 +151,13 @@ impl Updater {
                 std::thread::sleep(CHECK_EVERY);
             }
         });
-        Self { stage }
+        Self { stage, idle }
+    }
+
+    /// Lo dice la interfaz en cada pasada. Con `false`, una actualización ya descargada
+    /// espera en vez de cerrar la app.
+    pub fn set_idle(&self, idle: bool) {
+        self.idle.store(idle, Ordering::Relaxed);
     }
 
     pub fn stage(&self) -> Stage {
@@ -157,7 +175,7 @@ impl Updater {
         let Some(release) = self.stage().release().cloned() else { return };
         let Some(asset) = release.asset.clone() else { return };
         *self.stage.lock().unwrap() = Stage::Downloading { version: release.version.clone(), progress: 0.0 };
-        let st = self.stage.clone();
+        let (st, idle) = (self.stage.clone(), self.idle.clone());
         let ctx = ctx.clone();
         let app = crate::app_id::get().name;
         std::thread::spawn(move || {
@@ -167,7 +185,16 @@ impl Updater {
                 }
                 ctx.request_repaint();
             };
-            let r = download(&asset, progress).and_then(|file| apply(&asset, &file));
+            let r = download(&asset, progress).and_then(|file| {
+                if !idle.load(Ordering::Relaxed) {
+                    log("Actualización descargada: se pone al terminar lo que hay en marcha");
+                    while !idle.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+                let _ = std::fs::write(tried_path(), &release.version);
+                apply(&asset, &file)
+            });
             *st.lock().unwrap() = match r {
                 Ok(()) => {
                     log(format!("Actualizando a {app} {}", release.version));
@@ -204,9 +231,20 @@ struct GhAsset {
     digest: Option<String>,
 }
 
+/// De dónde se leen las releases. Solo en depuración, `REFLEX_RELEASES=http://127.0.0.1:...`
+/// las lee de este PC, para probar una actualización entera sin publicar nada.
+fn releases_url() -> String {
+    std::env::var("REFLEX_RELEASES").ok().filter(|u| cfg!(debug_assertions) && u.starts_with("http://127.0.0.1:")).unwrap_or_else(|| RELEASES.into())
+}
+
+/// Solo se descarga de GitHub (o, en depuración, de este PC).
+fn trusted(url: &str) -> bool {
+    url.starts_with("https://github.com/") || cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:")
+}
+
 /// La última versión publicada, si es más nueva que esta.
 fn check() -> Result<Option<Release>> {
-    let body = ureq::get(RELEASES)
+    let body = ureq::get(releases_url())
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", concat!("Reflex/", env!("CARGO_PKG_VERSION")))
         .call()
@@ -215,7 +253,16 @@ fn check() -> Result<Option<Release>> {
         .read_to_string()?;
     let all: Vec<GhRelease> = serde_json::from_str(&body).context(tr("respuesta de GitHub no válida", "invalid response from GitHub"))?;
     let app = crate::app_id::get();
-    Ok(latest_of(all, app.tag_prefix).and_then(|gh| newer_release(gh, app.version, Install::current(), app.asset_prefix, app.tag_prefix)))
+    let mut release = latest_of(all, app.tag_prefix).and_then(|gh| newer_release(gh, app.version, Install::current(), app.asset_prefix, app.tag_prefix));
+    if let Some(r) = &mut release {
+        r.tried = std::fs::read_to_string(tried_path()).is_ok_and(|v| v.trim() == r.version);
+    }
+    Ok(release)
+}
+
+/// La última versión que se intentó poner sola.
+fn tried_path() -> PathBuf {
+    crate::paths::data_dir().join("actualizacion-intentada.txt")
 }
 
 /// La release más nueva de esta app (las de la otra se saltan). GitHub las da de la más
@@ -231,6 +278,8 @@ fn latest_of(all: Vec<GhRelease>, tag_prefix: &str) -> Option<GhRelease> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Install {
     WindowsSetup,
+    /// Instalado, y esta persona puede cambiar el ejecutable.
+    WindowsInstalled,
     WindowsPortable,
     /// El ejecutable solo, abierto desde cualquier carpeta.
     WindowsExe,
@@ -251,7 +300,7 @@ impl Install {
         } else if crate::paths::is_portable() {
             Install::WindowsPortable
         } else if installed_with_setup() {
-            Install::WindowsSetup
+            if std::env::current_exe().is_ok_and(|e| may_write(&e)) { Install::WindowsInstalled } else { Install::WindowsSetup }
         } else {
             Install::WindowsExe
         }
@@ -261,6 +310,16 @@ impl Install {
 /// Inno Setup deja su desinstalador junto al ejecutable.
 fn installed_with_setup() -> bool {
     std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").is_file())).unwrap_or(false)
+}
+
+/// Si se puede escribir en un ejecutable, aunque esté abierto: entonces Windows no dice
+/// «acceso denegado», sino que está en uso.
+fn may_write(exe: &Path) -> bool {
+    const SHARING_VIOLATION: i32 = 32;
+    match std::fs::OpenOptions::new().write(true).open(exe) {
+        Ok(_) => true,
+        Err(e) => cfg!(windows) && e.raw_os_error() == Some(SHARING_VIOLATION),
+    }
 }
 
 /// El programa que abrió la persona, en Linux. Se mira una sola vez, al arrancar: después de
@@ -307,7 +366,7 @@ fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str, t
     }
     let wanted = match install {
         Install::WindowsSetup => Some(format!("{prefix}-windows-x64-setup.exe")),
-        Install::WindowsPortable => Some(format!("{prefix}-windows-x64-portable.zip")),
+        Install::WindowsPortable | Install::WindowsInstalled => Some(format!("{prefix}-windows-x64-portable.zip")),
         Install::WindowsExe => Some(format!("{prefix}.exe")),
         Install::LinuxExe => Some(format!("{prefix}{LINUX_SUFFIX}")),
         Install::Other => None,
@@ -315,13 +374,13 @@ fn newer_release(gh: GhRelease, current: &str, install: Install, prefix: &str, t
     let asset = wanted.and_then(|name| {
         let a = gh.assets.into_iter().find(|a| a.name == name)?;
         // Solo de GitHub y con su SHA-256: sin él no hay cómo comprobar la descarga.
-        if !a.browser_download_url.starts_with("https://github.com/") {
+        if !trusted(&a.browser_download_url) {
             return None;
         }
         let sha256 = parse_digest(a.digest.as_deref()?)?;
         Some(Asset { name: a.name, url: a.browser_download_url, size: a.size, sha256 })
     });
-    Some(Release { version, page: gh.html_url, asset })
+    Some(Release { version, page: gh.html_url, asset, tried: false })
 }
 
 fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
@@ -397,9 +456,60 @@ fn apply(asset: &Asset, file: &Path) -> Result<()> {
         let exe = linux_program().context(tr("no se sabe dónde está el programa", "couldn't find where the app is"))?;
         replace_linux(exe, file)?;
         restart(exe)
+    } else if Install::current() == Install::WindowsInstalled {
+        replace_installed(file)
     } else {
         replace_portable(file)
     }
+}
+
+/// En la carpeta de programas solo se puede escribir en el ejecutable, y no mientras está
+/// abierto: lo hace el nuevo, desde `updates\`, en cuanto este se cierre.
+fn replace_installed(zip_path: &Path) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
+    let name = "ReflexMirror.exe";
+    let mut entry = zip.by_name(name).with_context(|| tf!("el zip no trae {}", "{} is missing from the downloaded zip", name))?;
+    let new = updates_dir().join(name);
+    std::io::copy(&mut entry, &mut std::fs::File::create(&new)?)?;
+    std::process::Command::new(&new).arg(PUT_IN_PLACE).arg(&exe).spawn().context(tr("no se pudo abrir la versión nueva", "couldn't open the new version"))?;
+    Ok(())
+}
+
+/// Lo que hace el ejecutable nuevo abierto con `PUT_IN_PLACE`: ponerse en `target` y abrirlo.
+/// Si no puede, deja el que había, que al abrirse avisará de la versión en vez de repetirlo.
+#[allow(dead_code)] // solo lo usa Reflex Mirror
+pub fn put_in_place(target: &Path) -> Result<()> {
+    let new = std::fs::read(std::env::current_exe()?)?;
+    let done = overwrite(target, &new, Duration::from_secs(60));
+    restart(target)?;
+    done
+}
+
+/// Cambia el contenido de un ejecutable cuando se cierre. Si falla a medias, vuelve al de antes.
+fn overwrite(target: &Path, new: &[u8], wait: Duration) -> Result<()> {
+    use std::io::{Seek as _, Write as _};
+    let since = std::time::Instant::now();
+    let mut file = loop {
+        match std::fs::OpenOptions::new().read(true).write(true).open(target) {
+            Ok(f) => break f,
+            Err(e) if since.elapsed() > wait => return Err(e).context("el ejecutable sigue en uso"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let mut old = Vec::new();
+    file.read_to_end(&mut old)?;
+    let mut put = |data: &[u8]| -> std::io::Result<()> {
+        file.rewind()?;
+        file.write_all(data)?;
+        file.set_len(data.len() as u64)?;
+        file.sync_all()
+    };
+    if let Err(e) = put(new) {
+        put(&old).context("no se pudo volver al ejecutable anterior")?;
+        return Err(e).context("no se pudo escribir el ejecutable nuevo");
+    }
+    Ok(())
 }
 
 /// Instalador de Inno Setup en silencio. `/actualizar=1` hace que vuelva a abrir
@@ -547,6 +657,34 @@ mod tests {
         assert_eq!(r.asset.unwrap().name, "ReflexMirror-windows-x64-portable.zip");
         let r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::Other, "ReflexMirror", "v").unwrap();
         assert!(!r.can_install());
+    }
+
+    #[test]
+    fn installed_and_writable_updates_silently() {
+        let mut r = newer_release(gh("v0.2.0", Some(D)), "0.1.1", Install::WindowsInstalled, "ReflexMirror", "v").unwrap();
+        assert!(r.installs_silently());
+        // Si ya se intentó y no salió, se pregunta.
+        r.tried = true;
+        assert!(!r.installs_silently() && r.can_install());
+        assert_eq!(r.asset.unwrap().name, "ReflexMirror-windows-x64-portable.zip");
+    }
+
+    #[test]
+    fn overwrites_when_it_is_closed() {
+        let dir = std::env::temp_dir().join(format!("reflex-poner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("ReflexMirror.exe");
+        std::fs::write(&exe, "version vieja, mas larga").unwrap();
+        overwrite(&exe, b"nueva", Duration::ZERO).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"nueva");
+        assert!(may_write(&exe));
+        assert!(overwrite(&dir.join("no-existe"), b"x", Duration::ZERO).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        // El de esta prueba está abierto: se puede cambiar, pero no ahora.
+        let me = std::env::current_exe().unwrap();
+        #[cfg(windows)]
+        assert!(may_write(&me) && overwrite(&me, b"x", Duration::ZERO).is_err());
+        let _ = me;
     }
 
     #[test]

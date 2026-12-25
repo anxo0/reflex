@@ -3088,6 +3088,8 @@ impl DeskApp {
     /// una llamada en marcha; el instalado pregunta en el pie, porque Windows pide permiso.
     fn run_update(&mut self, ctx: &egui::Context) {
         use crate::update::Stage;
+        // Si alguien llama con la descarga a medias, el reinicio espera a que se cuelgue.
+        self.updater.set_idle(self.call.is_idle());
         match self.updater.stage() {
             Stage::Available(rel) if self.call.is_idle() && rel.installs_silently() => self.updater.install(ctx),
             Stage::Restarting => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -3112,7 +3114,7 @@ impl DeskApp {
         }
         match self.updater.stage() {
             Stage::Available(rel) if self.call.is_idle() && !rel.installs_silently() => Some(UpdateLine::Available { version: rel.version.clone(), installs: rel.can_install() }),
-            Stage::Downloading { version, progress } => Some(UpdateLine::Downloading { version, progress }),
+            Stage::Downloading { version, progress } if self.call.is_idle() => Some(UpdateLine::Downloading { version, progress }),
             Stage::Failed { error, .. } => Some(UpdateLine::Failed { error }),
             _ => None,
         }

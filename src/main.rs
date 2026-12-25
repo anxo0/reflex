@@ -23,6 +23,14 @@ mod video;
 mod window;
 
 fn main() -> eframe::Result<()> {
+    // Recién descargado para actualizar: se pone en su sitio y abre el instalado.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == update::PUT_IN_PLACE) {
+        if let Some(target) = args.next() {
+            let _ = update::put_in_place(std::path::Path::new(&target));
+        }
+        return Ok(());
+    }
     if !instance::acquire() {
         return Ok(()); // ya hay un Reflex Mirror abierto: se le ha pedido que se muestre
     }
