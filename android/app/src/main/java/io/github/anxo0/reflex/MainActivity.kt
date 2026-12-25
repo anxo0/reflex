@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private var pending: Triple<List<Pc>, String, String>? = null
 
     private val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        Updater.hold = false
         val p = pending ?: return@registerForActivityResult
         pending = null
         if (r.resultCode == Activity.RESULT_OK && r.data != null) {
@@ -55,6 +56,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
+        Updater.init(application)
         enableEdgeToEdge()
         discovery = Discovery(this)
         setContent {
@@ -73,6 +75,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (pending == null) Updater.hold = false
         discovery.start()
     }
 
@@ -118,6 +121,7 @@ class MainActivity : ComponentActivity() {
     fun connect(pcs: List<Pc>, code: String, mode: String) {
         message = ""
         pending = Triple(pcs, code, mode)
+        Updater.hold = true
         val needed = buildList {
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
             if (Prefs.audio && Build.VERSION.SDK_INT >= 29) add(Manifest.permission.RECORD_AUDIO)
@@ -139,6 +143,7 @@ class MainActivity : ComponentActivity() {
 
     /** Abre el ajuste de Reflex dentro de Accesibilidad; si el móvil no lo deja, la lista general. */
     fun openControlSetting() {
+        Updater.hold = true
         controlHelp = false
         val component = ComponentName(this, ControlService::class.java).flattenToString()
         val direct = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
@@ -152,6 +157,7 @@ class MainActivity : ComponentActivity() {
 
     /** Información de la app, donde está «Permitir ajustes restringidos» (menú ⋮). */
     fun openAppInfo() {
+        Updater.hold = true
         controlHelp = false
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }

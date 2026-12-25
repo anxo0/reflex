@@ -67,6 +67,7 @@ import io.github.anxo0.reflex.Pc
 import io.github.anxo0.reflex.Prefs
 import io.github.anxo0.reflex.StreamService
 import io.github.anxo0.reflex.StreamState
+import io.github.anxo0.reflex.Updater
 import io.github.anxo0.reflex.tr
 import kotlinx.coroutines.delay
 
@@ -183,6 +184,24 @@ private fun HomeScreen(a: MainActivity) {
                 fontSize = 15.sp, lineHeight = 22.sp, color = cs.onSurfaceVariant,
             )
         }
+        val update = Updater.state
+        if (update is Updater.State.Ready && update.step != Updater.Step.Leave) {
+            val allow = update.step == Updater.Step.Allow
+            Group {
+                Row2(
+                    tr("Nueva versión: ${update.version}", "New version: ${update.version}"),
+                    if (allow) tr("Deja que Reflex Mirror instale apps y se actualizará sola. Solo esta vez.", "Let Reflex Mirror install apps and it will update by itself. Only this once.")
+                    else tr("Android te pedirá que lo confirmes", "Android will ask you to confirm"),
+                    null,
+                    onClick = null,
+                ) {
+                    Button(onClick = { if (allow) Updater.allow(a) else Updater.installNow(a) }) {
+                        Text(if (allow) tr("Permitir", "Allow") else tr("Actualizar", "Update"))
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
         Row(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(tr("En tu red", "On your network"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = cs.primary, modifier = Modifier.weight(1f))
             Text(tr("Buscando…", "Searching…"), fontSize = 13.sp, color = cs.onSurfaceVariant)
@@ -220,6 +239,16 @@ private fun HomeScreen(a: MainActivity) {
             tr("Reflex Mirror es libre y no tiene límite de tiempo. Solo se ve el móvil en el PC mientras tú lo envías.", "Reflex Mirror is free and has no time limit. Your phone only shows on the PC while you send it."),
             fontSize = 12.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 24.dp),
         )
+        // Como en el PC: la versión a la izquierda y cómo va la actualización a la derecha.
+        Row(Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("${tr("Versión", "Version")} ${a.version}", fontSize = 12.sp, lineHeight = 17.sp, color = cs.onSurfaceVariant)
+            val note = when (update) {
+                is Updater.State.Downloading -> tr("Actualizando a la ${update.version}", "Updating to ${update.version}") + " · ${(update.progress * 100).toInt()} %"
+                is Updater.State.Ready -> if (update.step != Updater.Step.Leave) "" else tr("La ${update.version} se instala al salir de la app", "${update.version} installs when you leave the app")
+                Updater.State.Idle -> ""
+            }
+            Text(note, fontSize = 12.sp, lineHeight = 17.sp, color = cs.primary, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+        }
     }
 }
 

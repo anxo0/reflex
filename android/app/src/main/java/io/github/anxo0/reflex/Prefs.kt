@@ -23,6 +23,8 @@ object Prefs {
     /** 0 automático, 1 español, 2 inglés. */
     var lang by mutableIntStateOf(0); private set
     var lastPc by mutableStateOf(""); private set
+    /** La versión que Android no dejó instalar sin preguntar. */
+    var updateAsk = ""; private set
 
     fun init(c: Context) {
         sp = c.getSharedPreferences("reflex", Context.MODE_PRIVATE)
@@ -33,6 +35,7 @@ object Prefs {
         theme = sp.getInt("theme", 0)
         lang = sp.getInt("lang", 0)
         lastPc = sp.getString("last_pc", "") ?: ""
+        updateAsk = sp.getString("update_ask", "") ?: ""
     }
 
     /** Identificador de esta instalación: el PC lo recuerda para no volver a preguntar. */
@@ -45,6 +48,7 @@ object Prefs {
     fun saveKeepScreen(v: Boolean) { keepScreen = v; sp.edit().putBoolean("keep_screen", v).apply() }
     fun saveTheme(v: Int) { theme = v; sp.edit().putInt("theme", v).apply() }
     fun saveLang(v: Int) { lang = v; sp.edit().putInt("lang", v).apply() }
+    fun saveUpdateAsk(v: String) { updateAsk = v; sp.edit().putString("update_ask", v).apply() }
     fun saveLastPc(v: String) { lastPc = v; sp.edit().putString("last_pc", v).apply() }
 
     /** Lado mayor del vídeo (0: el de la pantalla). */

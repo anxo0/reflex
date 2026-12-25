@@ -123,6 +123,8 @@ If the sound stays on the iPhone, it chose another output: Bluetooth headphones,
 
 Reflex Mirror checks GitHub for a newer release when it opens and every 6 hours after that. On Windows it updates by itself: it downloads the new version, checks it against the SHA-256 that GitHub publishes for the file and opens again, never while you are mirroring a phone. If you update from 0.1.9 or earlier, that first time you click **Update** and Windows asks for permission. On Linux and macOS, Home shows the new version and opens the release page. Set `REFLEX_NO_UPDATE=1` to turn the check off.
 
+The Android app updates itself too. It downloads the new version when you open it, checks its SHA-256 and installs it when you leave the app, never while it is sending the screen. On Android 12 or newer you allow Reflex Mirror to install apps once, and after that it does not ask again unless Android requires it. On Android 8 to 11 the system asks you to confirm each update. Version 0.1.11 and earlier do not have this: install the next APK by hand once.
+
 Only one Reflex Mirror runs at a time: opening it again brings the open window to the front. Otherwise two AirPlay receivers would show up on the iPhone.
 
 ### Controls

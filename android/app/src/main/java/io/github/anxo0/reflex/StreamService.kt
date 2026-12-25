@@ -377,6 +377,7 @@ class StreamService : Service() {
 
     override fun onDestroy() {
         running = false
+        Updater.left()
         super.onDestroy()
     }
 }
