@@ -66,6 +66,26 @@ pub struct Shared {
     pub game: crate::game_mouse::Game,
     /// Ayudado: la copia con permisos de administrador, si se han dado.
     admin: Mutex<Option<std::sync::Arc<crate::admin::AdminLink>>>,
+    /// Ayudado: las apps a pantalla completa, que salen como una pantalla más.
+    #[cfg(target_os = "macos")]
+    spaces: Mutex<Spaces>,
+}
+
+/// Lo que se espera a que macOS llegue al escritorio pedido. Al volver de una app pasa de uno en
+/// uno, y mientras tanto se marca el pedido y no los del camino.
+#[cfg(target_os = "macos")]
+const GOING: Duration = Duration::from_secs(8);
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Spaces {
+    numbers: crate::mac::spaces::Numbers,
+    /// Los escritorios la última vez que se miró.
+    seen: Vec<crate::mac::spaces::Space>,
+    /// Las que se han mandado, detrás de las pantallas y en este orden.
+    sent: Vec<crate::mac::spaces::Space>,
+    /// Al que se está pasando: la lista ya sale con él marcado.
+    going: Option<(u64, Instant)>,
 }
 
 /// Pantallas del PC ayudado, para elegir cuál se ve.
@@ -244,9 +264,91 @@ impl Shared {
     /// hilo de red, sin esperar a que la ventana se repinte (minimizada puede no hacerlo).
     fn switch_screen(&self, i: usize) {
         let _guard = self.switching.lock().unwrap();
+        #[cfg(target_os = "macos")]
+        let i = self.choose_space(i);
         let Some((n, m)) = self.allowed_monitors().get(i).cloned() else { return };
         if self.monitor().as_ref() != Some(&m) {
             self.show(n, m);
+        }
+    }
+
+    /// Ayudado: la lista de pantallas para el otro PC, si ve `m`.
+    fn screens_message(&self, m: &Monitor) -> Vec<u8> {
+        let list = self.allowed_monitors();
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut screens = screens_of(&list, m);
+        #[cfg(target_os = "macos")]
+        self.add_spaces(&list, m, &mut screens);
+        encode_screens(&screens)
+    }
+
+    /// Las apps a pantalla completa de las pantallas que se comparten. Pasar a una cambia lo
+    /// que ve la persona de este Mac: solo salen si el otro puede usar el ratón y el teclado.
+    #[cfg(target_os = "macos")]
+    fn add_spaces(&self, list: &[(usize, Monitor)], m: &Monitor, screens: &mut Screens) {
+        let mut s = self.spaces.lock().unwrap();
+        s.sent.clear();
+        if !self.control.load(Ordering::Relaxed) {
+            return;
+        }
+        let all = crate::capture::monitors();
+        let spaces = crate::mac::spaces::list(&all);
+        let going = s.going.filter(|(id, since)| since.elapsed() < GOING && spaces.iter().any(|x| x.id == *id && !x.shown));
+        s.going = going;
+        let going = going.map(|g| g.0);
+        for (n, space) in s.numbers.update(&spaces, all.len()) {
+            let Some((_, on)) = list.iter().find(|(_, x)| crate::capture::display_id(x) == Some(space.display)) else { continue };
+            if on == m && going.map_or(space.shown, |id| id == space.id) {
+                screens.current = screens.list.len();
+            }
+            screens.list.push(ScreenInfo { width: on.width, height: on.height, primary: false, n });
+            s.sent.push(space);
+        }
+        s.seen = spaces;
+    }
+
+    /// El otro PC pide la `i` de la lista que se le mandó. Si es una app a pantalla completa,
+    /// se pasa a ella; si es una pantalla que está con una, a su escritorio. Devuelve la
+    /// pantalla que hay que enseñar.
+    #[cfg(target_os = "macos")]
+    fn choose_space(&self, i: usize) -> usize {
+        let list = self.allowed_monitors();
+        let mut s = self.spaces.lock().unwrap();
+        if !self.control.load(Ordering::Relaxed) {
+            return i;
+        }
+        let spaces = crate::mac::spaces::list(&crate::capture::monitors());
+        let (to, i) = match i.checked_sub(list.len()) {
+            Some(full) => {
+                let Some(space) = s.sent.get(full) else { return i };
+                let Some(on) = list.iter().position(|(_, m)| crate::capture::display_id(m) == Some(space.display)) else { return i };
+                (Some(space.id), on)
+            }
+            None => {
+                let display = list.get(i).and_then(|(_, m)| crate::capture::display_id(m));
+                let in_app = spaces.iter().any(|x| Some(x.display) == display && x.shown && x.app.is_some());
+                (display.filter(|_| in_app).and_then(|d| crate::mac::spaces::desktop_of(&spaces, d)), i)
+            }
+        };
+        if let Some(to) = to {
+            crate::logs::log("Pantallas: se pasa a otra app a pantalla completa o al escritorio");
+            s.going = Some((to, Instant::now()));
+            crate::mac::spaces::go(to);
+        }
+        i
+    }
+
+    /// Si se ha abierto o cerrado una app a pantalla completa, o se ha pasado a otra.
+    #[cfg(target_os = "macos")]
+    fn check_spaces(&self) {
+        if !self.control.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut s = self.spaces.lock().unwrap();
+        // Si no ha llegado a donde iba, se dice dónde está de verdad.
+        let late = s.going.take_if(|(_, since)| since.elapsed() >= GOING).is_some();
+        if late || s.seen != crate::mac::spaces::list(&crate::capture::monitors()) {
+            self.screens_changed.store(true, Ordering::Release);
         }
     }
 
@@ -411,7 +513,7 @@ pub struct SessionIo {
     listening: Option<bool>,
     /// Que ayuda: última vez que se avisó de que el puntero puede ir aparte.
     said_can: Option<Instant>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pointer: Option<crate::cursor::Watch>,
     #[cfg(windows)]
     blocked_told: Option<Instant>,
@@ -437,6 +539,8 @@ impl SessionIo {
                 }
             }
             ClipboardEvent::TooBig { .. } => notices.notice(tr("Lo que has copiado es demasiado grande para pasarlo al otro PC (más de 1 MB).", "What you copied is too large to share with the other PC (over 1 MB).")),
+            #[cfg(target_os = "macos")]
+            ClipboardEvent::Refused => notices.notice(tr("macOS no deja pasar lo que copias al otro PC. Se permite en los Ajustes de Reflex Desk.", "macOS isn't letting you share what you copy with the other PC. You can allow it in Reflex Desk's Settings.")),
         }) {
             Ok(c) => Some(Arc::new(c)),
             Err(e) => {
@@ -444,6 +548,11 @@ impl SessionIo {
                 None
             }
         };
+        // Lo que se cortó en la conexión anterior no cuenta para esta.
+        #[cfg(target_os = "macos")]
+        if role == Role::Helped {
+            crate::mac::access::set_stopped(false);
+        }
         let injector = (role == Role::Helped).then(|| {
             let mut i = Injector::new();
             i.set_enabled(shared.control.load(Ordering::Relaxed));
@@ -491,7 +600,7 @@ impl SessionIo {
             sound_in,
             listening: None,
             said_can: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             pointer: None,
             #[cfg(windows)]
             blocked_told: None,
@@ -579,7 +688,7 @@ impl DataHook for SessionIo {
             Role::Helped => {
                 if crate::cursor::decode_can(data) {
                     // Lo repite mientras no le llegue la forma: se manda todo otra vez.
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     {
                         self.pointer = None;
                     }
@@ -605,7 +714,7 @@ impl DataHook for SessionIo {
                     self.shared.switch_screen(i);
                     // La lista de pantallas sale ya con la nueva marcada.
                     if let Some(m) = self.shared.monitor() {
-                        reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+                        reply.push((Channel::Ctl, self.shared.screens_message(&m)));
                     }
                     return true;
                 }
@@ -672,7 +781,7 @@ impl DataHook for SessionIo {
         }
         if self.role != Role::Helped {
             // Se repite hasta que contesta: el primero puede llegar antes de tiempo.
-            if crate::cursor::SUPPORTED && self.said_can.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            if crate::cursor::DRAWS && self.said_can.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                 let answered = self.shared.remote_pointer.lock().unwrap().shape.is_some();
                 self.said_can = Some(Instant::now() + if answered { Duration::from_secs(3600) } else { Duration::ZERO });
                 if !answered {
@@ -681,9 +790,9 @@ impl DataHook for SessionIo {
             }
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         INPUT.at("mirar el puntero");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.shared.pointer_apart.load(Ordering::Relaxed) {
             if let Some(m) = self.shared.monitor() {
                 self.pointer.get_or_insert_with(crate::cursor::Watch::new).tick(&m, reply);
@@ -696,10 +805,12 @@ impl DataHook for SessionIo {
             self.last_screen_check = Instant::now();
             INPUT.at("mirar las pantallas");
             self.shared.check_screen();
+            #[cfg(target_os = "macos")]
+            self.shared.check_spaces();
         }
         if self.shared.screens_changed.swap(false, Ordering::AcqRel) {
             if let Some(m) = self.shared.monitor() {
-                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+                reply.push((Channel::Ctl, self.shared.screens_message(&m)));
             }
         }
         #[cfg(windows)]
@@ -741,14 +852,14 @@ impl DataHook for SessionIo {
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
             if let Some(m) = self.shared.monitor() {
-                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+                reply.push((Channel::Ctl, self.shared.screens_message(&m)));
             }
         } else if self.announced_at.elapsed() >= Duration::from_secs(2) {
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
             // Las pantallas van con los permisos: si se conecta o quita una, llega sola.
             if let Some(m) = self.shared.monitor() {
-                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+                reply.push((Channel::Ctl, self.shared.screens_message(&m)));
             }
         }
         if self.last_injector_tick.elapsed() >= Duration::from_secs(1) {
@@ -775,7 +886,7 @@ mod tests {
     #[test]
     fn el_ayudado_ignora_permisos_ajenos() {
         let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: true, clipboard: true, audio: true }), &mut reply));
         assert_eq!(io.perms(), Permissions { control: false, clipboard: false, audio: false });
@@ -874,7 +985,7 @@ mod tests {
         let (link, mut far) = crate::admin::AdminLink::fake();
         shared.set_admin(link.clone());
         // Sin inyector: la prueba no toca el ratón de verdad.
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         let mut line = || {
             let mut l = String::new();
@@ -913,7 +1024,7 @@ mod tests {
         // Se mira lo que llega a la copia elevada: así la prueba no mueve el ratón.
         let (link, mut far) = crate::admin::AdminLink::fake();
         shared.set_admin(link);
-        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut line = || {
             let mut l = String::new();
             far.read_line(&mut l).unwrap();
@@ -951,7 +1062,7 @@ mod tests {
     #[test]
     fn el_que_ayuda_apunta_los_permisos() {
         let shared = Shared::new(Permissions { control: true, clipboard: true, audio: true });
-        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(windows)] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let mut io = SessionIo { role: Role::Helper, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
         let mut reply = Vec::new();
         assert!(io.on_data(Channel::Ctl, &encode_perms(Permissions { control: false, clipboard: true, audio: true }), &mut reply));
         assert_eq!(shared.remote_perms(), Some(Permissions { control: false, clipboard: true, audio: true }));
@@ -966,5 +1077,26 @@ mod tests {
         assert!(InputEvent::decode(&m).is_none() && decode_perms(&m).is_none() && decode_choose(&m).is_none());
         assert!(clipboard::decode(&m).is_none() && crate::sound::decode_packet(&m).is_none() && !crate::cursor::decode_can(&m));
         assert!(!crate::sound::decode_short(&encode_perms(Permissions { control: true, clipboard: true, audio: true })));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn el_puntero_va_aparte_si_el_otro_lo_pide() {
+        let Some(m) = crate::capture::monitors().first().cloned() else { return };
+        let shared = Shared::new(Permissions { control: false, clipboard: false, audio: false });
+        shared.set_monitor(Some(m));
+        let mut io = SessionIo { role: Role::Helped, shared: shared.clone(), injector: None, _watch: None, turn: Turn::default(), clip: None, reasm: Reassembler::default(), announced: None, announced_at: Instant::now(), last_injector_tick: Instant::now(), last_screen_check: Instant::now(), sound_out: None, sound_in: None, listening: None, said_can: None, #[cfg(any(windows, target_os = "macos"))] pointer: None, #[cfg(windows)] blocked_told: None, #[cfg(target_os = "linux")] _share: None };
+        let (mut far, mut reply) = (crate::cursor::Remote::default(), Vec::new());
+        assert!(!shared.pointer_apart.load(Ordering::Relaxed));
+        assert!(io.on_data(Channel::Ctl, &crate::cursor::encode_can(), &mut reply));
+        assert!(shared.pointer_apart.load(Ordering::Relaxed));
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(5));
+            io.tick(&mut reply);
+        }
+        reply.iter().for_each(|(_, d)| {
+            far.on_data(d);
+        });
+        assert!(far.place.is_some());
     }
 }

@@ -622,6 +622,7 @@ mod tests {
     ///   sonido ha llegado y `tono 3` manda 3 segundos de un pitido.
     /// - `espera 1.5`, `mueve 0.5 0.5`, `clic`, `pulsa`, `suelta`, `rueda -120`, `tecla 27` (en hexadecimal;
     ///   `e53` si es extendida; varias juntas con `+`), `copia texto`, `foto x.png`.
+    /// - `pantallas`: dice cuáles hay y cuál se ve; `pantalla 2` pide la 2.
     #[test]
     #[ignore]
     fn pc_de_mentira() {
@@ -744,6 +745,14 @@ mod tests {
                     let f = shown.frame.as_ref().expect("no ha llegado ninguna imagen");
                     image::save_buffer(rest, &f.pixels, f.width as u32, f.height as u32, image::ColorType::Rgba8).unwrap();
                     println!("FOTO {} de {}x{}", shown.seq, f.width, f.height);
+                    let far = c.io.as_ref().unwrap().remote_pointer.lock().unwrap();
+                    println!("PUNTERO {:?} en {:?}", far.shape, far.place);
+                }
+                "pantallas" => println!("PANTALLAS {:?}", c.io.as_ref().unwrap().screens().map(|s| (s.list.iter().map(|x| x.n).collect::<Vec<_>>(), s.number(s.current)))),
+                "pantalla" => {
+                    let n: usize = rest.parse().unwrap();
+                    let s = c.io.as_ref().unwrap().screens().expect("no ha llegado la lista");
+                    c.choose_screen((0..s.list.len()).find(|i| s.number(*i) == n).expect("no hay esa pantalla"));
                 }
                 "" => {}
                 other => panic!("no conozco «{other}»"),

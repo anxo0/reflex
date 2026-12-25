@@ -184,6 +184,7 @@ pub fn yuv420_to_rgba(y: &[u8], u: &[u8], v: &[u8], (w, h): (usize, usize), (ys,
 fn interleave(u: &[u8], v: &[u8], out: &mut [u8]) {
     let n = u.len();
     assert!(v.len() == n && out.len() == n * 2);
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
     let mut done = 0;
     #[cfg(target_arch = "x86_64")]
     while done + 16 <= n {

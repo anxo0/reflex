@@ -5,6 +5,10 @@
 mod win;
 #[cfg(windows)]
 pub use self::win::{Capturer, GpuFrame, cursor_shape, dxgi_monitors, monitors};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::{Capturer, GpuFrame, SoundStream, display_id, monitors};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -30,10 +34,10 @@ pub struct Monitor {
     pub primary: bool,
 }
 
-/// Lo que da la captura: en memoria, o sin salir de la tarjeta gráfica (solo Windows).
+/// Lo que da la captura: en memoria, o sin salir de la tarjeta gráfica (Windows y Mac).
 pub enum Shot<'a> {
     Mem(&'a Frame),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Gpu(&'a GpuFrame),
 }
 

@@ -20,6 +20,10 @@ mod win_mouse;
 pub use self::win_mouse::{Area, MouseCapture, set_window};
 #[cfg(windows)]
 pub use self::win::{KeyboardCapture, attach_window};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::KeyboardCapture;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

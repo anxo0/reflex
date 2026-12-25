@@ -17,6 +17,24 @@ pub enum ShareState {
 /// Si en este sistema la persona tiene que confirmar además en el aviso del escritorio.
 pub const SYSTEM_ASKS: bool = cfg!(target_os = "linux");
 
+/// Si las teclas le llegan también a la ventana de la app: las que van al otro PC y las que
+/// vienen de él. En Windows el gancho de teclado se las queda antes.
+pub const KEYS_REACH_WINDOW: bool = !cfg!(windows);
+
+/// Si los atajos que se queda el sistema necesitan un permiso para llegar al otro PC.
+pub fn shortcuts_need_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    return !crate::mac::access::accessibility();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Abre la página del sistema donde se da ese permiso.
+pub fn ask_shortcuts_permission() {
+    #[cfg(target_os = "macos")]
+    crate::mac::access::ask_accessibility();
+}
+
 pub fn share_state() -> ShareState {
     #[cfg(target_os = "linux")]
     {
@@ -27,7 +45,16 @@ pub fn share_state() -> ShareState {
             State::Idle | State::Asking => ShareState::Asking,
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        use crate::mac::access;
+        match (access::stopped(), access::screen()) {
+            (true, _) => ShareState::Refused,
+            (_, false) => ShareState::Asking,
+            _ => ShareState::Ready { control: access::accessibility() },
+        }
+    }
+    #[cfg(windows)]
     ShareState::Ready { control: true }
 }
 
@@ -39,16 +66,55 @@ pub fn share_without_screen() -> bool {
     false
 }
 
+/// Si faltan permisos de macOS que la persona tiene que dar en Ajustes del Sistema: para
+/// enseñar la pantalla y para dejar usar el ratón y el teclado.
+pub fn missing_permissions() -> (bool, bool) {
+    #[cfg(target_os = "macos")]
+    return (!crate::mac::access::screen(), !crate::mac::access::accessibility());
+    #[cfg(not(target_os = "macos"))]
+    (false, false)
+}
+
+/// Si macOS pregunta cada vez que se comparte lo copiado, o ya no lo deja.
+pub fn clipboard_asks() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::clipboard::asks_every_time();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+pub fn ask_clipboard_permission() {
+    #[cfg(target_os = "macos")]
+    crate::mac::access::open_clipboard_page();
+}
+
+/// Solo hace falta en Mac.
+#[cfg(not(target_os = "macos"))]
+pub fn reopen_after_exit() {}
+
 /// Vuelve a sacar el aviso del sistema.
 pub fn ask_share_again() {
     #[cfg(target_os = "linux")]
     crate::linux::portal::retry();
+    #[cfg(target_os = "macos")]
+    {
+        use crate::mac::access;
+        match (access::stopped(), access::screen()) {
+            (true, _) => access::set_stopped(false),
+            (_, false) => access::ask_screen(),
+            _ => access::ask_accessibility(),
+        }
+    }
 }
 
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
 pub use self::win::{AUTOSTART_NAME, no_window_border, os_version, pc_name, refresh_autostart, set_autostart, start_menu_shortcut};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::{AUTOSTART_NAME, no_window_border, os_version, pc_name, refresh_autostart, reopen_after_exit, set_autostart, start_menu_shortcut};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

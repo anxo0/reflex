@@ -16,6 +16,10 @@ use crate::input::{InputEvent, MouseButton};
 mod win;
 #[cfg(windows)]
 pub use self::win::{MouseWatch, blocked_note, who_moves};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::MouseWatch;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

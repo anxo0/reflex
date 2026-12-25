@@ -67,8 +67,8 @@ impl Channel {
     }
 }
 
-/// Envío sin cola (ver `pace.rs`). De momento solo en Windows.
-const FAST: bool = cfg!(windows);
+/// Envío sin cola (ver `pace.rs`). De momento solo en Windows y en Mac.
+const FAST: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Lo que va en `data` de la oferta.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -399,7 +399,16 @@ fn grow_buffers(sock: &UdpSocket) {
             unsafe { setsockopt(sock.as_raw_socket() as _, SOL_SOCKET, opt, (&raw const size).cast(), 4) };
         }
     }
-    #[cfg(not(windows))]
+    // En Mac el de recibir ya es grande, pero el de enviar es de 9 KB.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let size: libc::c_int = 2 << 20;
+        for opt in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
+            unsafe { libc::setsockopt(sock.as_raw_fd(), libc::SOL_SOCKET, opt, (&raw const size).cast(), 4) };
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = sock;
 }
 

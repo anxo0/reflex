@@ -130,6 +130,8 @@ pub struct DeskApp {
     packages: Vec<&'static str>,
     /// Último aviso de ventana de administrador sin cerrar (sesión).
     session_warning: Option<String>,
+    /// Ya se ha contestado al aviso del permiso para los atajos (ver `platform`).
+    shortcuts_answered: bool,
     /// Última imagen de la pantalla de cada equipo (`None`: no hay).
     thumbs: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     /// Menú de los tres puntos abierto: equipo, posición y fotograma en que se abrió.
@@ -219,7 +221,11 @@ impl DeskApp {
         if std::env::args().any(|a| a == crate::platform::AT_START) {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
-        if store.settings.autostart && !cfg!(debug_assertions) {
+        #[cfg(target_os = "macos")]
+        let misplaced = crate::update::mac::misplaced();
+        #[cfg(not(target_os = "macos"))]
+        let misplaced = false;
+        if store.settings.autostart && !cfg!(debug_assertions) && !misplaced {
             crate::platform::refresh_autostart();
         }
         let view = if cfg!(debug_assertions) && std::env::var("REFLEX_DESK_VISTA").is_ok_and(|v| v == "ajustes") { View::Settings } else { View::Home };
@@ -249,7 +255,7 @@ impl DeskApp {
             request_h: 0.0,
             confirm_new_code: false,
             adding: None,
-            notices: debug_notice(),
+            notices: if misplaced { vec![move_me()] } else { debug_notice() },
             copied_at: None,
             updater: crate::update::Updater::start(cc.egui_ctx.clone()),
             started: Instant::now(),
@@ -275,6 +281,7 @@ impl DeskApp {
             #[cfg(not(target_os = "linux"))]
             packages: Vec::new(),
             session_warning: None,
+            shortcuts_answered: false,
             thumbs: Default::default(),
             menu: None,
             renaming: None,
@@ -343,7 +350,7 @@ impl eframe::App for DeskApp {
         use egui::Event as E;
         let helped = matches!(self.call.state, State::Live { role: Role::Helped, .. });
         let sending = self.remote_input.keyboard.as_ref().is_some_and(|k| k.is_active());
-        if crate::platform::SYSTEM_ASKS && (helped || sending) {
+        if crate::platform::KEYS_REACH_WINDOW && (helped || sending) {
             raw.events.retain(|e| !matches!(e, E::Key { .. } | E::Text(_) | E::Ime(_) | E::Copy | E::Cut | E::Paste(_)));
         }
     }
@@ -360,6 +367,8 @@ impl eframe::App for DeskApp {
             self.numbers.keys().for_each(|n| crate::overlay::hide_overlay(&number_title(*n)));
         }
         self.pump(ctx);
+        #[cfg(target_os = "macos")]
+        crate::overlay::keep_in_front(matches!(self.call.state, State::Incoming { .. } | State::Connecting { role: Role::Helped, .. } | State::Live { role: Role::Helped, .. }));
         // Con la ventana minimizada, `ui` no se entera de que la sesión acabó.
         if !matches!(self.call.state, State::Live { role: Role::Helper, .. }) {
             self.remote_input.stop(None);
@@ -393,6 +402,8 @@ impl eframe::App for DeskApp {
 
         if helped_live {
             self.panel_view(ui, &p, &mut acts);
+            #[cfg(target_os = "macos")]
+            crate::input_inject::note_free(self.panel_free.iter().map(|r| [r.min.x, r.min.y, r.width(), r.height()]).collect());
             if self.store.settings.show_frame && !crate::platform::SYSTEM_ASKS {
                 self.control_frame(&ctx, &p);
             }
@@ -1229,6 +1240,9 @@ impl DeskApp {
                     let text = if perms.control { tr("Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla y activa el interruptor que permite controlarla.", "Your system will ask you to confirm. Select the screen and turn on the switch that allows remote control.") } else { tr("Al aceptar, tu sistema te pedirá confirmarlo: marca la pantalla que quieres enseñar.", "Your system will ask you to confirm. Select the screen you want to share.") };
                     ui.add(egui::Label::new(ui::job(&[Run(text, font(14.0, Weight::Regular), p.on_brand_soft)], w)).wrap());
                 }
+                if let Some(text) = missing_permissions_note(perms.control) {
+                    ui.add(egui::Label::new(ui::job(&[Run(text, font(14.0, Weight::Regular), p.on_brand_soft)], w)).wrap());
+                }
                 let note = if perms.control { tr("Al aceptar, Windows te pedirá confirmarlo", "Windows will ask you to confirm") } else { tr("Necesita el ratón y el teclado", "Requires mouse and keyboard control") };
                 if crate::admin::NEEDED {
                     ui::ask_group(ui, p, w, if small { 50.0 } else { 60.0 }, &mut [ui::Ask { on: ask_admin, icon: Icon::Shield, text: tr("Puede usar ventanas de administrador", "Use administrator windows"), note, enabled: perms.control }]);
@@ -1747,6 +1761,13 @@ impl DeskApp {
                 if ui::edge_tab(ui, p, area, n.kind, n.icon, &n.text, true) {
                     self.notices.pop();
                 }
+            } else if control && !self.shortcuts_answered && crate::platform::shortcuts_need_permission() {
+                let text = tr("Cmd+Tab y otros atajos de macOS se quedan en este Mac. Para mandarlos al otro PC, falta un permiso.", "Cmd+Tab and other macOS shortcuts stay on this Mac. Sending them to the other PC needs a permission.");
+                let (open, close) = ui::edge_tab_action(ui, p, area, ToastKind::Normal, Icon::Info, text, Some(tr("Abrir Ajustes", "Open Settings")), true);
+                if open {
+                    crate::platform::ask_shortcuts_permission();
+                }
+                self.shortcuts_answered = open || close;
             } else if remote_perms.is_some() && !control {
                 ui::edge_tab(ui, p, area, ToastKind::Normal, Icon::Eye, tr("Solo puedes ver. No te han dejado usar el ratón ni el teclado.", "View only. You haven't been given mouse and keyboard control."), false);
             }
@@ -2309,6 +2330,11 @@ impl DeskApp {
             return;
         }
         let outer = ctx.input(|i| i.viewport().outer_rect);
+        // En Mac aún puede medir lo de antes de ser el panel, y volvería a aquel sitio.
+        if cfg!(target_os = "macos") && outer.is_some_and(|r| r.width() > PANEL_SIZE.x + 1.0) {
+            ctx.request_repaint();
+            return;
+        }
         let up = h - self.panel_h;
         self.panel_h = h;
         ctx.send_viewport_cmd(C::MinInnerSize(vec2(PANEL_SIZE.x, h)));
@@ -2402,7 +2428,7 @@ impl DeskApp {
                 let y = r.top() + 76.0;
                 let share = crate::platform::share_state();
                 if !matches!(share, crate::platform::ShareState::Ready { .. }) {
-                    self.share_view(ui, p, Rect::from_min_max(pos2(x, y), pos2(x + w, r.bottom() - 90.0)), share);
+                    self.share_view(ui, p, Rect::from_min_max(pos2(x, y), pos2(x + w, r.bottom() - 90.0)), share, acts);
                 } else {
                 // Permisos: cada uno es un bloque que se pulsa.
                 let half = (w - 8.0) / 2.0;
@@ -2410,6 +2436,14 @@ impl DeskApp {
                 if share == (crate::platform::ShareState::Ready { control: true }) {
                     let note = if perms.control { tr("Puede usarlos", "Allowed") } else { tr("Solo puede mirar", "View only") };
                     ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut perms.control, Icon::Cursor, tr("Ratón y teclado", "Mouse and keyboard"), note);
+                } else if cfg!(target_os = "macos") {
+                    // Falta un permiso que se da en Ajustes: con el color de un botón, para que se vea.
+                    let mut idle = true;
+                    ui::permission_tile(ui, p, tile(x, y, w, 76.0), &mut idle, Icon::Cursor, tr("Falta el permiso del ratón y teclado", "Mouse and keyboard need permission"), tr("Pulsa y activa Reflex Desk en la lista", "Click and turn on Reflex Desk in the list"));
+                    if !idle {
+                        perms.control = true;
+                        crate::platform::ask_share_again();
+                    }
                 } else {
                     // Se compartió la pantalla sin activar el control en el aviso del sistema.
                     let mut on = false;
@@ -2447,7 +2481,7 @@ impl DeskApp {
         }
         if perms != self.call.perms {
             let was = self.call.perms;
-            let other = crate::platform::SYSTEM_ASKS && crate::input_inject::remote_click_recent();
+            let other = crate::platform::KEYS_REACH_WINDOW && crate::input_inject::remote_click_recent();
             perms.control = by_other(was.control, perms.control, other, &mut false);
             perms.clipboard = by_other(was.clipboard, perms.clipboard, other, &mut self.off_by_other.0);
             perms.audio = by_other(was.audio, perms.audio, other, &mut self.off_by_other.1);
@@ -2461,7 +2495,10 @@ impl DeskApp {
     /// Mientras el sistema no da su permiso: qué hay que hacer en su aviso, y volver a
     /// pedirlo. Aceptarlo sin marcar ninguna pantalla lo deja sin contestar para siempre,
     /// así que el botón está desde el principio.
-    fn share_view(&mut self, ui: &mut Ui, p: &Palette, area: Rect, state: crate::platform::ShareState) {
+    fn share_view(&mut self, ui: &mut Ui, p: &Palette, area: Rect, state: crate::platform::ShareState, acts: &mut Vec<Act>) {
+        if cfg!(target_os = "macos") {
+            return self.share_view_mac(ui, p, area, state, acts);
+        }
         let refused = state == crate::platform::ShareState::Refused;
         let again = !refused && crate::platform::share_without_screen();
         let title = if refused { tr("No se comparte la pantalla", "Your screen isn't being shared") } else if again { tr("No marcaste ninguna pantalla", "No screen selected") } else { tr("Confirma en el aviso de tu sistema", "Confirm in your system's prompt") };
@@ -2475,6 +2512,36 @@ impl DeskApp {
         let again = Button::new(tr("Volver a pedirlo", "Ask again"), Variant::Primary).wide(inner.width());
         if again.show_at(ui, p, pos2(inner.left(), inner.bottom() - 44.0)).clicked() {
             crate::platform::ask_share_again();
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+
+    /// Lo mismo en Mac: falta el permiso de Grabación de pantalla, que se da en Ajustes, o la
+    /// persona ha dejado de compartir desde la barra de menús.
+    fn share_view_mac(&mut self, ui: &mut Ui, p: &Palette, area: Rect, state: crate::platform::ShareState, acts: &mut Vec<Act>) {
+        let stopped = state == crate::platform::ShareState::Refused;
+        let title = if stopped { tr("No se comparte la pantalla", "Your screen isn't being shared") } else { tr("Falta un permiso de macOS", "macOS needs your permission") };
+        let body = if stopped {
+            tr("Has dejado de compartirla desde la barra de menús. Puedes volver a compartirla o cortar.", "You stopped sharing from the menu bar. Share it again or disconnect.")
+        } else {
+            tr("En Ajustes, activa Reflex Desk en Grabación de pantalla. Si ya lo está, reabre la app: se cortará la conexión y tendrán que volver a llamarte.", "In Settings, turn on Reflex Desk under Screen Recording. If it's already on, reopen the app: this disconnects them and they'll need to call again.")
+        };
+        ui.painter().rect_filled(area, CornerRadius::same(20), p.peer_slot);
+        let inner = area.shrink(18.0);
+        let mut c = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+        c.add(egui::Label::new(ui::job(&[Run(title, font(16.0, Weight::Semibold), p.on_peer)], inner.width())).wrap());
+        c.add_space(8.0);
+        c.add(egui::Label::new(ui::job(&[Run(body, font(14.0, Weight::Regular), p.on_peer)], inner.width())).wrap());
+        let y = inner.bottom() - 44.0;
+        let half = (inner.width() - 8.0) / 2.0;
+        let main = if stopped { Button::new(tr("Volver a compartir", "Share again"), Variant::Primary).wide(inner.width()) } else { Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Primary).wide(half) };
+        if main.show_at(ui, p, pos2(inner.left(), y)).clicked() {
+            crate::platform::ask_share_again();
+        }
+        if !stopped && Button::new(tr("Reabrir", "Reopen"), Variant::Quiet).wide(half).show_at(ui, p, pos2(inner.left() + half + 8.0, y)).clicked() {
+            acts.push(Act::HangUp);
+            crate::platform::reopen_after_exit();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
@@ -2608,7 +2675,7 @@ impl DeskApp {
             list.clear(); // allí no se pueden poner ventanas encima (ver `overlay`)
         }
         self.numbers.retain(|n, _| list.iter().any(|s| s.n == *n));
-        let ppp = ctx.pixels_per_point();
+        let ppp = crate::overlay::scale(ctx.pixels_per_point());
         for s in list {
             let id = egui::ViewportId::from_hash_of(("reflex-desk-numero", s.n));
             // Nace fuera de la vista: Windows la abre con un fondo blanco.
@@ -2643,8 +2710,9 @@ impl DeskApp {
             let (fill, ink) = if s.shown { (p.action, p.plug_btn_ink) } else { (p.peer_slot, p.on_peer) };
             ctx.show_viewport_deferred(id, builder, move |ui, _| {
                 // En píxeles físicos, con la escala de su propia pantalla.
-                let size = NUMBER_SIZE * ui.ctx().pixels_per_point();
-                let bottom = s.monitor.top + s.monitor.height as i32 - (40.0 * ui.ctx().pixels_per_point()) as i32;
+                let scale = crate::overlay::scale(ui.ctx().pixels_per_point());
+                let size = NUMBER_SIZE * scale;
+                let bottom = s.monitor.top + s.monitor.height as i32 - (40.0 * scale) as i32;
                 crate::overlay::place_overlay(&number_title(s.n), s.monitor.left, bottom - size.y as i32, size.x as i32, size.y as i32);
                 egui::CentralPanel::no_frame().frame(egui::Frame::NONE).show(ui, |ui| {
                     let r = ui.ctx().content_rect();
@@ -2668,7 +2736,7 @@ impl DeskApp {
         let State::Live { remote, .. } = &self.call.state else { return };
         let name = self.name_of(&remote.code, &remote.name);
         let control = self.call.perms.control;
-        let ppp = ctx.pixels_per_point();
+        let ppp = crate::overlay::scale(ctx.pixels_per_point());
         // La pantalla que se envía puede cambiar si el otro PC elige otra.
         if let Some(m) = self.call.io.as_ref().and_then(|io| io.monitor()) {
             self.sent_monitor = Some(m);
@@ -2711,8 +2779,10 @@ impl DeskApp {
         let (fill, ink) = (p.brand_screen, p.on_brand);
         ctx.show_viewport_deferred(egui::ViewportId::from_hash_of("reflex-desk-marco"), builder, move |ui, _| {
             // La pantalla se mira aquí y no al crear la ventana: puede haber cambiado.
+            let mut gap = 0.0;
             if let Some(m) = io.as_ref().and_then(|io| io.monitor()).or_else(|| sent.clone()) {
                 crate::overlay::place_frame(&m);
+                gap = crate::overlay::top_gap(&m);
                 let wait = crate::overlay::SETTLE.saturating_sub(since.elapsed());
                 if wait.is_zero() {
                     crate::overlay::fade_overlay(crate::overlay::FRAME_TITLE, 1.0);
@@ -2726,7 +2796,7 @@ impl DeskApp {
                 painter.rect_stroke(r, 0.0, egui::Stroke::new(8.0, fill), egui::StrokeKind::Inside);
                 let f = font_tab.clone();
                 let tw = ui::text_size(ui, &tab, &f).x;
-                let t = Rect::from_min_size(pos2(r.center().x - (tw + 48.0) / 2.0, r.top()), vec2(tw + 48.0, 40.0));
+                let t = Rect::from_min_size(pos2(r.center().x - (tw + 48.0) / 2.0, r.top() + gap), vec2(tw + 48.0, 40.0));
                 painter.rect_filled(t, CornerRadius { nw: 0, ne: 0, sw: 20, se: 20 }, fill);
                 painter.text(t.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, &tab, f, ink);
             });
@@ -2901,6 +2971,28 @@ impl DeskApp {
                 s.accept = A::Never;
                 changed = true;
             }
+            let (screen, control) = crate::platform::missing_permissions();
+            if screen {
+                setting_row(ui, p, panel_w, tr("Permiso para enseñar la pantalla", "Permission to share the screen"), tr("Sin él, quien entre no ve nada. Después hay que reabrir Reflex Desk.", "Without it, others can't see anything. Reopen Reflex Desk afterwards."), |ui| {
+                    if Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Quiet).show(ui, p).clicked() {
+                        crate::platform::ask_share_again();
+                    }
+                });
+            }
+            if control {
+                setting_row(ui, p, panel_w, tr("Permiso para el ratón y el teclado", "Permission for mouse and keyboard"), tr("Sin él, quien entre solo puede mirar. Activa Reflex Desk en la lista que se abre.", "Without it, others can only watch. Turn on Reflex Desk in the list that opens."), |ui| {
+                    if Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Quiet).show(ui, p).clicked() {
+                        crate::platform::ask_shortcuts_permission();
+                    }
+                });
+            }
+            if crate::platform::clipboard_asks() {
+                setting_row(ui, p, panel_w, tr("Permiso para el portapapeles", "Permission for the clipboard"), tr("Para que lo que copies pase al otro PC sin que macOS pregunte cada vez, elige «Permitir» en Reflex Desk.", "To share what you copy without macOS asking every time, choose “Allow” for Reflex Desk."), |ui| {
+                    if Button::new(tr("Abrir Ajustes", "Open Settings"), Variant::Quiet).show(ui, p).clicked() {
+                        crate::platform::ask_clipboard_permission();
+                    }
+                });
+            }
         });
 
         section(ui, p, tr("Conexiones rápidas", "Quick connections"), tr("Los equipos que aparecen en el inicio.", "The PCs on your home screen."), two_cols, panel_w, false, |ui| {
@@ -3012,6 +3104,16 @@ fn row(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui)) {
     add(&mut c);
     let h = (c.min_rect().height() + 24.0).max(68.0);
     ui.allocate_exact_size(vec2(w - 56.0, h), Sense::hover());
+}
+
+/// Lo que macOS va a pedir al aceptar, si falta algún permiso.
+fn missing_permissions_note(control: bool) -> Option<&'static str> {
+    match crate::platform::missing_permissions() {
+        (true, no_control) if no_control && control => Some(tr("Este Mac aún no tiene permiso para enseñar la pantalla ni para que otro lo use. Al aceptar te diremos dónde darlo.", "This Mac doesn't have permission yet to share its screen or let others use it. After you accept, we'll show you where to allow it.")),
+        (true, _) => Some(tr("Este Mac aún no tiene permiso para enseñar la pantalla. Al aceptar te diremos dónde darlo.", "This Mac doesn't have permission yet to share its screen. After you accept, we'll show you where to allow it.")),
+        (false, true) if control => Some(tr("Para usar el ratón y el teclado falta un permiso de macOS. Al aceptar te diremos dónde darlo.", "Mouse and keyboard control needs a macOS permission. After you accept, we'll show you where to allow it.")),
+        _ => None,
+    }
 }
 
 /// Fila de ajuste con título y nota a la izquierda y el control a la derecha.
@@ -3162,6 +3264,12 @@ impl DeskApp {
             }
         });
     }
+}
+
+/// En Mac, si se ha abierto desde el `.dmg`.
+fn move_me() -> Notice {
+    let text = tr("Arrastra Reflex Desk a Aplicaciones y ábrelo ahí.", "Drag Reflex Desk to Applications and open it there.");
+    Notice { text: text.into(), kind: ToastKind::Warn, icon: Icon::TriangleAlert, until: Instant::now() + Duration::from_secs(600) }
 }
 
 pub fn duration_text(seconds: u64) -> String {

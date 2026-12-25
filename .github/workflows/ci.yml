@@ -5,8 +5,8 @@ name: CI
 #   de Linux y macOS, con sus SHA-256 en las notas. Es siempre la «Latest».
 #   Los nombres no llevan la versión: los botones del README enlazan a
 #   releases/latest/download/<nombre> y el actualizador los busca tal cual (src/update.rs).
-# - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. ReflexDesk.exe, compilado en Windows, y
-#   ReflexDesk-linux-x64, en Ubuntu. Su versión está en src/desk/VERSION y tiene que coincidir con el tag.
+# - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. ReflexDesk.exe, compilado en Windows,
+#   ReflexDesk-linux-x64, en Ubuntu, y ReflexDesk-macos-arm64.dmg, en Mac. Su versión está en src/desk/VERSION y tiene que coincidir con el tag.
 on:
   push:
     branches: [main]
@@ -67,7 +67,7 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
-      # El de Linux lo compila el job desk-linux (en macOS se compila, pero no hace nada).
+      # El de Linux lo compila el job desk-linux, y el de Mac, desk-mac: aquí solo se prueban.
       - name: Reflex Desk (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -311,6 +311,97 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload reflex-desk-latest ReflexDesk-linux-x64 --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Reflex Desk para Mac: la app dentro de un .dmg. En main y en los PR sale con firma local,
+  # para probar que se empaqueta. Las versiones publicadas van firmadas y con el visto bueno de
+  # Apple: sin eso macOS no deja abrirla sin más, y olvida los permisos en cada versión. Por eso,
+  # si faltan los secretos, en un tag falla este job (los de Windows y Linux siguen):
+  #   MACOS_CERT_P12_B64, MACOS_CERT_PASS: el certificado «Developer ID Application» y su contraseña.
+  #   MACOS_NOTARY_KEY_B64, MACOS_NOTARY_KEY_ID, MACOS_NOTARY_ISSUER: clave de App Store Connect.
+  desk-mac:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/reflex-desk-v')
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versión
+        if: startsWith(github.ref, 'refs/tags/reflex-desk-v')
+        run: |
+          v="${GITHUB_REF_NAME#reflex-desk-v}"
+          if [ "$(cat src/desk/VERSION)" != "$v" ]; then echo "src/desk/VERSION no es $v"; exit 1; fi
+      - name: Certificado
+        if: startsWith(github.ref, 'refs/tags/reflex-desk-v')
+        env:
+          CERT_B64: ${{ secrets.MACOS_CERT_P12_B64 }}
+          CERT_PASS: ${{ secrets.MACOS_CERT_PASS }}
+          NOTARY_B64: ${{ secrets.MACOS_NOTARY_KEY_B64 }}
+          NOTARY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          for v in CERT_B64 CERT_PASS NOTARY_B64 NOTARY_ID NOTARY_ISSUER; do
+            if [ -z "${!v}" ]; then echo "Falta un secreto para firmar la app de Mac ($v)"; exit 1; fi
+          done
+          keychain="$RUNNER_TEMP/firma.keychain-db"
+          pass="$(uuidgen)"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          echo "$CERT_B64" | base64 -d > "$RUNNER_TEMP/firma.p12"
+          security import "$RUNNER_TEMP/firma.p12" -k "$keychain" -P "$CERT_PASS" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/firma.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          sign="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ { print $2; exit }')"
+          if [ -z "$sign" ]; then echo "El certificado no es «Developer ID Application»"; exit 1; fi
+          echo "$NOTARY_B64" | base64 -d > "$RUNNER_TEMP/notaria.p8"
+          xcrun notarytool store-credentials reflex-desk --key "$RUNNER_TEMP/notaria.p8" --key-id "$NOTARY_ID" --issuer "$NOTARY_ISSUER" --keychain "$keychain"
+          rm "$RUNNER_TEMP/notaria.p8"
+          { echo "FIRMA=$sign"; echo "NOTARIA=reflex-desk"; echo "LLAVERO=$keychain"; } >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desk-mac
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --bin ReflexDesk
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # Solo puede pedir librerías que trae cualquier Mac.
+      - name: Comprobar y empaquetar
+        run: |
+          if otool -L target/release/ReflexDesk | tail -n +2 | grep -vE '^[[:space:]]+(/System/Library/|/usr/lib/)'; then echo "El ejecutable necesita librerías de más"; exit 1; fi
+          if ! vtool -show-build target/release/ReflexDesk | grep -q 'minos 13.0'; then echo "No es para macOS 13"; exit 1; fi
+          assets/mac/empaquetar.sh target/release/ReflexDesk .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReflexDesk-macos-arm64.dmg
+          path: ReflexDesk-macos-arm64.dmg
+
+  # Añade el de Mac a la release. Espera al de Linux porque los dos escriben en las notas, pero
+  # se publica aunque ese falle.
+  desk-mac-publish:
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/reflex-desk-v') && needs.desk.result == 'success' && needs.desk-mac.result == 'success' }}
+    needs: [desk, desk-mac, desk-linux-publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ReflexDesk-macos-arm64.dmg
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          make_latest: false
+          append_body: true
+          body: |
+
+            **macOS 13 or newer, Apple silicon (beta):** download `ReflexDesk-macos-arm64.dmg`, open it and drag Reflex Desk to Applications. It updates itself too.
+
+            **macOS 13 o posterior, con chip de Apple (beta):** descarga `ReflexDesk-macos-arm64.dmg`, ábrelo y arrastra Reflex Desk a Aplicaciones. También se actualiza solo.
+          files: ReflexDesk-macos-arm64.dmg
+      - name: Último .dmg en reflex-desk-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload reflex-desk-latest ReflexDesk-macos-arm64.dmg --clobber --repo "$GITHUB_REPOSITORY"
 
   # Al publicar una versión, cuando ya está todo subido: los SHA-256 de cada archivo al final
   # de las notas (las notas que hubiera se conservan; si se repite, se reemplaza la lista).

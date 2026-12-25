@@ -17,6 +17,10 @@ pub use self::relative::can_reach;
 mod win;
 #[cfg(windows)]
 pub use self::win::{EXTRA_INFO, Injector, panel_guard};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use self::mac::{Injector, OURS, note_free, panel_guard};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -148,7 +152,7 @@ fn note_point(x: i32, y: i32) {
 }
 
 /// Último sitio al que el otro PC llevó el ratón.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn last_point() -> Option<(i32, i32)> {
     *LAST_POINT.lock().unwrap()
 }

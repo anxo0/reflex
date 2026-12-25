@@ -88,15 +88,17 @@ mod imp {
     }
 }
 
-/// En Linux, un socket del usuario. De momento solo en Reflex Desk.
-#[cfg(target_os = "linux")]
+/// En Linux y Mac, un socket del usuario. De momento solo en Reflex Desk.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod imp {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::time::{Duration, Instant};
 
     pub fn acquire(wait: Duration) -> bool {
         let tag = crate::app_id::get().instance_tag;
-        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| tag.starts_with("ReflexDesk")) else { return true };
+        // En Mac la carpeta temporal ya es de cada usuario.
+        let dir = if cfg!(target_os = "macos") { Some(std::env::temp_dir().into_os_string()) } else { std::env::var_os("XDG_RUNTIME_DIR") };
+        let Some(dir) = dir.filter(|_| tag.starts_with("ReflexDesk")) else { return true };
         let path = std::path::PathBuf::from(dir).join(format!("{tag}.sock"));
         let end = Instant::now() + wait;
         // Conectarse ya le pide a la otra que se muestre.
@@ -118,7 +120,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod imp {
     pub fn acquire(_wait: std::time::Duration) -> bool {
         true

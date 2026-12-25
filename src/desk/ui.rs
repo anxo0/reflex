@@ -855,7 +855,15 @@ pub enum ToastKind {
 /// Aviso dentro de una sesión: una pestaña pegada al borde de abajo, como la del marco
 /// que ve la otra persona. Devuelve si se pulsó su aspa.
 pub fn edge_tab(ui: &mut Ui, p: &Palette, area: Rect, kind: ToastKind, ic: Icon, text: &str, closable: bool) -> bool {
-    let close_w = if closable { 40.0 } else { 18.0 };
+    edge_tab_action(ui, p, area, kind, ic, text, None, closable).1
+}
+
+/// Como [`edge_tab`], con un botón. Devuelve si se pulsó el botón y si se pulsó el aspa.
+#[allow(clippy::too_many_arguments)]
+pub fn edge_tab_action(ui: &mut Ui, p: &Palette, area: Rect, kind: ToastKind, ic: Icon, text: &str, action: Option<&str>, closable: bool) -> (bool, bool) {
+    let action = action.map(|t| (t, text_size(ui, t, &font(14.0, Weight::Semibold)).x + 28.0));
+    let action_w = action.map_or(0.0, |(_, w)| w);
+    let close_w = action_w + if closable { 40.0 } else { 18.0 };
     let galley = ui.fonts_mut(|f| f.layout_job(job(&[Run(text, font(14.0, Weight::Medium), p.toast_ink)], (area.width() - 80.0 - 44.0 - close_w).clamp(120.0, 620.0))));
     let size = vec2(44.0 + galley.size().x + close_w, (galley.size().y + 18.0).max(38.0));
     let rect = Rect::from_min_size(pos2((area.center().x - size.x / 2.0).round(), area.bottom() - size.y), size);
@@ -868,8 +876,19 @@ pub fn edge_tab(ui: &mut Ui, p: &Palette, area: Rect, kind: ToastKind, ic: Icon,
     };
     icon(ui.painter(), ic, Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(16.0, 16.0)), color);
     ui.painter().galley(pos2(rect.left() + 44.0, rect.center().y - galley.size().y / 2.0), galley, p.toast_ink);
+    let mut acted = false;
+    if let Some((t, w)) = action {
+        let end = rect.right() - if closable { 36.0 } else { 6.0 };
+        let r = Rect::from_center_size(pos2(end - w / 2.0, rect.center().y), vec2(w - 8.0, 28.0));
+        let resp = ui.interact(r, ui.scope_id().with("accion-pestaña"), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(14), p.toast_action.gamma_multiply(0.2));
+        }
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, t, font(14.0, Weight::Semibold), p.toast_action);
+        acted = resp.clicked();
+    }
     if !closable {
-        return false;
+        return (acted, false);
     }
     let x = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(28.0, 28.0));
     let resp = ui.interact(x, ui.scope_id().with("cerrar-pestaña"), Sense::click()).on_hover_text(tr("Cerrar", "Close"));
@@ -877,7 +896,7 @@ pub fn edge_tab(ui: &mut Ui, p: &Palette, area: Rect, kind: ToastKind, ic: Icon,
         ui.painter().rect_filled(x, CornerRadius::same(14), p.toast_action.gamma_multiply(0.2));
     }
     icon(ui.painter(), Icon::X, Rect::from_center_size(x.center(), vec2(12.0, 12.0)), p.toast_ink);
-    resp.clicked()
+    (acted, resp.clicked())
 }
 
 /// Tarjeta flotante con sombra (paneles, tarjetas de aviso).

@@ -327,8 +327,10 @@ impl Drop for LoopbackCapture {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 type CaptureStream = cpal::Stream;
+#[cfg(target_os = "macos")]
+type CaptureStream = crate::capture::SoundStream;
 
 /// En Linux la captura y la reproducción van en un hilo, que termina al soltar esto.
 #[cfg(target_os = "linux")]
@@ -476,7 +478,17 @@ fn capture_thread(shared: &CaptureShared, mut encoder: OpusEncoder, on_packet: &
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// En Mac, con ScreenCaptureKit y el permiso de la pantalla. No por cpal, que pide otro.
+#[cfg(target_os = "macos")]
+fn open_capture() -> Result<OpenCapture> {
+    let (tx, rx) = mpsc::channel();
+    let broken = Arc::new(AtomicBool::new(false));
+    let stream = crate::capture::SoundStream::open(SAMPLE_RATE, tx, broken.clone())?;
+    log("Sonido: capturando la salida del Mac");
+    Ok(OpenCapture { _stream: stream, rx, broken, resampler: Resampler::new(SAMPLE_RATE as f64, SAMPLE_RATE as f64) })
+}
+
+#[cfg(windows)]
 fn open_capture() -> Result<OpenCapture> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or_else(|| anyhow!("no hay dispositivo de salida de audio"))?;
@@ -501,7 +513,7 @@ fn open_capture() -> Result<OpenCapture> {
     Ok(OpenCapture { _stream: stream, rx, broken, resampler: Resampler::new(rate, SAMPLE_RATE as f64) })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 fn build_capture<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
