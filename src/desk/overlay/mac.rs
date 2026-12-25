@@ -5,11 +5,12 @@
 //! las quita de la imagen, con la lista de `windows`.
 
 use std::sync::Mutex;
+use std::time::Duration;
 
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSScreen, NSWindow, NSWindowCollectionBehavior};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSScreen, NSWindow, NSWindowCollectionBehavior};
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -117,21 +118,40 @@ pub fn top_gap(m: &Monitor) -> f32 {
 
 /// Pone la ventana de la app delante de las demás y en todos los escritorios, aunque se esté
 /// usando otra app: mientras alguien quiere entrar o está dentro. Con `false`, como estaba.
+///
+/// Mientras tanto la app no sale en el Dock: macOS solo deja poner ventanas encima de otra app a
+/// pantalla completa a los programas que no salen. Sin esto, ahí no se vería ni que hay alguien
+/// dentro ni cómo cortar.
 pub fn keep_in_front(on: bool) {
     static NOW: Mutex<bool> = Mutex::new(false);
+    /// Lo que tarda macOS en enterarse de que ya no sale en el Dock. Lo que se pida antes no cuenta.
+    const SETTLE: Duration = Duration::from_millis(400);
     if std::mem::replace(&mut *NOW.lock().unwrap(), on) == on {
         return;
     }
-    with_window("Reflex Desk", move |_, w| {
+    with_window("Reflex Desk", move |mtm, w| {
+        let app = NSApplication::sharedApplication(mtm);
         let everywhere = NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary;
-        let now = w.collectionBehavior();
-        w.setCollectionBehavior(if on { (now & !NSWindowCollectionBehavior::FullScreenPrimary) | everywhere } else { (now & !everywhere) | NSWindowCollectionBehavior::FullScreenPrimary });
-        w.setLevel(if on { 3 } else { 0 });
         if on {
+            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            w.setLevel(3);
             if w.isMiniaturized() {
                 w.deminiaturize(None);
             }
             w.orderFrontRegardless();
+            std::thread::spawn(move || {
+                std::thread::sleep(SETTLE);
+                with_window("Reflex Desk", move |_, w| {
+                    if *NOW.lock().unwrap() {
+                        w.setCollectionBehavior((w.collectionBehavior() & !NSWindowCollectionBehavior::FullScreenPrimary) | everywhere);
+                        w.orderFrontRegardless();
+                    }
+                });
+            });
+        } else {
+            w.setCollectionBehavior((w.collectionBehavior() & !everywhere) | NSWindowCollectionBehavior::FullScreenPrimary);
+            w.setLevel(0);
+            app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         }
     });
 }

@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CGPoint, CGRect};
@@ -30,6 +31,35 @@ const NOTCH: i32 = 120;
 /// Dos clics seguidos en el mismo sitio son un doble clic.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_AREA: i32 = 4;
+
+/// Cada movimiento que llega. Sirve para dejar de empujar el borde en cuanto hay otro.
+static MOVES: AtomicU32 = AtomicU32::new(0);
+
+/// Si ese punto está en el borde de la pantalla.
+fn on_edge((x, y): (i32, i32), m: &Monitor) -> bool {
+    x <= m.left || y <= m.top || x >= m.left + m.width as i32 - 1 || y >= m.top + m.height as i32 - 1
+}
+
+/// El Dock escondido, y la barra de menús con una app a pantalla completa, salen al insistir
+/// con el ratón contra el borde. El otro equipo solo dice una vez que ha llegado ahí, así que
+/// se insiste por él durante medio segundo, si nadie mueve el ratón mientras tanto.
+fn push_edge(at: (i32, i32), mine: u32) {
+    const EVERY: Duration = Duration::from_millis(16);
+    const TIMES: u32 = 32;
+    std::thread::spawn(move || {
+        let source = CGEventSource::new(CGEventSourceStateID::Private);
+        CGEventSource::set_user_data(source.as_deref(), OURS);
+        for _ in 0..TIMES {
+            std::thread::sleep(EVERY);
+            let now = CGEvent::location(CGEvent::new(None).as_deref());
+            if MOVES.load(Ordering::Acquire) != mine || (now.x - at.0 as f64).abs() > 1.0 || (now.y - at.1 as f64).abs() > 1.0 {
+                return;
+            }
+            let e = CGEvent::new_mouse_event(source.as_deref(), CGEventType::MouseMoved, CGPoint::new(at.0 as f64, at.1 as f64), CGMouseButton::Left);
+            CGEvent::post(CGEventTapLocation::HIDEventTap, e.as_deref());
+        }
+    });
+}
 
 /// Una tecla de este Mac: código, si se pulsa, y si es una repetición.
 type Step = (u16, bool, bool);
@@ -173,6 +203,10 @@ impl Injector {
                 let to = norm_to_pixel(x, y, monitor);
                 note_point(to.0, to.1);
                 self.move_to(to);
+                let mine = MOVES.fetch_add(1, Ordering::AcqRel) + 1;
+                if self.down.is_empty() && self.keys.flags() == 0 && on_edge(to, monitor) {
+                    push_edge(to, mine);
+                }
             }
             // Solo se piden desde Windows (ver `game_mouse`).
             InputEvent::MoveBy { .. } => {}
@@ -216,6 +250,7 @@ impl Injector {
     }
 
     fn button(&mut self, b: MouseButton, down: bool) {
+        MOVES.fetch_add(1, Ordering::AcqRel);
         let (number, press, release, _) = button_types(b);
         // La persona puede haber movido el puntero: el clic va donde lo tiene el otro.
         self.at = LAST_POINT.lock().unwrap().unwrap_or(self.at);
@@ -404,6 +439,13 @@ mod tests {
         assert_eq!((wheel_points(&mut r, 120), wheel_points(&mut r, -240)), (60, -120));
         assert_eq!((wheel_points(&mut r, 1), wheel_points(&mut r, 1)), (0, 1));
         assert_eq!(wheel_points(&mut 0, i32::MAX), 1200);
+    }
+
+    #[test]
+    fn el_borde_de_la_pantalla() {
+        let m = Monitor { name: "x".into(), left: -1920, top: 100, width: 1920, height: 1080, primary: false };
+        assert!(on_edge((-1920, 500), &m) && on_edge((-1, 500), &m) && on_edge((-900, 100), &m) && on_edge((-900, 1179), &m));
+        assert!(!on_edge((-1919, 101), &m) && !on_edge((-2, 1178), &m));
     }
 
     #[test]

@@ -66,6 +66,26 @@ pub struct Shared {
     pub game: crate::game_mouse::Game,
     /// Ayudado: la copia con permisos de administrador, si se han dado.
     admin: Mutex<Option<std::sync::Arc<crate::admin::AdminLink>>>,
+    /// Ayudado: las apps a pantalla completa, que salen como una pantalla más.
+    #[cfg(target_os = "macos")]
+    spaces: Mutex<Spaces>,
+}
+
+/// Lo que se espera a que macOS llegue al escritorio pedido. Al volver de una app pasa de uno en
+/// uno, y mientras tanto se marca el pedido y no los del camino.
+#[cfg(target_os = "macos")]
+const GOING: Duration = Duration::from_secs(8);
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Spaces {
+    numbers: crate::mac::spaces::Numbers,
+    /// Los escritorios la última vez que se miró.
+    seen: Vec<crate::mac::spaces::Space>,
+    /// Las que se han mandado, detrás de las pantallas y en este orden.
+    sent: Vec<crate::mac::spaces::Space>,
+    /// Al que se está pasando: la lista ya sale con él marcado.
+    going: Option<(u64, Instant)>,
 }
 
 /// Pantallas del PC ayudado, para elegir cuál se ve.
@@ -244,9 +264,91 @@ impl Shared {
     /// hilo de red, sin esperar a que la ventana se repinte (minimizada puede no hacerlo).
     fn switch_screen(&self, i: usize) {
         let _guard = self.switching.lock().unwrap();
+        #[cfg(target_os = "macos")]
+        let i = self.choose_space(i);
         let Some((n, m)) = self.allowed_monitors().get(i).cloned() else { return };
         if self.monitor().as_ref() != Some(&m) {
             self.show(n, m);
+        }
+    }
+
+    /// Ayudado: la lista de pantallas para el otro PC, si ve `m`.
+    fn screens_message(&self, m: &Monitor) -> Vec<u8> {
+        let list = self.allowed_monitors();
+        #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+        let mut screens = screens_of(&list, m);
+        #[cfg(target_os = "macos")]
+        self.add_spaces(&list, m, &mut screens);
+        encode_screens(&screens)
+    }
+
+    /// Las apps a pantalla completa de las pantallas que se comparten. Pasar a una cambia lo
+    /// que ve la persona de este Mac: solo salen si el otro puede usar el ratón y el teclado.
+    #[cfg(target_os = "macos")]
+    fn add_spaces(&self, list: &[(usize, Monitor)], m: &Monitor, screens: &mut Screens) {
+        let mut s = self.spaces.lock().unwrap();
+        s.sent.clear();
+        if !self.control.load(Ordering::Relaxed) {
+            return;
+        }
+        let all = crate::capture::monitors();
+        let spaces = crate::mac::spaces::list(&all);
+        let going = s.going.filter(|(id, since)| since.elapsed() < GOING && spaces.iter().any(|x| x.id == *id && !x.shown));
+        s.going = going;
+        let going = going.map(|g| g.0);
+        for (n, space) in s.numbers.update(&spaces, all.len()) {
+            let Some((_, on)) = list.iter().find(|(_, x)| crate::capture::display_id(x) == Some(space.display)) else { continue };
+            if on == m && going.map_or(space.shown, |id| id == space.id) {
+                screens.current = screens.list.len();
+            }
+            screens.list.push(ScreenInfo { width: on.width, height: on.height, primary: false, n });
+            s.sent.push(space);
+        }
+        s.seen = spaces;
+    }
+
+    /// El otro PC pide la `i` de la lista que se le mandó. Si es una app a pantalla completa,
+    /// se pasa a ella; si es una pantalla que está con una, a su escritorio. Devuelve la
+    /// pantalla que hay que enseñar.
+    #[cfg(target_os = "macos")]
+    fn choose_space(&self, i: usize) -> usize {
+        let list = self.allowed_monitors();
+        let mut s = self.spaces.lock().unwrap();
+        if !self.control.load(Ordering::Relaxed) {
+            return i;
+        }
+        let spaces = crate::mac::spaces::list(&crate::capture::monitors());
+        let (to, i) = match i.checked_sub(list.len()) {
+            Some(full) => {
+                let Some(space) = s.sent.get(full) else { return i };
+                let Some(on) = list.iter().position(|(_, m)| crate::capture::display_id(m) == Some(space.display)) else { return i };
+                (Some(space.id), on)
+            }
+            None => {
+                let display = list.get(i).and_then(|(_, m)| crate::capture::display_id(m));
+                let in_app = spaces.iter().any(|x| Some(x.display) == display && x.shown && x.app.is_some());
+                (display.filter(|_| in_app).and_then(|d| crate::mac::spaces::desktop_of(&spaces, d)), i)
+            }
+        };
+        if let Some(to) = to {
+            crate::logs::log("Pantallas: se pasa a otra app a pantalla completa o al escritorio");
+            s.going = Some((to, Instant::now()));
+            crate::mac::spaces::go(to);
+        }
+        i
+    }
+
+    /// Si se ha abierto o cerrado una app a pantalla completa, o se ha pasado a otra.
+    #[cfg(target_os = "macos")]
+    fn check_spaces(&self) {
+        if !self.control.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut s = self.spaces.lock().unwrap();
+        // Si no ha llegado a donde iba, se dice dónde está de verdad.
+        let late = s.going.take_if(|(_, since)| since.elapsed() >= GOING).is_some();
+        if late || s.seen != crate::mac::spaces::list(&crate::capture::monitors()) {
+            self.screens_changed.store(true, Ordering::Release);
         }
     }
 
@@ -612,7 +714,7 @@ impl DataHook for SessionIo {
                     self.shared.switch_screen(i);
                     // La lista de pantallas sale ya con la nueva marcada.
                     if let Some(m) = self.shared.monitor() {
-                        reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+                        reply.push((Channel::Ctl, self.shared.screens_message(&m)));
                     }
                     return true;
                 }
@@ -703,10 +805,12 @@ impl DataHook for SessionIo {
             self.last_screen_check = Instant::now();
             INPUT.at("mirar las pantallas");
             self.shared.check_screen();
+            #[cfg(target_os = "macos")]
+            self.shared.check_spaces();
         }
         if self.shared.screens_changed.swap(false, Ordering::AcqRel) {
             if let Some(m) = self.shared.monitor() {
-                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+                reply.push((Channel::Ctl, self.shared.screens_message(&m)));
             }
         }
         #[cfg(windows)]
@@ -748,14 +852,14 @@ impl DataHook for SessionIo {
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
             if let Some(m) = self.shared.monitor() {
-                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+                reply.push((Channel::Ctl, self.shared.screens_message(&m)));
             }
         } else if self.announced_at.elapsed() >= Duration::from_secs(2) {
             self.announced_at = Instant::now();
             reply.push((Channel::Ctl, encode_perms(p)));
             // Las pantallas van con los permisos: si se conecta o quita una, llega sola.
             if let Some(m) = self.shared.monitor() {
-                reply.push((Channel::Ctl, encode_screens(&screens_of(&self.shared.allowed_monitors(), &m))));
+                reply.push((Channel::Ctl, self.shared.screens_message(&m)));
             }
         }
         if self.last_injector_tick.elapsed() >= Duration::from_secs(1) {

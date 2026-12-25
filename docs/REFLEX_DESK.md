@@ -77,6 +77,10 @@ Para macOS 13 o posterior en Macs con chip de Apple. Es el mismo programa: las p
 
 Teclas, de un Mac a un PC: Command izquierda es Ctrl, Option es Alt y AltGr, Command derecha es la tecla Windows y Command+Tab es Alt+Tab. De un PC a un Mac: Ctrl izquierda es Command, Ctrl derecha o Windows izquierda es Control y Alt es Option.
 
+Apps a pantalla completa: cada una sale en el selector del otro equipo como una pantalla más, detrás de las de verdad, y al elegirla el Mac pasa a ella (`mac/spaces.rs`). Elegir la pantalla vuelve al escritorio. Solo salen las de las pantallas que se comparten, y solo si el otro puede usar el ratón y el teclado, porque también cambia lo que ve la persona del Mac. La lista de escritorios sale de dos funciones de macOS sin documentar: si faltan, no salen y lo demás sigue igual.
+
+El Dock escondido y la barra de menús de una app a pantalla completa salen al llevar el ratón al borde: `input_inject/mac.rs` insiste medio segundo, que es lo que pide macOS.
+
 Permisos, que da siempre la persona en Ajustes del Sistema:
 
 - **Grabación de pantalla:** para enseñar la pantalla y su sonido. macOS puede pedir que se reabra la app.
@@ -88,7 +92,8 @@ Límites conocidos:
 
 - Solo se comparte texto en el portapapeles. No se manda lo que los gestores de contraseñas marcan como secreto.
 - Si el cortafuegos de macOS bloquea las conexiones entrantes de Reflex Desk, puede no conectar.
-- El panel y el marco pueden no verse encima de otra app a pantalla completa. Siempre se puede cortar desde el aviso de la barra de menús de macOS.
+- Mientras alguien quiere entrar o está dentro, Reflex Desk no sale en el Dock: es lo que pide macOS para que el panel y el marco se vean también encima de una app a pantalla completa. Vuelve al cortar.
+- Las apps a pantalla completa salen en el selector solo con su número: el nombre no va en los mensajes.
 - Con el Mac bloqueado no se manda imagen. Vuelve sola al desbloquearlo.
 - Hay que abrirla desde Aplicaciones: desde el `.dmg` ni se actualiza ni puede abrirse al iniciar sesión.
 - Falta probarla entre dos Macs. Los Macs con Intel no tienen versión.

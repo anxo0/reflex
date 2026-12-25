@@ -89,7 +89,7 @@ pub fn monitors() -> Vec<Monitor> {
 
 const NAME: &str = "pantalla ";
 
-fn display_id(m: &Monitor) -> Option<CGDirectDisplayID> {
+pub fn display_id(m: &Monitor) -> Option<CGDirectDisplayID> {
     m.name.strip_prefix(NAME)?.parse().ok()
 }
 
