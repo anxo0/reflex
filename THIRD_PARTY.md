@@ -20,6 +20,13 @@ El receptor AirPlay (`src/iphone/`) se ha escrito tomando como referencia el com
 
 Las muestras de `src/iphone/aac/testdata/` son una señal de prueba sintética codificada y decodificada con [fdk-aac](https://github.com/mstorsjo/fdk-aac). fdk-aac solo se usó para generarlas: no se incluye ni se enlaza en Reflex.
 
+## Letras incluidas en el repositorio
+
+| Letra | Licencia (texto en `assets/fonts/OFL.txt`) | Origen | Dónde |
+|---|---|---|---|
+| Sora | SIL Open Font License 1.1 | https://github.com/sora-xor/sora-font | `assets/fonts/` |
+| Inter | SIL Open Font License 1.1 | https://github.com/rsms/inter | `assets/fonts/` |
+
 ## Bibliotecas enlazadas
 
 | Biblioteca | Licencia |
