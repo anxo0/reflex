@@ -15,6 +15,7 @@ El servidor de scrcpy se descarga de la release oficial y se verifica con el SHA
 |---|---|---|---|
 | playfair (FairPlay SAP v3) | GPL-3.0 | https://github.com/EstebanKubata/playfair, vía [UxPlay](https://github.com/FDH2/UxPlay) | `src/iphone/fairplay/`: port a Rust; `tables.rs` se genera a partir de sus fuentes |
 | Decodificador AAC de FFmpeg (perfil ELD) | LGPL-2.1+ (usado aquí bajo GPL-3.0, como permite su sección 3) | https://github.com/FFmpeg/FFmpeg (`libavcodec/aac/`, `aactab.c`) | `src/iphone/aac/`: port a Rust; `tables.rs` se genera a partir de `aactab.c` |
+| `lenny-camera-win` (Lenny) | GPL-3.0 | https://github.com/spizganed/Lenny | `apps/webcam/windows-camera/`: la cámara virtual de Reflex Webcam, adaptada de su DLL |
 
 El receptor AirPlay (`src/iphone/`) se ha escrito tomando como referencia el comportamiento de UxPlay (GPL-3.0), RPiPlay (GPL-3.0) y shairplay (LGPL-2.1+). Salvo los ports de playfair y del decodificador AAC de FFmpeg, el código es propio.
 
@@ -26,6 +27,9 @@ Las muestras de `src/iphone/aac/testdata/` son una señal de prueba sintética c
 |---|---|---|---|
 | Sora | SIL Open Font License 1.1 | https://github.com/sora-xor/sora-font | `assets/fonts/` |
 | Inter | SIL Open Font License 1.1 | https://github.com/rsms/inter | `assets/fonts/` |
+| JetBrains Mono | SIL Open Font License 1.1 | https://github.com/JetBrains/JetBrainsMono | `assets/fonts/` |
+
+Los iconos de `assets/webcam/icons/` son de [Lucide](https://github.com/lucide-icons/lucide) (licencia ISC; los que vienen de Feather, MIT, © Cole Bemis).
 
 ## Bibliotecas enlazadas
 
@@ -56,6 +60,15 @@ Las muestras de `src/iphone/aac/testdata/` son una señal de prueba sintética c
 | if-addrs | MIT o BSD 3-Clause |
 | base64 | MIT o Apache-2.0 |
 | Definiciones de NVENC (`nvEncodeAPI.h`), tomadas del crate `nvidia-video-codec-sdk` 0.4.0 | MIT, © NVIDIA Corporation y © 2023 Viliam Vadocz |
+
+### Solo en Reflex Webcam
+
+| Biblioteca | Dónde | Licencia |
+|---|---|---|
+| qrcode (el QR de la página) | `ReflexWebcam.exe` | MIT o Apache-2.0 |
+| str0m y lo que arrastra, y ring: los mismos de la tabla de Reflex Desk | `ReflexWebcam.exe` | Ver arriba |
+| AndroidX y Jetpack Compose, Kotlin | `ReflexWebcam-android.apk` | Apache-2.0 |
+| Astro (solo para construir la página) | `apps/webcam/web/` | MIT |
 
 rustls, rustls-webpki, ring, untrusted, subtle, webpki-roots y base64 también los usa Reflex Mirror a través de `ureq`, e if-addrs a través de `mdns-sd`; se listan aquí porque Reflex Desk depende de ellos directamente.
 

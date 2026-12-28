@@ -69,41 +69,9 @@ pub fn refresh_autostart() {
     });
 }
 
-/// El exe suelto (ni instalado ni portable) se apunta en el menú Inicio, así sale al
-/// buscar «Reflex Desk» en Windows esté donde esté. Se reescribe al abrir, por si el exe
-/// se ha movido; la actualización cambia el exe en el mismo sitio.
+/// El exe suelto se apunta en el menú Inicio (ver `shared/start_menu.rs`).
 pub fn start_menu_shortcut() {
-    if cfg!(debug_assertions) || crate::paths::is_portable() {
-        return;
-    }
-    let Ok(exe) = std::env::current_exe() else { return };
-    let Some(dir) = exe.parent().map(|d| d.to_path_buf()) else { return };
-    if dir.join("unins000.exe").is_file() {
-        return; // instalado: el acceso es del instalador
-    }
-    let Some(programs) = dirs::data_dir().map(|d| d.join(r"Microsoft\Windows\Start Menu\Programs")) else { return };
-    std::thread::spawn(move || {
-        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile};
-        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-        use windows::core::{HSTRING, Interface as _};
-        unsafe {
-            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
-                return;
-            }
-            let r = (|| -> windows::core::Result<()> {
-                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-                link.SetPath(&HSTRING::from(exe.as_path()))?;
-                link.SetWorkingDirectory(&HSTRING::from(dir.as_path()))?;
-                link.SetDescription(&HSTRING::from(tr("Escritorio remoto de la familia Reflex", "Free remote desktop")))?;
-                link.cast::<IPersistFile>()?.Save(&HSTRING::from(programs.join("Reflex Desk.lnk").as_path()), true)?;
-                Ok(())
-            })();
-            if let Err(e) = r {
-                crate::logs::log(format!("No se pudo crear el acceso del menú Inicio: {e}"));
-            }
-            CoUninitialize();
-        }
-    });
+    crate::start_menu::add(tr("Escritorio remoto de la familia Reflex", "Free remote desktop"));
 }
 
 #[cfg(test)]

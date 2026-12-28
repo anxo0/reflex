@@ -31,6 +31,9 @@ mod logs;
 #[path = "../../shared/paths.rs"]
 #[allow(dead_code)] // las rutas de adb y scrcpy son solo de Reflex
 mod paths;
+#[cfg(windows)]
+#[path = "../../shared/start_menu.rs"]
+mod start_menu;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "../../shared/update.rs"]
 #[allow(dead_code)] // compartido con Reflex

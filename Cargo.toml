@@ -21,6 +21,12 @@ path = "apps/mirror/main.rs"
 name = "ReflexDesk"
 path = "apps/desk/main.rs"
 
+# Reflex Webcam: el móvil como cámara del PC (Windows 11 y Ubuntu). La cámara que ven los demás
+# programas es, en Windows, una DLL aparte (apps/webcam/windows-camera/) y, en Ubuntu, un módulo del sistema.
+[[bin]]
+name = "ReflexWebcam"
+path = "apps/webcam/main.rs"
+
 [dependencies]
 aes = "0.9"
 anyhow = "1"
@@ -62,6 +68,8 @@ windows-sys = { version = "0.61", features = [
   "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi",
   # Reflex Desk: búfer de recepción más grande para el vídeo.
   "Win32_Networking_WinSock",
+  # Reflex Webcam: registro de la cámara y qué programa la usa.
+  "Win32_System_Registry", "Win32_Storage_FileSystem",
 ] }
 # Receptor de «Enviar pantalla» (Miracast) y su vídeo por Direct3D.
 windows = { version = "0.62", features = [
@@ -76,17 +84,21 @@ windows = { version = "0.62", features = [
   "Win32_Media_Audio", "Win32_Security", "Win32_System_Threading",
   # Reflex Desk: acceso en el menú Inicio del exe suelto.
   "Win32_UI_Shell",
+  # Reflex Webcam: memoria compartida con la cámara.
+  "Win32_System_Memory", "Win32_Security_Authorization",
 ] }
 windows-future = "0.3"
 str0m = { version = "0.26", default-features = false, features = ["wincrypto"] }
 
-# Reflex Desk, en los sistemas donde funciona.
+# Reflex Desk y Reflex Webcam, en los sistemas donde funcionan.
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 # Sonido del PC controlado en Opus (libopus traducido a Rust, sin compilador de C).
 unsafe-libopus = "0.2"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 base64 = "0.22"
 if-addrs = "0.15"
+# Reflex Webcam: cifrado de la conexión por wifi (ya venía dentro de rustls).
+ring = "0.17"
 
 # Reflex Desk en Linux: permisos del escritorio (portales) por D-Bus.
 [target.'cfg(target_os = "linux")'.dependencies]

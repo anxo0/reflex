@@ -4221,6 +4221,7 @@ dependencies = [
  "qrcode",
  "raw-window-handle",
  "resvg 0.50.0",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
