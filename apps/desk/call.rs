@@ -522,7 +522,7 @@ mod tests {
     use super::*;
 
     /// Llamada completa contra un servidor de verdad. Necesita `npx wrangler dev` en
-    /// `server/` y `REFLEX_DESK_SERVER=ws://127.0.0.1:8787`:
+    /// `apps/desk/server/` y `REFLEX_DESK_SERVER=ws://127.0.0.1:8787`:
     /// `cargo test --bin ReflexDesk -- --ignored llamada_completa`
     #[test]
     #[ignore]

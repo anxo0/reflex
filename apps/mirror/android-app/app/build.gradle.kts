@@ -5,7 +5,7 @@ plugins {
 }
 
 // La versión sale de Cargo.toml para que el PC y la app vayan a la par.
-val reflexVersion: String = rootProject.file("../Cargo.toml").readLines()
+val reflexVersion: String = rootProject.file("../../../Cargo.toml").readLines()
     .first { it.startsWith("version") }.substringAfter('"').substringBefore('"')
 val versionParts = reflexVersion.split('.').map { it.toInt() }
 

@@ -3,7 +3,7 @@
 //! Aquí está lo que funciona en cualquier PC: codificar con OpenH264 por procesador (modo
 //! «contenido de pantalla», sin fotogramas B). En Windows, si se puede, codifica la
 //! tarjeta gráfica (`gpu_encode.rs`) y esto queda de respaldo. Al decodificar se usa la
-//! tarjeta si la hay (`gpu_decode.rs`), y si no OpenH264 (`src/h264.rs`).
+//! tarjeta si la hay (`gpu_decode.rs`), y si no OpenH264 (`shared/h264.rs`).
 
 use anyhow::{Result, anyhow};
 use openh264::OpenH264API;

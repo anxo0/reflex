@@ -2,22 +2,31 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adb;
+#[path = "../../shared/app_id.rs"]
 mod app_id;
 mod android;
 mod app;
 mod audio;
 mod companion;
+#[path = "../../shared/h264.rs"]
 mod h264;
+#[path = "../../shared/i18n.rs"]
 mod i18n;
+#[path = "../../shared/instance.rs"]
 mod instance;
+#[path = "../../src/iphone/mod.rs"]
 mod iphone;
+#[path = "../../shared/logs.rs"]
 mod logs;
 #[cfg(windows)]
+#[path = "../../shared/mf_h264.rs"]
 mod mf_h264;
 mod miracast;
+#[path = "../../shared/paths.rs"]
 mod paths;
 mod recorder;
 mod setup;
+#[path = "../../shared/update.rs"]
 mod update;
 mod video;
 mod window;
@@ -43,7 +52,7 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([440.0, 860.0])
             .with_min_inner_size([360.0, 560.0])
             .with_transparent(true)
-            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).expect("icono válido")),
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon-256.png")).expect("icono válido")),
         // glow: el renderizador que permite ventana transparente en Windows.
         renderer: eframe::Renderer::Glow,
         centered: true,

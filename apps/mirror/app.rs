@@ -131,7 +131,7 @@ const TOOLS_MAX_H: f32 = 760.0;
 
 macro_rules! icon {
     ($name:literal) => {
-        egui::include_image!(concat!("../assets/icons/", $name, ".svg"))
+        egui::include_image!(concat!("../../assets/icons/", $name, ".svg"))
     };
 }
 
@@ -771,7 +771,7 @@ impl ReflexApp {
                 }
                 ui.label(RichText::new(title_text).size(16.0).strong().color(ink()));
             } else {
-                ui.add(egui::Image::new(egui::include_image!("../assets/icon-64.png")).fit_to_exact_size(vec2(26.0, 26.0)));
+                ui.add(egui::Image::new(egui::include_image!("../../assets/icon-64.png")).fit_to_exact_size(vec2(26.0, 26.0)));
                 ui.label(RichText::new("Reflex Mirror").size(18.0).strong().color(accent()));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -797,7 +797,7 @@ impl ReflexApp {
         let (top, logo, gap) = if failed { (8.0, 56.0, 10.0) } else { (40.0, 96.0, 16.0) };
         ui.add_space(top);
         ui.vertical_centered(|ui| {
-            ui.add(egui::Image::new(egui::include_image!("../assets/icon-128.png")).fit_to_exact_size(vec2(logo, logo)));
+            ui.add(egui::Image::new(egui::include_image!("../../assets/icon-128.png")).fit_to_exact_size(vec2(logo, logo)));
             ui.add_space(gap);
             ui.label(RichText::new(t("Te damos la bienvenida", "Welcome")).size(24.0).strong().color(ink()));
             ui.add_space(8.0);
@@ -1572,7 +1572,7 @@ impl ReflexApp {
                     ui.painter().rect_filled(screen, inner_radius, screen_off());
                     let logo = (screen.width() * 0.22).clamp(48.0, 96.0);
                     let c = screen.center();
-                    egui::Image::new(egui::include_image!("../assets/icon-128.png")).paint_at(ui, egui::Rect::from_center_size(c - vec2(0.0, 20.0), vec2(logo, logo)));
+                    egui::Image::new(egui::include_image!("../../assets/icon-128.png")).paint_at(ui, egui::Rect::from_center_size(c - vec2(0.0, 20.0), vec2(logo, logo)));
                     ui.painter().text(c + vec2(0.0, logo / 2.0 + 4.0), egui::Align2::CENTER_TOP, t("Pantalla apagada", "Screen off"), egui::FontId::proportional(15.0), on_bezel());
                 }
             }
@@ -1665,7 +1665,7 @@ impl ReflexApp {
                 SettingsPage::About => {
                     ui.vertical_centered(|ui| {
                         ui.add_space(8.0);
-                        ui.add(egui::Image::new(egui::include_image!("../assets/icon-128.png")).fit_to_exact_size(vec2(72.0, 72.0)));
+                        ui.add(egui::Image::new(egui::include_image!("../../assets/icon-128.png")).fit_to_exact_size(vec2(72.0, 72.0)));
                         ui.add_space(8.0);
                         ui.label(RichText::new("Reflex Mirror").size(22.0).strong().color(ink()));
                         ui.label(RichText::new(format!("{} {} · {} anxo0", t("Versión", "Version"), env!("CARGO_PKG_VERSION"), t("por", "by"))).size(12.0).color(muted()));
@@ -2126,7 +2126,7 @@ impl ReflexApp {
             ui.painter().rect_filled(screen, inner_radius, screen_off());
             let logo = (screen.width() * 0.22).clamp(48.0, 96.0);
             let c = screen.center();
-            egui::Image::new(egui::include_image!("../assets/icon-128.png")).paint_at(ui, egui::Rect::from_center_size(c - vec2(0.0, 20.0), vec2(logo, logo)));
+            egui::Image::new(egui::include_image!("../../assets/icon-128.png")).paint_at(ui, egui::Rect::from_center_size(c - vec2(0.0, 20.0), vec2(logo, logo)));
             ui.painter().text(c + vec2(0.0, logo / 2.0 + 4.0), egui::Align2::CENTER_TOP, t("Pantalla apagada", "Screen off"), egui::FontId::proportional(15.0), on_bezel());
             ui.painter().text(c + vec2(0.0, logo / 2.0 + 26.0), egui::Align2::CENTER_TOP, t("Toca para encenderla", "Click to wake it"), egui::FontId::proportional(12.0), on_bezel_soft());
         }

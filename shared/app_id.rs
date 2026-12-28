@@ -17,7 +17,7 @@ pub struct AppId {
     /// Prefijo de los archivos de la release: `ReflexMirror-windows-x64-setup.exe`, `ReflexDesk.exe`.
     pub asset_prefix: &'static str,
     /// Versión de esta app. Reflex usa la de Cargo.toml; Reflex Desk lleva la suya
-    /// (`src/desk/VERSION`) porque se publica por separado.
+    /// (`apps/desk/VERSION`) porque se publica por separado.
     pub version: &'static str,
     /// Comienzo de los tags de sus releases: `v0.1.8` para Reflex, `reflex-desk-v0.1.9` para Desk.
     pub tag_prefix: &'static str,
@@ -40,7 +40,7 @@ pub const DESK: AppId = AppId {
     log_name: "reflexdesk",
     instance_tag: "ReflexDesk-7C41A9E2",
     asset_prefix: "ReflexDesk",
-    version: include_str!("desk/VERSION"),
+    version: include_str!("../apps/desk/VERSION"),
     tag_prefix: "reflex-desk-v",
 };
 

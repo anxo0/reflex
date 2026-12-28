@@ -1,6 +1,6 @@
 //! Decodificador H.264 de la tarjeta gráfica para quien ayuda.
 //!
-//! Usa el decodificador de Windows como `src/mf_h264.rs`, pero sin sus dos copias: aquí
+//! Usa el decodificador de Windows como `shared/mf_h264.rs`, pero sin sus dos copias: aquí
 //! la imagen (NV12) se copia de la textura del decodificador a una que puede leer el
 //! procesador, y de ahí pasa directa a RGBA. Pasarla a RGB en la tarjeta con su procesador
 //! de vídeo no gana tiempo (hay que traer casi el triple de datos) y mezcla el color de
