@@ -3,6 +3,10 @@ import '../styles/page.css';
 import { texts, type Key } from '../lib/texts';
 import icon from '../../../../../assets/webcam/reflex-webcam-mini.svg?url';
 import iris from '../../../../../assets/webcam/diafragma-a-medias.svg?url';
+import flip from '../../../../../assets/webcam/icons/switch-camera.svg?raw';
+import rotate from '../../../../../assets/webcam/icons/rotate.svg?raw';
+import mirror from '../../../../../assets/webcam/icons/mirror.svg?raw';
+const draw = (svg: string) => svg.replace('#fff', 'currentColor').replace('<svg', '<svg aria-hidden="true"');
 const t = (k: Key) => texts[k][0];
 ---
 <!doctype html>
@@ -37,10 +41,27 @@ const t = (k: Key) => texts[k][0];
     </main>
 
     <main data-screen="live" class="live" hidden>
-      <video playsinline muted autoplay></video>
-      <h1 tabindex="-1" data-t="liveTitle"></h1>
-      <p data-t="liveText"></p>
-      <footer><button data-act="finish" data-t="finish"></button></footer>
+      <div class="view">
+        <video playsinline muted autoplay></video>
+        <button class="zoom" data-act="unzoom" hidden></button>
+        <span class="cap"></span>
+      </div>
+      <h1 tabindex="-1" id="title" data-t="liveTitle"></h1>
+      <div class="row">
+        <p id="text" data-t="liveText"></p>
+        <button class="link" data-act="finish" data-t="finish"></button>
+      </div>
+      <div class="tools" hidden>
+        <button data-act="flip"><i set:html={draw(flip)} /><span data-t="front"></span></button>
+        <button data-act="turn"><i set:html={draw(rotate)} /><span data-t="turn"></span></button>
+        <button class="cover" data-act="cover"><i></i><span data-t="cover"></span></button>
+        <button data-act="mirror"><i set:html={draw(mirror)} /><span data-t="mirror"></span></button>
+        <button data-act="dim">
+          <i><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0M12 4h.01M20 12h.01M12 20h.01M4 12h.01m13.647-5.657h.01m-.01 11.314h.01m-11.324 0h.01m-.01-11.314h.01"></path></svg></i>
+          <span data-t="dim"></span>
+        </button>
+      </div>
+      <button class="night" data-act="light" hidden><strong></strong><span data-t="dimmed"></span></button>
     </main>
 
     <main data-screen="stopped" hidden>
