@@ -46,17 +46,41 @@ function answerOf(pc: Pc): string {
 
 export type End = 'lost' | 'old' | 'bye';
 
+/** Lo que cuenta el PC. `x` e `y` van de -1 a 1: hacia dónde se ha movido la imagen con zoom. */
+export interface Status {
+  covered: boolean;
+  seen: boolean;
+  by: string | null;
+  zoom: number;
+  x: number;
+  y: number;
+  mirror: boolean;
+  turned: number;
+}
+
+export interface Wish {
+  covered?: boolean;
+  zoom?: number;
+  mirror?: boolean;
+  turn?: true;
+}
+
 export class Link {
   private rtc = new RTCPeerConnection({ iceServers: [] });
   private channel = this.rtc.createDataChannel('reflex');
   private over = false;
   private live = false;
   private timer = 0;
+  private way: RTCRtpTransceiver | null = null;
 
   constructor(
     private pc: Pc,
     private stream: MediaStream,
+    /** La cámara que está puesta; null si el móvil solo tiene una. */
+    private front: () => boolean | null,
     private onLive: () => void,
+    private onStatus: (now: Status) => void,
+    private onFlip: (front: boolean) => void,
     private onEnd: (why: End) => void,
   ) {
     this.rtc.onconnectionstatechange = () => this.rtc.connectionState === 'failed' && this.end('lost');
@@ -76,10 +100,11 @@ export class Link {
   private async offer() {
     const track = this.stream.getVideoTracks()[0];
     const way = this.rtc.addTransceiver(track, { direction: 'sendonly', streams: [this.stream], sendEncodings: [{ maxBitrate: 10_000_000 }] });
+    this.way = way;
     const h264 = RTCRtpSender.getCapabilities('video')?.codecs.filter((c) => c.mimeType === 'video/H264') ?? [];
     if (h264.length) way.setCodecPreferences?.(h264);
     await this.rtc.setLocalDescription(await this.rtc.createOffer());
-    this.say({ secret: this.pc.secret, offer: this.rtc.localDescription!.sdp });
+    this.say({ secret: this.pc.secret, offer: this.rtc.localDescription!.sdp, ...this.eye() });
   }
 
   private async hear(data: string | ArrayBuffer) {
@@ -91,11 +116,31 @@ export class Link {
       this.pc.secret = said.again;
       await this.rtc.setRemoteDescription({ type: 'answer', sdp: said.answer });
     }
+    if (said.status) this.onStatus(said.status);
+    if (typeof said.set?.front === 'boolean') this.onFlip(said.set.front);
     if (said.live && !this.live) {
       this.live = true;
       clearTimeout(this.timer);
       this.onLive();
     }
+  }
+
+  private eye() {
+    const front = this.front();
+    return front === null ? {} : { front };
+  }
+
+  /** Decirle al PC qué cámara está puesta. */
+  tell() {
+    this.say(this.eye());
+  }
+
+  wish(wish: Wish) {
+    this.say({ wish });
+  }
+
+  async swap(track: MediaStreamTrack) {
+    await this.way?.sender.replaceTrack(track);
   }
 
   private say(what: object) {

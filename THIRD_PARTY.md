@@ -60,3 +60,5 @@ Las muestras de `src/iphone/aac/testdata/` son una señal de prueba sintética c
 rustls, rustls-webpki, ring, untrusted, subtle, webpki-roots y base64 también los usa Reflex Mirror a través de `ureq`, e if-addrs a través de `mdns-sd`; se listan aquí porque Reflex Desk depende de ellos directamente.
 
 Nota sobre H.264: OpenH264 se compila desde el código fuente. La licencia de patentes de H.264 que paga Cisco solo cubre sus binarios oficiales; quien distribuya Reflex en países con patentes de software debe tenerlo en cuenta.
+
+Los iconos de `assets/webcam/icons/` son de [Lucide](https://github.com/lucide-icons/lucide) (licencia ISC; los que vienen de Feather, MIT, © Cole Bemis).
