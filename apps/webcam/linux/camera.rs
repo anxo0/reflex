@@ -393,10 +393,14 @@ mod tests {
         std::fs::write(&path, "x").unwrap();
         let path = path.canonicalize().unwrap();
         assert!(readers(&path).is_empty());
-        let mut other = std::process::Command::new("sleep").arg("5").stdin(File::open(&path).unwrap()).spawn().unwrap();
+        let mut other = std::process::Command::new("sleep").arg("30").stdin(File::open(&path).unwrap()).spawn().unwrap();
         // El hijo tarda un instante en pasar a ser `sleep`.
-        std::thread::sleep(Duration::from_millis(200));
-        let seen = readers(&path);
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut seen = readers(&path);
+        while seen.len() != 1 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            seen = readers(&path);
+        }
         let _ = other.kill();
         let _ = other.wait();
         std::fs::remove_file(&path).unwrap();

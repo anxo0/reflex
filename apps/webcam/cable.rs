@@ -1192,8 +1192,11 @@ mod tests {
         let b = listener.accept().unwrap().0;
         assert!(!waiting(&b));
         a.write_all(&[1]).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(waiting(&b));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !waiting(&b) {
+            assert!(Instant::now() < until, "no se entera de que ha llegado algo");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// `cargo test --release --bin ReflexWebcam bench_camera -- --ignored --nocapture`
