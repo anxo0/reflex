@@ -1,0 +1,123 @@
+---
+import '../styles/page.css';
+import { texts, type Key } from '../lib/texts';
+import icon from '../../../../../assets/webcam/reflex-webcam-mini.svg?url';
+import iris from '../../../../../assets/webcam/diafragma-a-medias.svg?url';
+const t = (k: Key) => texts[k][0];
+---
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Reflex Webcam</title>
+    <link rel="icon" href={icon} type="image/svg+xml" />
+  </head>
+  <body>
+    <header><img src={icon} alt="" width="28" height="28" /><strong>Reflex Webcam</strong></header>
+
+    <main data-screen="start" hidden>
+      <h1 tabindex="-1" class="big" data-t="startTitle"></h1>
+      <p data-t="startText"></p>
+      <footer>
+        <small data-t="none">{t('none')}</small>
+        <button class="link" data-act="data" data-t="dataLink"></button>
+        <button class="main" data-act="start" data-t="use"></button>
+      </footer>
+    </main>
+
+    <main data-screen="connecting" hidden>
+      <h1 tabindex="-1" data-t="connectingTitle"></h1>
+      <p data-t="connectingText"></p>
+      <p class="wait" role="status"><i></i><span data-t="moment"></span></p>
+      <div class="art"><span class="iris"><img src={iris} alt="" /></span></div>
+      <footer><button data-act="cancel" data-t="cancel"></button></footer>
+    </main>
+
+    <main data-screen="live" class="live" hidden>
+      <video playsinline muted autoplay></video>
+      <h1 tabindex="-1" data-t="liveTitle"></h1>
+      <p data-t="liveText"></p>
+      <footer><button data-act="finish" data-t="finish"></button></footer>
+    </main>
+
+    <main data-screen="stopped" hidden>
+      <h1 tabindex="-1" data-t="stoppedTitle"></h1>
+      <p data-t="stoppedText"></p>
+      <div class="art"><span class="cap"></span></div>
+      <footer><button class="main" data-act="start" data-t="go"></button></footer>
+    </main>
+
+    <main data-screen="denied" hidden>
+      <h1 tabindex="-1" class="ios" data-t="deniedSafari"></h1>
+      <h1 tabindex="-1" class="android" data-t="deniedChrome"></h1>
+      <p data-t="three"></p>
+      <ol>
+        <li><strong data-t="tapIcon"></strong><span class="ios" data-t="tapIconSafari"></span><span class="android" data-t="tapIconChrome"></span></li>
+        <li><strong class="ios" data-t="siteSafari"></strong><strong class="android" data-t="siteChrome"></strong><span data-t="onlyThis"></span></li>
+        <li><strong class="ios" data-t="allowSafari"></strong><strong class="android" data-t="allowChrome"></strong><span data-t="back"></span></li>
+      </ol>
+      <footer><button class="main" data-act="start" data-t="again"></button></footer>
+    </main>
+
+    <main data-screen="lost" hidden>
+      <h1 tabindex="-1" data-t="lostTitle"></h1>
+      <p data-t="lostText"></p>
+      <ul>
+        <li><strong data-t="sameWifi"></strong><span data-t="guests"></span></li>
+        <li><strong data-t="appOpen"></strong><span data-t="qrShown"></span></li>
+        <li><strong data-t="noVpn"></strong><span data-t="neither"></span></li>
+      </ul>
+      <footer><button class="main" data-act="start" data-t="again"></button></footer>
+    </main>
+
+    <main data-screen="old" hidden>
+      <h1 tabindex="-1" data-t="oldTitle"></h1>
+      <p data-t="oldText"></p>
+      <div class="art"><span class="cap"></span></div>
+    </main>
+
+    <main data-screen="empty" hidden>
+      <h1 tabindex="-1" data-t="emptyTitle"></h1>
+      <p data-t="emptyText"></p>
+      <div class="art"><span class="cap"></span></div>
+      <footer>
+        <small data-t="none"></small>
+        <button class="link" data-act="data" data-t="dataLink"></button>
+      </footer>
+    </main>
+
+    <main data-screen="browser" hidden>
+      <h1 tabindex="-1" class="ios" data-t="openSafari"></h1>
+      <h1 tabindex="-1" class="android" data-t="openChrome"></h1>
+      <p class="ios" data-t="openSafariText"></p>
+      <p class="android" data-t="openChromeText"></p>
+      <div class="art"><span class="cap"></span></div>
+      <footer><button class="main" data-act="copy" data-t="copy"></button></footer>
+    </main>
+
+    <main data-screen="off" hidden>
+      <h1 tabindex="-1" data-t="offTitle"></h1>
+      <p data-t="offText"></p>
+      <div class="art"><span class="cap"></span></div>
+      <footer><button data-act="start" data-t="reconnect"></button></footer>
+    </main>
+
+    <main data-screen="data" hidden>
+      <h1 tabindex="-1" data-t="dataLink"></h1>
+      <ul>
+        <li><strong data-t="direct"></strong><span data-t="directText"></span></li>
+        <li><strong data-t="noData"></strong><span data-t="noDataText"></span></li>
+        <li><strong data-t="vercel"></strong><span data-t="vercelText"></span></li>
+      </ul>
+      <footer><button data-act="home">OK</button></footer>
+    </main>
+
+    <output id="prueba" hidden></output>
+    <script>
+      import '../lib/page';
+    </script>
+  </body>
+</html>
