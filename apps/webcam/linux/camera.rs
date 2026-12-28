@@ -35,6 +35,12 @@ pub struct Camera {
 static OPEN: Mutex<Option<Device>> = Mutex::new(None);
 
 impl Camera {
+    /// Como si ya estuviera puesta, sin abrir la del sistema.
+    #[cfg(test)]
+    pub fn pretend() -> Self {
+        Self { state: Arc::new(Mutex::new(CameraState::On)) }
+    }
+
     pub fn start(wake: crate::cable::Wake) -> Self {
         let state = Arc::new(Mutex::new(CameraState::Starting));
         // Sin nadie que lo guarde, es que la han soltado antes de acabar de abrirla.
