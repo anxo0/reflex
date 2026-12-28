@@ -8,7 +8,7 @@ name: CI
 # - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. ReflexDesk.exe, compilado en Windows, y
 #   ReflexDesk-linux-x64, en Ubuntu. Su versión está en apps/desk/VERSION y tiene que coincidir con el tag.
 # - Tag reflex-webcam-v* (reflex-webcam-v0.1.0): Reflex Webcam. ReflexWebcam.exe y ReflexWebcam-android.apk. Su versión
-#   está en apps/webcam/VERSION y tiene que coincidir con el tag. En Ubuntu se compila, pero no se publica todavía.
+#   está en apps/webcam/VERSION y tiene que coincidir con el tag. Además, ReflexWebcam-linux-x64 (beta), compilado en Ubuntu.
 on:
   push:
     branches: [main]
@@ -321,11 +321,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload reflex-desk-latest ReflexDesk-linux-x64 --clobber --repo "$GITHUB_REPOSITORY"
 
-  # Reflex Webcam para Ubuntu: compila, prueba y deja el ejecutable como artefacto. Todavía no publica nada. Va en Ubuntu
+  # Reflex Webcam para Ubuntu: compila, prueba y deja el ejecutable como artefacto. Lo publica webcam-linux-publish. Va en Ubuntu
   # 24.04 por lo mismo que desk-linux. Aquí no hay cámara virtual: lo que la necesita se prueba a mano
   # (docs/reflex-cam/ubuntu.md).
   webcam-linux:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -447,6 +447,7 @@ jobs:
         with:
           pattern: ReflexWebcam*
           merge-multiple: true
+      # Si falla a medias queda como borrador, que nadie ve, y se puede repetir.
       - name: Versión
         run: echo "VERSION=${GITHUB_REF_NAME#reflex-webcam-v}" >> "$GITHUB_ENV"
       - uses: softprops/action-gh-release@v2
@@ -478,7 +479,47 @@ jobs:
           else
             gh release create reflex-webcam-latest --target "$GITHUB_SHA" --title "Reflex Webcam (latest)" --notes "$notes" --latest=false
           fi
-          gh release upload reflex-webcam-latest ReflexWebcam.exe ReflexWebcam-android.apk --clobber
+          for i in 1 2 3 4; do
+            gh release upload reflex-webcam-latest ReflexWebcam.exe ReflexWebcam-android.apk --clobber && exit 0
+            sleep $((i * 10))
+          done
+          exit 1
+
+  # Añade el de Ubuntu a la release que ha creado webcam-publish. Va aparte, como el de Reflex Desk: si falla, los de Windows
+  # y Android se publican igual. Repetirlo no duplica nada: el archivo se cambia y las notas solo se ponen una vez.
+  webcam-linux-publish:
+    if: startsWith(github.ref, 'refs/tags/reflex-webcam-v')
+    needs: [webcam-publish, webcam-linux]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ReflexWebcam-linux-x64
+      - name: Subir el ejecutable
+        run: |
+          subir() {
+            for i in 1 2 3 4; do
+              gh release upload "$1" ReflexWebcam-linux-x64 --clobber && return 0
+              sleep $((i * 10))
+            done
+            return 1
+          }
+          subir "$GITHUB_REF_NAME"
+          subir reflex-webcam-latest
+      - name: Notas
+        run: |
+          gh release view "$GITHUB_REF_NAME" --json body --jq .body > notas.md
+          if grep -q "ReflexWebcam-linux-x64" notas.md; then exit 0; fi
+          cat >> notas.md <<'FIN'
+
+          **Ubuntu 24.04 or newer (beta):** only tested on a virtual machine, not on a real PC or with a phone connected yet. Download `ReflexWebcam-linux-x64`, allow it to run (`chmod +x ReflexWebcam-linux-x64`) and open it. It asks for your password once to add the camera, and updates itself. To remove the camera: Settings, Remove the camera.
+
+          **Ubuntu 24.04 o posterior (beta):** solo está probado en una máquina virtual; falta un PC de verdad y un móvil conectado. Descarga `ReflexWebcam-linux-x64`, dale permiso para ejecutarse (`chmod +x ReflexWebcam-linux-x64`) y ábrelo. Pide la contraseña una vez para añadir la cámara y se actualiza solo. Para quitar la cámara: Ajustes, Quitar la cámara.
+          FIN
+          gh release edit "$GITHUB_REF_NAME" --notes-file notas.md --latest=false
 
   # Al publicar una versión, cuando ya está todo subido: los SHA-256 de cada archivo al final
   # de las notas (las notas que hubiera se conservan; si se repite, se reemplaza la lista).

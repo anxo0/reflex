@@ -1,6 +1,6 @@
 # Reflex Webcam en Ubuntu
 
-Ubuntu 24.04 o posterior con GNOME. **En preparación: la app se abre, activa la cámara y la quita en una máquina virtual. Falta un PC de verdad, y un móvil conectado.**
+Ubuntu 24.04 o posterior con GNOME. **Beta desde la 0.1.1: la app se abre, activa la cámara y la quita en una máquina virtual. Falta un PC de verdad, y un móvil conectado.**
 
 ## Cómo funciona
 
