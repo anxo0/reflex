@@ -13,7 +13,7 @@ from pathlib import Path
 version = sys.argv[1]
 
 aqui = Path(__file__).parent
-raiz = aqui.parent.parent
+raiz = aqui.parents[3]
 salida = aqui / 'construido'
 salida.mkdir(exist_ok=True)
 

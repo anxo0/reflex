@@ -17,7 +17,7 @@ Funciona en Cloudflare Workers con Durable Objects y cabe en el plan gratuito:
 ## Protocolo
 
 JSON por WebSocket en `wss://<servidor>/ws?code=<9 cifras>`. Los tipos están en
-[`src/protocol.ts`](src/protocol.ts) y en `src/desk/protocol.rs` de la app.
+[`src/protocol.ts`](src/protocol.ts) y en `apps/desk/protocol.rs` de la app.
 
 1. El servidor manda `{"t":"challenge","nonce":"..."}` (caduca a los 60 s).
 2. La app firma `reflex-auth|<código>|<nonce>` con su clave ed25519 y contesta
@@ -75,7 +75,7 @@ ponerlo en marcha en Cloudflare y dejarnos lo necesario para que la app lo use.
 ### Qué nos tienes que dejar
 
 - **La dirección del servidor** (`wss://reflex-desk.<subdominio>.workers.dev`, o el
-  dominio propio si le pones uno). Va como constante en `src/desk/config.rs`
+  dominio propio si le pones uno). Va como constante en `apps/desk/config.rs`
   (`DEFAULT_SERVER`); puedes cambiarla tú mismo en un commit.
 - **Acceso a los registros** cuando haga falta mirar un fallo: o bien añadir a anxo0
   como miembro de la cuenta de Cloudflare, o bien pasar la salida de
@@ -87,7 +87,7 @@ ponerlo en marcha en Cloudflare y dejarnos lo necesario para que la app lo use.
 
 ### Reglas para tocar el servidor
 
-- **El protocolo tiene dos copias**: `server/src/protocol.ts` y `src/desk/protocol.rs`.
+- **El protocolo tiene dos copias**: `apps/desk/server/src/protocol.ts` y `apps/desk/protocol.rs`.
   Si cambias un mensaje, cambia las dos y sus pruebas (`npx vitest run` y
   `cargo test --bin ReflexDesk`).
 - **No cambies el nombre de la clase `Shard` ni borres la migración `v1`** de

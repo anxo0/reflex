@@ -34,7 +34,7 @@ What it does:
 
 ## What goes through the server
 
-Reflex Desk uses a small server, hosted on Cloudflare, only to put the two PCs in touch. Its code is in [`server/`](../server).
+Reflex Desk uses a small server, hosted on Cloudflare, only to put the two PCs in touch. Its code is in [`apps/desk/server/`](../apps/desk/server).
 
 - **What it does**: checks that each code belongs to its PC, says which PCs are online, passes on the connection request (with the name you show and the network addresses needed to connect) and limits abuse.
 - **What it stores**: your 9-digit code, its public key, the date it was created and usage counters. Your IP address is used while you are connected, and kept for a while when a code is created, to limit abuse.

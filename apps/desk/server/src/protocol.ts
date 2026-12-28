@@ -1,5 +1,5 @@
 // Mensajes entre Reflex Desk y el servidor. Todo es JSON por un WebSocket.
-// La app de Rust tiene los mismos tipos en `src/desk/protocol.rs`: si cambias uno,
+// La app de Rust tiene los mismos tipos en `apps/desk/protocol.rs`: si cambias uno,
 // cambia el otro.
 //
 // El servidor solo presenta a los dos PC: autentica códigos, dice quién está

@@ -1,8 +1,8 @@
-; Compile with: ISCC /DVersion=0.1.0 /DOrigen=<folder with ReflexMirror.exe, LICENSE, README.md and THIRD_PARTY.md> /O<output folder> installer\reflex.iss
-; Draw the screens first when the version or the design changes: installer\construir.ps1 -Version 0.1.0
+; Compile with: ISCC /DVersion=0.1.0 /DOrigen=<folder with ReflexMirror.exe, LICENSE, README.md and THIRD_PARTY.md> /O<output folder> apps\mirror\installer\reflex.iss
+; Draw the screens first when the version or the design changes: apps\mirror\installer\construir.ps1 -Version 0.1.0
 ;
 ; The wizard is replaced by one frameless Reflex window. Its background and fixed text are images
-; drawn from installer\diseno; buttons, checkboxes, folder, progress and notes are pieces laid on
+; drawn from apps\mirror\installer\diseno; buttons, checkboxes, folder, progress and notes are pieces laid on
 ; top. The standard wizard still runs underneath: its buttons are moved out of sight, so Enter and
 ; Escape keep working.
 
@@ -14,7 +14,7 @@
 #endif
 #include "piezas\posiciones.iss"
 #if PiezasVersion != Version
-  #error The installer screens show another version: run installer\construir.ps1 -Version {#Version}
+  #error The installer screens show another version: run apps\mirror\installer\construir.ps1 -Version {#Version}
 #endif
 
 #ifndef IdApp
@@ -41,7 +41,7 @@ DisableReadyPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputBaseFilename=ReflexMirror-windows-x64-setup
-SetupIconFile=..\assets\reflex.ico
+SetupIconFile=..\..\..\assets\reflex.ico
 UninstallDisplayIcon={app}\ReflexMirror.exe
 UninstallDisplayName=Reflex Mirror
 Compression=lzma2/max
@@ -105,7 +105,7 @@ Name: "{autoprograms}\Reflex Mirror"; Filename: "{app}\ReflexMirror.exe"
 Name: "{autodesktop}\Reflex Mirror"; Filename: "{app}\ReflexMirror.exe"; Check: QuiereEscritorio
 
 [Run]
-; Reflex Mirror updates itself without asking for administrator (src/update.rs): whoever installs
+; Reflex Mirror updates itself without asking for administrator (shared/update.rs): whoever installs
 ; it may rewrite this one file. Not the folder: nothing can be added next to the uninstaller.
 Filename: "{sys}\icacls.exe"; Parameters: """{app}\ReflexMirror.exe"" /grant ""{%USERDOMAIN}\{username}:(M)"""; Flags: runhidden
 ; Wi-Fi mirroring and AirPlay listen for the phone: let them in, replacing any earlier rule
@@ -232,7 +232,7 @@ begin
   Result := Lineas > 10;
 end;
 
-{ Reflex runs the new setup with /VERYSILENT /actualizar=1 (src/update.rs). }
+{ Reflex runs the new setup with /VERYSILENT /actualizar=1 (shared/update.rs). }
 function EsActualizacion: Boolean;
 begin
   Result := ExpandConstant('{param:actualizar|0}') = '1';
@@ -673,7 +673,7 @@ begin
 end;
 
 { Wireless Display: Windows downloads it, and Reflex reads the marker in %LOCALAPPDATA%\Reflex
-  (src/miracast.rs) to tell "restart needed" from "missing". Setup runs elevated, so the marker is
+  (apps/mirror/miracast.rs) to tell "restart needed" from "missing". Setup runs elevated, so the marker is
   written as the user who launched it, into their own profile. }
 
 procedure AnadirPantalla;

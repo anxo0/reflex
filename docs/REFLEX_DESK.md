@@ -8,24 +8,24 @@ Todo está en la rama `main`. Para trabajar en algo, abre una rama desde `main` 
 
 | Qué | Dónde |
 |---|---|
-| La app | `src/desk/` (empieza en `src/desk/main.rs`) |
-| Su versión | `src/desk/VERSION` |
-| El servidor que presenta a los dos PC | `server/` (con su README) |
+| La app | `apps/desk/` (empieza en `apps/desk/main.rs`) |
+| Su versión | `apps/desk/VERSION` |
+| El servidor que presenta a los dos PC | `apps/desk/server/` (con su README) |
 | Icono y manifiesto de Windows | `assets/desk*` |
-| Módulos compartidos con Reflex Mirror | `src/app_id.rs`, `h264.rs`, `i18n.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` |
+| Módulos compartidos con Reflex Mirror | `shared/app_id.rs`, `h264.rs`, `i18n.rs`, `mf_h264.rs`, `instance.rs`, `logs.rs`, `paths.rs`, `update.rs` |
 | Diseño y plan de partida | `docs/superpowers/` |
 | Compilación y releases | `.github/workflows/ci.yml` (jobs `desk-cache`, `desk`, `desk-linux` y `desk-linux-publish`) |
 
-`src/iphone/`, `src/android/`, `android/` e `installer/` son de Reflex Mirror, no de Reflex Desk.
+`src/iphone/`, `apps/mirror/android/`, `apps/mirror/android-app/` y `apps/mirror/installer/` son de Reflex Mirror, no de Reflex Desk.
 
-## Qué hace cada archivo de `src/desk/`
+## Qué hace cada archivo de `apps/desk/`
 
 | Archivo | Para qué |
 |---|---|
 | `app.rs` | La ventana: inicio, petición, sesión, panel, ajustes, marco y números de las pantallas |
 | `ui.rs`, `theme.rs` | Botones, iconos e interruptores; colores de los temas claro, oscuro y grafito |
 | `call.rs` | Estado de la llamada, sin interfaz: quién llama, quién acepta y cómo acaba |
-| `signal.rs`, `protocol.rs` | Conexión con el servidor y sus mensajes (los mismos que `server/src/protocol.ts`) |
+| `signal.rs`, `protocol.rs` | Conexión con el servidor y sus mensajes (los mismos que `apps/desk/server/src/protocol.ts`) |
 | `rtc.rs` | Conexión WebRTC directa entre los dos PC |
 | `session_io.rs` | Lo que viaja durante la sesión: permisos, ratón, teclado, pantallas compartidas |
 | `stream.rs`, `codec.rs` | Enviar y recibir la imagen; H.264 |
@@ -46,7 +46,7 @@ En las carpetas, `mod.rs` tiene lo común y `win.rs` y `linux.rs` lo de cada sis
 
 ## Idiomas
 
-Está en español e inglés. Sigue el idioma del sistema (español si empieza por «es», inglés con cualquier otro) y se puede cambiar en Ajustes. Los textos van en el código, los dos juntos: `tr("español", "inglés")` o `tf!` si llevan datos (ver `src/i18n.rs`). Los títulos internos de las ventanas de `overlay/` no se traducen, porque sirven para encontrarlas.
+Está en español e inglés. Sigue el idioma del sistema (español si empieza por «es», inglés con cualquier otro) y se puede cambiar en Ajustes. Los textos van en el código, los dos juntos: `tr("español", "inglés")` o `tf!` si llevan datos (ver `shared/i18n.rs`). Los títulos internos de las ventanas de `overlay/` no se traducen, porque sirven para encontrarlas.
 
 ## Ubuntu (beta)
 
@@ -109,8 +109,8 @@ Para probar una llamada en un solo PC se abren dos copias con perfiles distintos
 
 No hay instalador ni versión portable: se publican `ReflexDesk.exe` y `ReflexDesk-linux-x64`, que se añaden al menú de aplicaciones y se actualizan solos.
 
-1. Cambia `src/desk/VERSION` y súbelo a `main`.
+1. Cambia `apps/desk/VERSION` y súbelo a `main`.
 2. Espera a que terminen bien los jobs de Windows, `desk-cache` y `desk-linux`.
-3. Crea el tag `reflex-desk-v` seguido de la versión, por ejemplo `reflex-desk-v0.2.0`. Tiene que coincidir con `src/desk/VERSION`.
+3. Crea el tag `reflex-desk-v` seguido de la versión, por ejemplo `reflex-desk-v0.2.0`. Tiene que coincidir con `apps/desk/VERSION`.
 
 El CI crea la release y actualiza `reflex-desk-latest`, de donde descarga el botón del README. Los tags `v*` son de Reflex Mirror.

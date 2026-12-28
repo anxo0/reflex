@@ -26,9 +26,9 @@
 //! (sin la versión, para que el README enlace siempre a la última), y
 //! `ReflexDesk.exe` y `ReflexDesk-linux-x64` para Reflex Desk, así que no se pisan. `app_id::set` tiene que llamarse antes de `Updater::start`.
 //!
-//! Cómo lo usa la interfaz de Reflex Desk (`src/desk/app.rs`):
+//! Cómo lo usa la interfaz de Reflex Desk (`apps/desk/app.rs`):
 //!
-//! - Al crear la app: `Updater::start(cc.egui_ctx.clone())`, como en `src/app.rs`.
+//! - Al crear la app: `Updater::start(cc.egui_ctx.clone())`, como en `apps/mirror/app.rs`.
 //! - Al pintar: `updater.stage()`. Con `Stage::Available(r)` se ofrece la versión
 //!   `r.version`: «Actualizar» llama a `install` si `r.can_install()` y, si no, se abre
 //!   `r.page`; «Ahora no» llama a `dismiss`. Con `Stage::Downloading` se enseña el

@@ -1,5 +1,5 @@
 //! Mensajes con el servidor de Reflex Desk: los mismos tipos que
-//! `server/src/protocol.ts`. Si cambias uno, cambia el otro.
+//! `apps/desk/server/src/protocol.ts`. Si cambias uno, cambia el otro.
 
 use serde::{Deserialize, Serialize};
 

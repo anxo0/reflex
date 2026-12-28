@@ -9,30 +9,30 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(any(windows, target_os = "linux"))]
-#[path = "../app_id.rs"]
+#[path = "../../shared/app_id.rs"]
 mod app_id;
 #[cfg(any(windows, target_os = "linux"))]
-#[path = "../h264.rs"]
+#[path = "../../shared/h264.rs"]
 mod h264;
 #[cfg(windows)]
-#[path = "../mf_h264.rs"]
+#[path = "../../shared/mf_h264.rs"]
 mod mf_h264;
 #[cfg(any(windows, target_os = "linux"))]
-#[path = "../i18n.rs"]
+#[path = "../../shared/i18n.rs"]
 mod i18n;
 #[cfg(any(windows, target_os = "linux"))]
-#[path = "../instance.rs"]
+#[path = "../../shared/instance.rs"]
 mod instance;
 #[cfg(any(windows, target_os = "linux"))]
-#[path = "../logs.rs"]
+#[path = "../../shared/logs.rs"]
 #[allow(dead_code)] // `reveal` lo usará el botón «Copiar diagnóstico»
 mod logs;
 #[cfg(any(windows, target_os = "linux"))]
-#[path = "../paths.rs"]
+#[path = "../../shared/paths.rs"]
 #[allow(dead_code)] // las rutas de adb y scrcpy son solo de Reflex
 mod paths;
 #[cfg(any(windows, target_os = "linux"))]
-#[path = "../update.rs"]
+#[path = "../../shared/update.rs"]
 #[allow(dead_code)] // compartido con Reflex
 mod update;
 

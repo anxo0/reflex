@@ -4,9 +4,9 @@ name: CI
 # - Tag v* (v0.1.8): Reflex Mirror. Instalador y portable de Windows, APK de Android y binarios
 #   de Linux y macOS, con sus SHA-256 en las notas. Es siempre la «Latest».
 #   Los nombres no llevan la versión: los botones del README enlazan a
-#   releases/latest/download/<nombre> y el actualizador los busca tal cual (src/update.rs).
+#   releases/latest/download/<nombre> y el actualizador los busca tal cual (shared/update.rs).
 # - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. ReflexDesk.exe, compilado en Windows, y
-#   ReflexDesk-linux-x64, en Ubuntu. Su versión está en src/desk/VERSION y tiene que coincidir con el tag.
+#   ReflexDesk-linux-x64, en Ubuntu. Su versión está en apps/desk/VERSION y tiene que coincidir con el tag.
 on:
   push:
     branches: [main]
@@ -23,14 +23,14 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: server
+        working-directory: apps/desk/server
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: server/package-lock.json
+          cache-dependency-path: apps/desk/server/package-lock.json
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npx vitest run
@@ -95,10 +95,10 @@ jobs:
           Copy-Item -Recurse $dist $port
           "Reflex Mirror portable: los datos se guardan en la carpeta 'datos' de aquí al lado." | Out-File -Encoding utf8 "$port/portable.txt"
           Compress-Archive "$port/*" "ReflexMirror-windows-x64-portable.zip"
-          if (Test-Path installer/reflex.iss) {
+          if (Test-Path apps/mirror/installer/reflex.iss) {
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
             if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
-            & $iscc "/DVersion=$env:VERSION" "/DOrigen=$PWD\$dist" "/O$PWD" installer\reflex.iss
+            & $iscc "/DVersion=$env:VERSION" "/DOrigen=$PWD\$dist" "/O$PWD" apps\mirror\installer\reflex.iss
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           # Las versiones hasta la 0.1.7 buscan estos nombres: sin ellos solo abren la página.
@@ -148,7 +148,7 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - name: Compilar la APK
-        working-directory: android
+        working-directory: apps/mirror/android-app
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           REFLEX_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
@@ -160,10 +160,10 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/reflex.jks"
             export REFLEX_KEYSTORE="$RUNNER_TEMP/reflex.jks"
             ./gradlew assembleRelease --no-daemon
-            cp app/build/outputs/apk/release/app-release.apk ../Reflex.apk
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Reflex.apk"
           else
             ./gradlew assembleDebug --no-daemon
-            cp app/build/outputs/apk/debug/app-debug.apk ../Reflex.apk
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/Reflex.apk"
           fi
       - uses: actions/upload-artifact@v4
         with:
@@ -220,7 +220,7 @@ jobs:
         shell: bash
         run: |
           v="${GITHUB_REF_NAME#reflex-desk-v}"
-          if [ "$(cat src/desk/VERSION)" != "$v" ]; then echo "src/desk/VERSION no es $v"; exit 1; fi
+          if [ "$(cat apps/desk/VERSION)" != "$v" ]; then echo "apps/desk/VERSION no es $v"; exit 1; fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
       # Sin tests aquí: ya pasan en el push a main (job build, en Windows). Con ellos se
       # compilaba todo dos veces y el tag tardaba más de 20 minutos.

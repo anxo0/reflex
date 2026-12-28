@@ -1,7 +1,7 @@
 ﻿# Draws the installer screens for a version: the BMP pieces at 100, 125, 150 and 200 % and
 # posiciones.iss, which the .iss includes. Both are committed, so building the installer only
 # needs Inno Setup.
-# They go to installer\piezas, for reflex.iss, from diseno\generar.py. Reflex Desk has no installer.
+# They go to apps\mirror\installer\piezas, for reflex.iss, from diseno\generar.py. Reflex Desk has no installer.
 # Needs Python, Node 22 or later, Microsoft Edge and internet (Sora and Inter come from Google Fonts).
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+')][string]$Version
