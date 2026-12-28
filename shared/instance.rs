@@ -88,7 +88,7 @@ mod imp {
     }
 }
 
-/// En Linux, un socket del usuario. De momento solo en Reflex Desk.
+/// En Linux, un socket del usuario. De momento solo en Reflex Desk y Reflex Webcam.
 #[cfg(target_os = "linux")]
 mod imp {
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -96,7 +96,7 @@ mod imp {
 
     pub fn acquire(wait: Duration) -> bool {
         let tag = crate::app_id::get().instance_tag;
-        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| tag.starts_with("ReflexDesk")) else { return true };
+        let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|_| ["ReflexDesk", "ReflexWebcam"].iter().any(|app| tag.starts_with(app))) else { return true };
         let path = std::path::PathBuf::from(dir).join(format!("{tag}.sock"));
         let end = Instant::now() + wait;
         // Conectarse ya le pide a la otra que se muestre.

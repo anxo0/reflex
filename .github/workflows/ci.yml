@@ -1,16 +1,18 @@
 name: CI
 
-# En cada push y PR: compilar y probar. Dos clases de versión, cada una con su release:
+# En cada push y PR: compilar y probar. Tres clases de versión, cada una con su release:
 # - Tag v* (v0.1.8): Reflex Mirror. Instalador y portable de Windows, APK de Android y binarios
 #   de Linux y macOS, con sus SHA-256 en las notas. Es siempre la «Latest».
 #   Los nombres no llevan la versión: los botones del README enlazan a
 #   releases/latest/download/<nombre> y el actualizador los busca tal cual (shared/update.rs).
 # - Tag reflex-desk-v* (reflex-desk-v0.1.9): Reflex Desk. ReflexDesk.exe, compilado en Windows, y
 #   ReflexDesk-linux-x64, en Ubuntu. Su versión está en apps/desk/VERSION y tiene que coincidir con el tag.
+# - Tag reflex-webcam-v* (reflex-webcam-v0.1.0): Reflex Webcam. ReflexWebcam.exe y ReflexWebcam-android.apk. Su versión
+#   está en apps/webcam/VERSION y tiene que coincidir con el tag. En Ubuntu se compila, pero no se publica todavía.
 on:
   push:
     branches: [main]
-    tags: ["v*", "reflex-desk-v*"]
+    tags: ["v*", "reflex-desk-v*", "reflex-webcam-v*"]
   pull_request:
 
 permissions:
@@ -19,7 +21,7 @@ permissions:
 jobs:
   # Servidor de Reflex Desk (Cloudflare Workers): tipos y pruebas en workerd.
   server:
-    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-') }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -36,7 +38,7 @@ jobs:
       - run: npx vitest run
 
   build:
-    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-') }}
     strategy:
       fail-fast: false
       matrix:
@@ -138,7 +140,7 @@ jobs:
           files: ${{ matrix.artifact }}
 
   android:
-    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
+    if: ${{ !startsWith(github.ref, 'refs/tags/reflex-') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -318,6 +320,165 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload reflex-desk-latest ReflexDesk-linux-x64 --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Reflex Webcam para Ubuntu: compila, prueba y deja el ejecutable como artefacto. Todavía no publica nada. Va en Ubuntu
+  # 24.04 por lo mismo que desk-linux. Aquí no hay cámara virtual: lo que la necesita se prueba a mano
+  # (docs/reflex-cam/ubuntu.md).
+  webcam-linux:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Dependencias de Linux
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev nasm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: webcam-linux
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --bin ReflexWebcam
+      - run: cargo build --release --bin ReflexWebcam
+        env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # Solo puede pedir librerías que trae cualquier Ubuntu; las demás se cargan al usarlas.
+      - name: Comprobar y renombrar
+        run: |
+          libs="$(objdump -p target/release/ReflexWebcam | awk '$1 == "NEEDED" { print $2 }')"
+          echo "$libs"
+          if echo "$libs" | grep -vE '^(libc|libm|libgcc_s|libstdc\+\+|ld-linux-x86-64)\.so\.[0-9]+$'; then echo "El ejecutable necesita librerías de más"; exit 1; fi
+          cp target/release/ReflexWebcam ReflexWebcam-linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReflexWebcam-linux-x64
+          path: ReflexWebcam-linux-x64
+
+  # Reflex Webcam para Windows. Primero la DLL de la cámara, que va dentro del exe. En los PR y en main se compila y se
+  # prueba a ponerla y quitarla de verdad (aquí se es administrador); con un tag, además, se publica.
+  webcam:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: webcam
+          workspaces: |
+            .
+            apps/webcam/windows-camera
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Versión
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#reflex-webcam-v}"
+          if [ "$(cat apps/webcam/VERSION)" != "$v" ]; then echo "apps/webcam/VERSION no es $v"; exit 1; fi
+      - name: DLL de la cámara
+        working-directory: apps/webcam/windows-camera
+        run: cargo build --release --locked
+      - run: cargo build --release --locked --bin ReflexWebcam
+      # Sin la DLL, build.rs deja compilar una app que no puede activar la cámara: que no se publique.
+      - name: Comprobar el exe
+        shell: bash
+        run: |
+          python - <<'FIN'
+          exe = open("target/release/ReflexWebcam.exe", "rb").read()
+          dll = open("apps/webcam/windows-camera/target/release/reflex_webcam_camera.dll", "rb").read()
+          assert dll in exe, "El exe no lleva la DLL de la cámara"
+          assert b"vcruntime140.dll" not in exe.lower(), "El exe necesita VCRUNTIME140.dll"
+          FIN
+          cp target/release/ReflexWebcam.exe ReflexWebcam.exe
+      - name: Poner la cámara y quitarla
+        shell: pwsh
+        run: ./apps/webcam/windows-camera/tests/poner-y-quitar.ps1 ./ReflexWebcam.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReflexWebcam.exe
+          path: ReflexWebcam.exe
+
+  webcam-android:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/reflex-desk-v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compilar la APK
+        working-directory: apps/webcam/android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          REFLEX_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          REFLEX_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          REFLEX_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          # Sin clave (en PR de otros repos no llegan los secretos), Gradle firma con la de pruebas: esa nunca se publica.
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/reflex.jks"
+            export REFLEX_KEYSTORE="$RUNNER_TEMP/reflex.jks"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "Falta la clave para firmar la APK"; exit 1
+          fi
+          ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/ReflexWebcam-android.apk"
+      - name: Comprobar la firma
+        run: |
+          signer="$("$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs ReflexWebcam-android.apk)"
+          echo "$signer"
+          if [ "$GITHUB_REF_TYPE" = tag ] && echo "$signer" | grep -q "CN=Android Debug"; then echo "Es la clave de pruebas"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReflexWebcam-android.apk
+          path: ReflexWebcam-android.apk
+
+  # Publica las dos a la vez, cuando ya están: así nadie ve una versión a medias. No es la «Latest» (lo es la de Reflex
+  # Mirror). La release fija «reflex-webcam-latest» es la de los botones del README, como la de Reflex Desk.
+  webcam-publish:
+    if: startsWith(github.ref, 'refs/tags/reflex-webcam-v')
+    needs: [webcam, webcam-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ReflexWebcam*
+          merge-multiple: true
+      - name: Versión
+        run: echo "VERSION=${GITHUB_REF_NAME#reflex-webcam-v}" >> "$GITHUB_ENV"
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          name: Reflex Webcam ${{ env.VERSION }}
+          make_latest: false
+          body: |
+            **Windows 11:** download `ReflexWebcam.exe` and open it, nothing to install. Windows asks for permission once to add the camera. It adds itself to the Start menu and updates itself.
+
+            **Android 8 or newer:** install `ReflexWebcam-android.apk` on the phone.
+
+            **Windows 11:** descarga `ReflexWebcam.exe` y ábrelo: no hace falta instalarlo. Windows pide permiso una vez para añadir la cámara. Se añade al menú Inicio y se actualiza solo.
+
+            **Android 8 o posterior:** instala `ReflexWebcam-android.apk` en el móvil.
+          files: |
+            ReflexWebcam.exe
+            ReflexWebcam-android.apk
+      - name: Últimos archivos en reflex-webcam-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes="Always the latest Reflex Webcam (now $VERSION). Every version is in the reflex-webcam-v* releases.
+
+          Siempre el último Reflex Webcam (ahora el $VERSION). Las versiones están en las releases reflex-webcam-v*."
+          if gh release view reflex-webcam-latest >/dev/null 2>&1; then
+            gh release edit reflex-webcam-latest --title "Reflex Webcam (latest)" --notes "$notes" --latest=false
+          else
+            gh release create reflex-webcam-latest --target "$GITHUB_SHA" --title "Reflex Webcam (latest)" --notes "$notes" --latest=false
+          fi
+          gh release upload reflex-webcam-latest ReflexWebcam.exe ReflexWebcam-android.apk --clobber
 
   # Al publicar una versión, cuando ya está todo subido: los SHA-256 de cada archivo al final
   # de las notas (las notas que hubiera se conservan; si se repite, se reemplaza la lista).

@@ -4,7 +4,8 @@ Lets a phone work as the camera of a Windows PC without installing an app. The P
 page and the picture goes straight from the phone to the PC over the local network (WebRTC). There is no server in
 between: no accounts, no cookies, no analytics, and the picture never passes through us.
 
-This is an early test page. The PC side is not published yet, so on its own the page only says to start on the PC.
+The PC side is [Reflex Webcam](../../../docs/webcam.md): on its own, the page only says to start on the PC. It works in
+Chrome on Android and has not been tested on an iPhone yet.
 
 ## Try it
 

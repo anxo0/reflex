@@ -18,8 +18,9 @@
 //!   en su carpeta, como en el punto siguiente.
 //! - Reflex en Linux, y macOS: abre la página de la versión para descargarla.
 //!
-//! Lo comparten Reflex y Reflex Desk, que se publican en releases separadas: Reflex con
-//! tags `v0.1.8` y Reflex Desk con `reflex-desk-v0.1.9`, cada una con su versión. Cada app mira
+//! Lo comparten Reflex, Reflex Desk y Reflex Webcam, que se publican en releases separadas: Reflex con
+//! tags `v0.1.8`, Reflex Desk con `reflex-desk-v0.1.9` y Reflex Webcam con `reflex-webcam-v0.1.0` (en Windows,
+//! un exe suelto como el de Desk), cada una con su versión. Cada app mira
 //! la última release con su prefijo de tag y busca sus archivos según
 //! `app_id::get().asset_prefix`:
 //! `ReflexMirror-windows-x64-setup.exe` y `ReflexMirror-windows-x64-portable.zip` para Reflex
@@ -55,7 +56,7 @@ use sha2::{Digest, Sha256};
 use crate::i18n::{t as tr, tf};
 use crate::logs::log;
 
-const RELEASES: &str = "https://api.github.com/repos/anxo0/reflex/releases?per_page=30";
+const RELEASES: &str = "https://api.github.com/repos/anxo0/reflex/releases?per_page=100";
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// `ReflexMirror.exe --poner <ruta>`: copiarse encima del Reflex Mirror instalado y abrirlo.
 pub const PUT_IN_PLACE: &str = "--poner";
@@ -784,6 +785,16 @@ mod tests {
         // Un tag de Desk nunca cuenta como versión de Reflex, ni al revés.
         assert!(newer_release(desk("reflex-desk-v9.0.0"), "0.1.0", Install::WindowsExe, "ReflexMirror", "v").is_none());
         assert!(newer_release(gh("v9.0.0", Some(D)), "0.1.0", Install::WindowsExe, "ReflexDesk", "reflex-desk-v").is_none());
+        // Las de Webcam no las ve nadie más, y Webcam no ve las de las otras ni las fijas «-latest».
+        let webcam = crate::app_id::WEBCAM;
+        let all = || vec![desk("reflex-webcam-latest"), desk("reflex-webcam-v9.0.0"), desk("reflex-desk-latest"), desk("reflex-desk-v0.3.0"), gh("v0.2.0", Some(D))];
+        assert_eq!(latest_of(all(), "v").unwrap().tag_name, "v0.2.0");
+        assert_eq!(latest_of(all(), "reflex-desk-v").unwrap().tag_name, "reflex-desk-v0.3.0");
+        assert_eq!(latest_of(all(), webcam.tag_prefix).unwrap().tag_name, "reflex-webcam-v9.0.0");
+        let mut new = gh("reflex-webcam-v0.2.0", Some(D));
+        new.assets[2].name = "ReflexWebcam.exe".into();
+        let r = newer_release(new, "0.1.0", Install::WindowsExe, webcam.asset_prefix, webcam.tag_prefix).unwrap();
+        assert!(r.installs_silently() && r.asset.unwrap().name == "ReflexWebcam.exe");
     }
 
     #[test]

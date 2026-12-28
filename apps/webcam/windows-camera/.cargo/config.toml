@@ -1,0 +1,3 @@
+# Sin depender de vcruntime140.dll: el servicio de cámaras no la busca junto a nuestra DLL.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

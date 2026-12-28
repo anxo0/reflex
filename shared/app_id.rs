@@ -44,6 +44,17 @@ pub const DESK: AppId = AppId {
     tag_prefix: "reflex-desk-v",
 };
 
+#[allow(dead_code)] // solo lo usa el ejecutable de Reflex Webcam
+pub const WEBCAM: AppId = AppId {
+    name: "Reflex Webcam",
+    data_folder: "Reflex Webcam",
+    log_name: "reflexwebcam",
+    instance_tag: "ReflexWebcam-B51E07D4",
+    asset_prefix: "ReflexWebcam",
+    version: include_str!("../apps/webcam/VERSION"),
+    tag_prefix: "reflex-webcam-v",
+};
+
 static CURRENT: OnceLock<&'static AppId> = OnceLock::new();
 
 /// Fija la aplicación. Solo cuenta la primera llamada.
