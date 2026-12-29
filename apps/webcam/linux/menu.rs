@@ -25,13 +25,17 @@ pub fn add() {
 
 /// `true` si no estaba.
 fn write(data: &Path, program: &Path) -> Result<bool> {
-    let icon = data.join("icons/hicolor/256x256/apps").join(format!("{APP_ID}.png"));
+    let icons = data.join("icons/hicolor");
+    let icon = icons.join("256x256/apps").join(format!("{APP_ID}.png"));
     let file = data.join("applications").join(format!("{APP_ID}.desktop"));
     for f in [&icon, &file] {
         std::fs::create_dir_all(f.parent().expect("con carpeta"))?;
     }
     if !icon.exists() {
         std::fs::write(icon, include_bytes!("../../../assets/webcam/icon-256.png"))?;
+        // GNOME solo busca iconos nuevos si cambia la fecha de esta carpeta, y con las de dentro ya creadas no cambia sola.
+        // Si no se puede, el acceso se crea igual.
+        let _ = std::fs::File::open(&icons).and_then(|d| d.set_modified(std::time::SystemTime::now()));
     }
     let text = entry(&program.to_string_lossy());
     let before = std::fs::read_to_string(&file);
@@ -67,6 +71,19 @@ mod tests {
         let e = entry("/home/ana/Mis cosas/100% $x/ReflexWebcam");
         assert!(e.contains("\nTryExec=/home/ana/Mis cosas/100% $x/ReflexWebcam\n"));
         assert!(e.contains("\nExec=\"/home/ana/Mis cosas/100%% \\\\$x/ReflexWebcam\"\n"), "{e}");
+    }
+
+    #[test]
+    fn a_new_icon_is_noticed() {
+        use std::time::{Duration, SystemTime};
+        let data = std::env::temp_dir().join(format!("reflex-webcam-icono-{}", std::process::id()));
+        let icons = data.join("icons/hicolor");
+        std::fs::create_dir_all(icons.join("256x256/apps")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::open(&icons).unwrap().set_modified(old).unwrap();
+        write(&data, Path::new("/a/ReflexWebcam")).unwrap();
+        assert!(std::fs::metadata(&icons).unwrap().modified().unwrap() > old + Duration::from_secs(1800));
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]
