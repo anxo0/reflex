@@ -26,6 +26,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/anxo0/reflex/releases/download/reflex-webcam-latest/ReflexWebcam.exe"><img src="assets/download-windows-11.svg" alt="Reflex Webcam for Windows 11" height="40"></a>
+  <a href="https://github.com/anxo0/reflex/releases/download/reflex-webcam-latest/ReflexWebcam-linux-x64"><img src="assets/download-ubuntu.svg" alt="Reflex Webcam for Ubuntu (beta)" height="40"></a>
   <a href="https://github.com/anxo0/reflex/releases/download/reflex-webcam-latest/ReflexWebcam-android.apk"><img src="assets/download-android.svg" alt="Reflex Webcam APK for Android" height="40"></a>
 </p>
 
@@ -37,7 +38,7 @@
 |---|---|---|---|
 | **[Reflex Mirror](docs/mirror.md)** | See and control your phone on your computer | Windows, macOS, Linux (beta) | [Read](docs/mirror.md) |
 | **[Reflex Desk](docs/desk.md)** | See and control another PC from yours | Windows, Ubuntu (beta) | [Read](docs/desk.md) |
-| **[Reflex Webcam](docs/webcam.md)** | Use your phone as your PC's webcam | Windows 11, with an Android phone (iPhone being tested) | [Read](docs/webcam.md) |
+| **[Reflex Webcam](docs/webcam.md)** | Use your phone as your PC's webcam | Windows 11, Ubuntu (beta), with an Android phone (iPhone being tested) | [Read](docs/webcam.md) |
 
 Website: [Reflex Desk, free remote desktop](https://www.soyjulian.dev/en/reflex-desk) · [Reflex Mirror, your phone on your PC](https://www.soyjulian.dev/en/reflex-mirror)  
 En español: [Reflex Desk, escritorio remoto gratis](https://www.soyjulian.dev/reflex-desk) · [Reflex Mirror, el móvil en el PC](https://www.soyjulian.dev/reflex-mirror)

@@ -212,6 +212,7 @@ impl Updater {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Clone))]
 struct GhRelease {
     tag_name: String,
     html_url: String,
@@ -224,6 +225,7 @@ struct GhRelease {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Clone))]
 struct GhAsset {
     name: String,
     browser_download_url: String,
@@ -284,7 +286,7 @@ enum Install {
     WindowsPortable,
     /// El ejecutable solo, abierto desde cualquier carpeta.
     WindowsExe,
-    /// El ejecutable suelto de Reflex Desk, en una carpeta donde se puede escribir.
+    /// El ejecutable suelto de Reflex Desk o de Reflex Webcam, en una carpeta donde se puede escribir.
     LinuxExe,
     Other,
 }
@@ -292,8 +294,9 @@ enum Install {
 impl Install {
     fn current() -> Self {
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            let desk = crate::app_id::get().asset_prefix == crate::app_id::DESK.asset_prefix;
-            if desk && linux_program().and_then(Path::parent).is_some_and(can_write) { Install::LinuxExe } else { Install::Other }
+            // Reflex Mirror en Linux solo abre la página.
+            let alone = crate::app_id::get().asset_prefix != crate::app_id::REFLEX.asset_prefix;
+            if alone && linux_program().and_then(Path::parent).is_some_and(can_write) { Install::LinuxExe } else { Install::Other }
         } else if !cfg!(windows) {
             Install::Other
         } else if crate::app_id::get().asset_prefix == crate::app_id::DESK.asset_prefix {
@@ -792,9 +795,15 @@ mod tests {
         assert_eq!(latest_of(all(), "reflex-desk-v").unwrap().tag_name, "reflex-desk-v0.3.0");
         assert_eq!(latest_of(all(), webcam.tag_prefix).unwrap().tag_name, "reflex-webcam-v9.0.0");
         let mut new = gh("reflex-webcam-v0.2.0", Some(D));
-        new.assets[2].name = "ReflexWebcam.exe".into();
-        let r = newer_release(new, "0.1.0", Install::WindowsExe, webcam.asset_prefix, webcam.tag_prefix).unwrap();
-        assert!(r.installs_silently() && r.asset.unwrap().name == "ReflexWebcam.exe");
+        new.assets.truncate(2);
+        (new.assets[0].name, new.assets[1].name) = ("ReflexWebcam-linux-x64".into(), "ReflexWebcam.exe".into());
+        for (install, name) in [(Install::WindowsExe, "ReflexWebcam.exe"), (Install::LinuxExe, "ReflexWebcam-linux-x64")] {
+            let r = newer_release(new.clone(), "0.1.0", install, webcam.asset_prefix, webcam.tag_prefix).unwrap();
+            assert!(r.installs_silently() && r.asset.unwrap().name == name);
+        }
+        // Mientras no está el de Ubuntu, que se sube después, no se pone el de Windows.
+        new.assets.remove(0);
+        assert!(!newer_release(new, "0.1.0", Install::LinuxExe, webcam.asset_prefix, webcam.tag_prefix).unwrap().can_install());
     }
 
     #[test]
